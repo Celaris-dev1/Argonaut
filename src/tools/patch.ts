@@ -6,7 +6,7 @@
  * carries no line numbers, so it is robust against small drift and needs no
  * fuzz: every hunk must match exactly, or the whole patch is rejected.
  *
- * Grammar (whitespace-insensitive around the markers):
+ * Grammar (markers must start at column 0):
  *
  *   *** Begin Patch
  *   *** Add File: path/to/new.ts
@@ -25,14 +25,15 @@
  *   - `Delete File` fails if the file is missing.
  *   - `Update File` hunks are matched exactly (no fuzz). A hunk whose context
  *     does not appear is an error naming the file and hunk index.
- *   - An empty `Update File` block (no hunks) is a no-op touch.
+ *   - An `Update File` block with no hunks is a no-op touch.
+ *   - A hunk with only `+` lines (no context) appends at end of file.
  *   - Every file is validated before anything is written; writes then go
  *     through a temp file + rename so a failure mid-way never leaves a
  *     half-written file. If a later write fails, earlier writes are rolled
  *     back to their original contents.
  *
- * All failures are `ArgoError` with `Codes.ToolFailed` and a message that
- * starts with the offending path, so the model can fix one file at a time.
+ * All failures are `ArgoError` with `Codes.ToolFailed`; messages are prefixed
+ * with `patch: <path>:` so the model can fix one file at a time.
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -58,7 +59,6 @@ const END = '*** End Patch';
 const ADD_RE = /^\*\*\* Add File:\s*(.+?)\s*$/;
 const UPDATE_RE = /^\*\*\* Update File:\s*(.+?)\s*$/;
 const DELETE_RE = /^\*\*\* Delete File:\s*(.+?)\s*$/;
-const HUNK_RE = /^@@(?: (.*?))? @@\s*$/;
 
 export type PatchOpKind = 'add' | 'update' | 'delete';
 
@@ -75,7 +75,7 @@ export interface PatchOp {
   kind: PatchOpKind;
   /** Path exactly as written in the patch (relative to cwd unless absolute). */
   path: string;
-  /** Content for `add` ops (no trailing newline unless the patch had one). */
+  /** Content for `add` ops (always newline-terminated unless empty). */
   content?: string;
   /** Hunks for `update` ops. */
   hunks?: PatchHunk[];
@@ -114,6 +114,47 @@ function endsWithNewline(text: string): boolean {
   return text.length > 0 && text.endsWith('\n');
 }
 
+type OpMarker = { kind: PatchOpKind; path: string };
+
+/** Recognise a `*** <Verb> File: path` marker at column 0. */
+function opMarker(line: string): OpMarker | null {
+  if (!line.startsWith('*** ')) return null;
+  const add = ADD_RE.exec(line);
+  if (add) return { kind: 'add', path: add[1] };
+  const update = UPDATE_RE.exec(line);
+  if (update) return { kind: 'update', path: update[1] };
+  const del = DELETE_RE.exec(line);
+  if (del) return { kind: 'delete', path: del[1] };
+  return null;
+}
+
+/** Recognise a `@@` / `@@ label @@` hunk header at column 0. */
+function hunkHeader(line: string): { label?: string } | null {
+  if (!line.startsWith('@@')) return null;
+  const t = line.trim();
+  if (t === '@@') return {};
+  const m = /^@@\s+(.*?)\s*@@$/.exec(t);
+  if (m) return { label: m[1] === '' ? undefined : m[1] };
+  return null;
+}
+
+/** True when `line` is a hunk body line (context / remove / add). */
+function isBodyLine(line: string): boolean {
+  const c = line[0];
+  return c === ' ' || c === '-' || c === '+';
+}
+
+/**
+ * Look ahead from `from` for the next non-blank line. Used to decide whether a
+ * blank line is a separator or a blank content/context line.
+ */
+function nextNonBlank(lines: string[], from: number): string | null {
+  for (let i = from; i < lines.length; i++) {
+    if (lines[i].trim() !== '') return lines[i];
+  }
+  return null;
+}
+
 /**
  * Parse a patch document into operations. Throws `Codes.ToolFailed` with a
  * message pointing at the line number for any structural problem.
@@ -129,8 +170,7 @@ export function parsePatch(patchText: string): ParsedPatch {
   let start = -1;
   let end = -1;
   for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i].trim();
-    if (line === BEGIN) {
+    if (rawLines[i].trim() === BEGIN) {
       start = i;
       break;
     }
@@ -147,43 +187,51 @@ export function parsePatch(patchText: string): ParsedPatch {
   const body = rawLines.slice(start + 1, end);
   const ops: PatchOp[] = [];
 
+  /** 1-based line number in the original patch text, for error messages. */
+  const lineNo = (index: number): number => start + index + 2;
+
   let i = 0;
   while (i < body.length) {
     const line = body[i];
-    const trimmed = line.trim();
 
-    if (trimmed === '') {
+    if (line.trim() === '') {
       i++;
       continue;
     }
 
-    const add = ADD_RE.exec(trimmed);
-    const update = UPDATE_RE.exec(trimmed);
-    const del = DELETE_RE.exec(trimmed);
+    const marker = opMarker(line);
+    if (!marker) fail(`patch: unexpected line "${line}" (line ${lineNo(i)})`);
 
-    if (add) {
-      const path = add[1];
+    if (marker.kind === 'delete') {
+      ops.push({ kind: 'delete', path: marker.path });
+      i++;
+      continue;
+    }
+
+    if (marker.kind === 'add') {
+      const path = marker.path;
       i++;
       const contentLines: string[] = [];
       while (i < body.length) {
         const next = body[i];
-        const nextTrimmed = next.trim();
-        if (ADD_RE.test(nextTrimmed) || UPDATE_RE.test(nextTrimmed) || DELETE_RE.test(nextTrimmed)) break;
-        if (nextTrimmed === '') {
-          // Blank line inside an Add block is a blank content line.
-          contentLines.push('');
-          i++;
-          continue;
+        if (opMarker(next)) break;
+        if (next.trim() === '') {
+          // Blank line: content only if more "+" lines follow, else separator.
+          const following = nextNonBlank(body, i + 1);
+          if (following !== null && following.startsWith('+') && !opMarker(following)) {
+            contentLines.push('');
+            i++;
+            continue;
+          }
+          break;
         }
         if (next.startsWith('+')) {
           contentLines.push(next.slice(1));
           i++;
           continue;
         }
-        fail(`patch: ${path}: Add File lines must start with "+" (line ${start + i + 2})`);
+        fail(`patch: ${path}: Add File lines must start with "+" (line ${lineNo(i)})`);
       }
-      // Drop trailing blank lines that were only separators before the next op.
-      while (contentLines.length > 0 && contentLines[contentLines.length - 1] === '') contentLines.pop();
       ops.push({
         kind: 'add',
         path,
@@ -192,71 +240,65 @@ export function parsePatch(patchText: string): ParsedPatch {
       continue;
     }
 
-    if (del) {
-      ops.push({ kind: 'delete', path: del[1] });
-      i++;
-      continue;
-    }
+    // update
+    const path = marker.path;
+    i++;
+    const hunks: PatchHunk[] = [];
+    let current: PatchHunk | null = null;
 
-    if (update) {
-      const path = update[1];
-      i++;
-      const hunks: PatchHunk[] = [];
-      let current: PatchHunk | null = null;
-
-      const flush = () => {
-        if (current) {
-          hunks.push(current);
-          current = null;
-        }
-      };
-
-      while (i < body.length) {
-        const next = body[i];
-        const nextTrimmed = next.trim();
-        if (ADD_RE.test(nextTrimmed) || UPDATE_RE.test(nextTrimmed) || DELETE_RE.test(nextTrimmed)) break;
-
-        const hunkMatch = HUNK_RE.exec(nextTrimmed);
-        if (hunkMatch) {
-          flush();
-          current = { label: hunkMatch[1], before: [], after: [] };
-          i++;
-          continue;
-        }
-
-        if (nextTrimmed === '') {
-          // Blank line: treat as a context blank line when inside a hunk.
-          if (current) {
-            current.before.push('');
-            current.after.push('');
-          }
-          i++;
-          continue;
-        }
-
-        const marker = next[0];
-        const text = next.slice(1);
-        if (marker === ' ') {
-          if (!current) fail(`patch: ${path}: context line before any "@@" hunk (line ${start + i + 2})`);
-          current!.before.push(text);
-          current!.after.push(text);
-        } else if (marker === '-') {
-          if (!current) fail(`patch: ${path}: removed line before any "@@" hunk (line ${start + i + 2})`);
-          current!.before.push(text);
-        } else if (marker === '+') {
-          if (!current) fail(`patch: ${path}: added line before any "@@" hunk (line ${start + i + 2})`);
-          current!.after.push(text);
-        } else {
-          fail(`patch: ${path}: unexpected line "${next}" (line ${start + i + 2})`);
-        }
-        i++;
+    const flush = (): void => {
+      if (current) {
+        hunks.push(current);
+        current = null;
       }
-      flush();
-      ops.push({ kind: 'update', path, hunks });
-      continue;
-    }
+    };
 
-    fail(`patch: unexpected line "${line}" (line ${start + i + 2})`);
+    while (i < body.length) {
+      const next = body[i];
+      if (opMarker(next)) break;
+
+      const header = hunkHeader(next);
+      if (header) {
+        flush();
+        current = { label: header.label, before: [], after: [] };
+        i++;
+        continue;
+      }
+
+      if (next.trim() === '') {
+        // Blank line: blank context only if a body line follows, else separator.
+        const following = nextNonBlank(body, i + 1);
+        if (current && following !== null && isBodyLine(following) && !opMarker(following) && !hunkHeader(following)) {
+          current.before.push('');
+          current.after.push('');
+          i++;
+          continue;
+        }
+        flush();
+        i++;
+        continue;
+      }
+
+      if (!current) {
+        fail(`patch: ${path}: hunk body before any "@@" header (line ${lineNo(i)})`);
+      }
+
+      const kind = next[0];
+      const text = next.slice(1);
+      if (kind === ' ') {
+        current!.before.push(text);
+        current!.after.push(text);
+      } else if (kind === '-') {
+        current!.before.push(text);
+      } else if (kind === '+') {
+        current!.after.push(text);
+      } else {
+        fail(`patch: ${path}: unexpected line "${next}" (line ${lineNo(i)})`);
+      }
+      i++;
+    }
+    flush();
+    ops.push({ kind: 'update', path, hunks });
   }
 
   if (ops.length === 0) fail('patch: no file operations found between markers');
@@ -305,16 +347,17 @@ function applyHunk(path: string, lines: string[], hunk: PatchHunk, index: number
 
 /** Apply all hunks of an update op to the file's current text. */
 export function applyHunks(path: string, text: string, hunks: PatchHunk[]): string {
-  let lines = splitLines(normaliseNewlines(text));
-  const hadTrailingNewline = endsWithNewline(normaliseNewlines(text));
+  const normalised = normaliseNewlines(text);
+  let lines = splitLines(normalised);
+  const hadTrailingNewline = endsWithNewline(normalised);
 
   for (let i = 0; i < hunks.length; i++) {
     lines = applyHunk(path, lines, hunks[i], i);
   }
 
   if (lines.length === 0) return '';
-  // Preserve the original trailing-newline convention unless the patch
-  // explicitly added lines (in which case a trailing newline is conventional).
+  // Preserve the original trailing-newline convention; adding lines implies a
+  // newline-terminated file.
   const trailing = hadTrailingNewline || hunks.some((h) => h.after.length > 0);
   return lines.join('\n') + (trailing ? '\n' : '');
 }
