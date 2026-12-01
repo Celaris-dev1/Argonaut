@@ -18,7 +18,7 @@
  */
 
 import { readFile, readdir, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { resolvePaths } from '../lib/paths';
 import type { LoadedConfig } from '../config/loader';
 
@@ -84,12 +84,16 @@ async function collect(root: string, target: string, cfg: LoadedConfig): Promise
     for (const doc of await readDirDocs(dir, seen)) docs.push(doc);
   }
 
-  // 3. Configured files, globs and URLs.
-  for (const entry of cfg?.config?.instructions ?? []) {
-    if (typeof entry !== 'string') continue;
-    const spec = entry.trim();
-    if (spec.length === 0) continue;
-    for (const doc of await readConfigured(spec, root, seen)) docs.push(doc);
+  // 3. Configured files, globs and URLs. Guard against malformed config so a
+  //    bad value degrades to "no extra rules" instead of aborting the turn.
+  const entries = cfg?.config?.instructions;
+  if (Array.isArray(entries)) {
+    for (const entry of entries) {
+      if (typeof entry !== 'string') continue;
+      const spec = entry.trim();
+      if (spec.length === 0) continue;
+      for (const doc of await readConfigured(spec, root, seen)) docs.push(doc);
+    }
   }
 
   return docs;
@@ -115,12 +119,13 @@ async function readDirDocs(dir: string, seen: Set<string>): Promise<string[]> {
     const doc = await readDocument(local, seen);
     return doc === null ? [] : [doc];
   }
+  // Fall back to the next tracked name when a higher-priority file exists but
+  // yields no content (empty or comment-only), so `CLAUDE.md` still applies.
   for (const name of TRACKED_NAMES) {
     const candidate = join(dir, name);
-    if (await isFile(candidate)) {
-      const doc = await readDocument(candidate, seen);
-      return doc === null ? [] : [doc];
-    }
+    if (!(await isFile(candidate))) continue;
+    const doc = await readDocument(candidate, seen);
+    if (doc !== null) return [doc];
   }
   return [];
 }
@@ -208,6 +213,9 @@ async function expandImports(
       out.push(line);
       continue;
     }
+    // Already inlined somewhere up the chain: drop the line instead of
+    // repeating the document (also breaks import cycles).
+    if (seen.has(abs)) continue;
     const nested = await readDocument(abs, seen, hops + 1);
     out.push(nested === null ? line : nested);
   }
@@ -266,14 +274,24 @@ function hasGlobMagic(spec: string): boolean {
   return /[*?[{]/.test(spec);
 }
 
-/** Expand a glob relative to `root`, returning absolute paths in sorted order. */
+/**
+ * Expand a glob, returning absolute paths in sorted order.
+ *
+ * The pattern is resolved against `root` first (so `../rules/*.md` and absolute
+ * patterns work), then the walk starts at the longest literal prefix directory
+ * instead of the filesystem root — keeping absolute globs cheap.
+ */
 async function expandGlob(pattern: string, root: string): Promise<string[]> {
-  const normalized = pattern.split(sep).join('/');
-  const absolute = isAbsolute(pattern);
-  const base = absolute ? resolve(sep) : root;
-  const relPattern = absolute ? relative(base, resolve(pattern)).split(sep).join('/') : normalized;
+  const abs = isAbsolute(pattern) ? resolve(pattern) : resolve(root, pattern);
+  const segments = abs.split(sep);
 
+  let split = 0;
+  while (split < segments.length && !hasGlobMagic(segments[split])) split++;
+
+  const base = segments.slice(0, split).join(sep) || sep;
+  const relPattern = segments.slice(split).join('/');
   const matcher = globToRegExp(relPattern);
+
   const results: string[] = [];
   await walk(base, '', matcher, results);
   results.sort();
@@ -318,6 +336,22 @@ function globToRegExp(pattern: string): RegExp {
       }
     } else if (ch === '?') {
       out += '[^/]';
+    } else if (ch === '[') {
+      const close = pattern.indexOf(']', i + 1);
+      if (close === -1) {
+        out += '\\[';
+      } else {
+        let cls = pattern.slice(i + 1, close);
+        let negated = false;
+        if (cls.startsWith('!') || cls.startsWith('^')) {
+          negated = true;
+          cls = cls.slice(1);
+        }
+        // Escape regex-significant characters inside the class body.
+        cls = cls.replace(/[\\\]^]/g, '\\$&');
+        out += `[${negated ? '^' : ''}${cls}]`;
+        i = close;
+      }
     } else if (ch === '{') {
       const close = pattern.indexOf('}', i);
       if (close === -1) {
@@ -330,7 +364,7 @@ function globToRegExp(pattern: string): RegExp {
         out += `(?:${options.join('|')})`;
         i = close;
       }
-    } else if ('\\^$.+()|[]'.includes(ch)) {
+    } else if ('\\^$.+()|]'.includes(ch)) {
       out += `\\${ch}`;
     } else {
       out += ch;
