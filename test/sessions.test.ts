@@ -1,35 +1,10 @@
-import { describe, expect, test, beforeEach } from 'bun:test';
-import { Database } from 'bun:sqlite';
-import { SessionStore } from '../src/storage/sessions';
-import type { Db } from '../src/storage/db';
-import type { Message, Part, SessionMeta } from '../src/core/types';
-
-/**
- * Minimal stand-in for the sqlite-db module (owned elsewhere). It exposes the
- * exact contract surface SessionStore relies on, backed by bun:sqlite.
- */
-class TestDb implements Db {
-  private raw: Database;
-
-  constructor() {
-    this.raw = new Database(':memory:');
-  }
-
-  exec(sql: string, params: unknown[] = []): void {
-    this.raw.query(sql).run(...(params as never[]));
-  }
-
-  query<T>(sql: string, params: unknown[] = []): T[] {
-    return this.raw.query(sql).all(...(params as never[])) as T[];
-  }
-
-  get<T>(sql: string, params: unknown[] = []): T | undefined {
-    const row = this.raw.query(sql).get(...(params as never[]));
-    return (row ?? undefined) as T | undefined;
-  }
-
-  migrate(): void {}
-}
+import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Db } from '../src/storage/db.ts';
+import { SessionStore } from '../src/storage/sessions.ts';
+import type { Message, Part, SessionMeta } from '../src/core/types.ts';
 
 const PROJECT = '/tmp/argo-project';
 
@@ -46,16 +21,28 @@ function meta(overrides: Partial<SessionMeta> = {}): Omit<SessionMeta, 'createdA
   };
 }
 
-function message(id: string, sessionId: string, parts: Part[] = [], extra: Partial<Message> = {}): Message {
+function message(
+  id: string,
+  sessionId: string,
+  parts: Part[] = [],
+  extra: Partial<Message> = {},
+): Message {
   return { id, sessionId, role: 'user', parts, createdAt: 1_700_000_000_000, ...extra };
 }
 
-let db: TestDb;
+let dir: string;
+let db: Db;
 let store: SessionStore;
 
 beforeEach(() => {
-  db = new TestDb();
+  dir = mkdtempSync(join(tmpdir(), 'argo-sessions-'));
+  db = new Db(join(dir, 'test.db'));
   store = new SessionStore(db);
+});
+
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
 });
 
 describe('SessionStore.create', () => {
@@ -82,14 +69,20 @@ describe('SessionStore.create', () => {
     await store.create(meta({ id: 'ses_child', parentId: 'ses_parent', forkOf: 'ses_parent' }));
 
     const [child] = await store.children('ses_parent');
-    expect(child.id).toBe('ses_child');
-    expect(child.parentId).toBe('ses_parent');
-    expect(child.forkOf).toBe('ses_parent');
+    expect(child!.id).toBe('ses_child');
+    expect(child!.parentId).toBe('ses_parent');
+    expect(child!.forkOf).toBe('ses_parent');
+  });
+
+  test('omits optional fields that were not supplied', async () => {
+    const created = await store.create(meta());
+    expect('parentId' in created).toBe(false);
+    expect('forkOf' in created).toBe(false);
   });
 });
 
 describe('SessionStore.list', () => {
-  test('filters by project and archived flag, newest first', async () => {
+  test('filters by project and archived flag', async () => {
     await store.create(meta({ id: 'ses_a', title: 'A' }));
     await store.create(meta({ id: 'ses_b', title: 'B' }));
     await store.create(meta({ id: 'ses_c', title: 'C', projectDir: '/other' }));
@@ -100,7 +93,7 @@ describe('SessionStore.list', () => {
 
     const archived = await store.list(PROJECT, { archived: true });
     expect(archived.map((s) => s.id)).toEqual(['ses_d']);
-    expect(archived[0].archived).toBe(true);
+    expect(archived[0]!.archived).toBe(true);
 
     expect(await store.list('/nowhere')).toEqual([]);
   });
@@ -108,10 +101,9 @@ describe('SessionStore.list', () => {
   test('orders by updatedAt descending', async () => {
     await store.create(meta({ id: 'ses_old' }));
     await store.create(meta({ id: 'ses_new' }));
-    // Bump the older session so it sorts first.
     await store.rename('ses_old', 'renamed');
     const list = await store.list(PROJECT);
-    expect(list[0].id).toBe('ses_old');
+    expect(list[0]!.id).toBe('ses_old');
   });
 });
 
@@ -120,15 +112,15 @@ describe('SessionStore.rename / archive / delete', () => {
     const created = await store.create(meta());
     await store.rename('ses_1', 'Better title');
     const [row] = await store.list(PROJECT);
-    expect(row.title).toBe('Better title');
-    expect(row.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
+    expect(row!.title).toBe('Better title');
+    expect(row!.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
   });
 
   test('archive moves the session out of the default listing', async () => {
     await store.create(meta());
     await store.archive('ses_1');
     expect(await store.list(PROJECT)).toEqual([]);
-    expect((await store.list(PROJECT, { archived: true }))[0].id).toBe('ses_1');
+    expect((await store.list(PROJECT, { archived: true }))[0]!.id).toBe('ses_1');
   });
 
   test('delete removes the session and its messages/parts/read set', async () => {
@@ -141,6 +133,18 @@ describe('SessionStore.rename / archive / delete', () => {
     expect(await store.list(PROJECT)).toEqual([]);
     expect(await store.getMessages('ses_1')).toEqual([]);
     expect(await store.readHash('ses_1', '/tmp/argo-project/a.ts')).toBeNull();
+  });
+
+  test('delete leaves other sessions untouched', async () => {
+    await store.create(meta({ id: 'ses_1' }));
+    await store.create(meta({ id: 'ses_2' }));
+    await store.appendMessage(message('msg_1', 'ses_1', [{ type: 'text', text: 'one' }]));
+    await store.appendMessage(message('msg_2', 'ses_2', [{ type: 'text', text: 'two' }]));
+
+    await store.delete('ses_1');
+
+    expect((await store.list(PROJECT)).map((s) => s.id)).toEqual(['ses_2']);
+    expect((await store.getMessages('ses_2')).map((m) => m.id)).toEqual(['msg_2']);
   });
 
   test('operations on unknown sessions throw', async () => {
@@ -180,19 +184,24 @@ describe('SessionStore.fork / children', () => {
     const copied = await store.getMessages(fork.id);
     expect(copied).toHaveLength(2);
     expect(copied.map((m) => m.id)).not.toContain('msg_1');
-    expect(copied[0].sessionId).toBe(fork.id);
-    expect((copied[0].parts[0] as { text: string }).text).toBe('first');
-    // parentMessageId is remapped to the copied message id.
-    expect(copied[1].parentMessageId).toBe(copied[0].id);
-    expect(copied[1].usage).toEqual({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
-    expect(copied[1].costUsd).toBeCloseTo(0.001);
+    expect(copied[0]!.sessionId).toBe(fork.id);
+    expect((copied[0]!.parts[0] as { text: string }).text).toBe('first');
+    // parentMessageId is remapped onto the copied message id.
+    expect(copied[1]!.parentMessageId).toBe(copied[0]!.id);
+    expect(copied[1]!.usage).toEqual({ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+    expect(copied[1]!.costUsd).toBeCloseTo(0.001);
 
     // Source is untouched.
-    const original = await store.getMessages('ses_src');
-    expect(original.map((m) => m.id)).toEqual(['msg_1', 'msg_2']);
+    expect((await store.getMessages('ses_src')).map((m) => m.id)).toEqual(['msg_1', 'msg_2']);
 
     const kids = await store.children('ses_src');
     expect(kids.map((k) => k.id)).toEqual([fork.id]);
+  });
+
+  test('forking an empty session yields an empty conversation', async () => {
+    await store.create(meta({ id: 'ses_src' }));
+    const fork = await store.fork('ses_src');
+    expect(await store.getMessages(fork.id)).toEqual([]);
   });
 
   test('children returns an empty array when there are none', async () => {
@@ -222,19 +231,17 @@ describe('SessionStore messages and parts', () => {
     await store.appendMessage(message('msg_1', 'ses_1', parts, { role: 'assistant' }));
 
     const [got] = await store.getMessages('ses_1');
-    expect(got.role).toBe('assistant');
-    expect(got.parts).toEqual(parts);
+    expect(got!.role).toBe('assistant');
+    expect(got!.parts).toEqual(parts);
   });
 
   test('preserves binary payloads as Uint8Array', async () => {
     await store.create(meta());
     const data = new Uint8Array([0, 1, 2, 250, 255]);
-    await store.appendMessage(
-      message('msg_1', 'ses_1', [{ type: 'image', mime: 'image/png', data }]),
-    );
+    await store.appendMessage(message('msg_1', 'ses_1', [{ type: 'image', mime: 'image/png', data }]));
 
     const [got] = await store.getMessages('ses_1');
-    const part = got.parts[0] as { type: 'image'; data: Uint8Array };
+    const part = got!.parts[0] as { type: 'image'; data: Uint8Array };
     expect(part.data).toBeInstanceOf(Uint8Array);
     expect(Array.from(part.data)).toEqual([0, 1, 2, 250, 255]);
   });
@@ -247,7 +254,7 @@ describe('SessionStore messages and parts', () => {
     await store.appendPart('msg_1', { type: 'text', text: 'c' });
 
     const [got] = await store.getMessages('ses_1');
-    expect(got.parts.map((p) => (p as { text: string }).text)).toEqual(['a', 'b', 'c']);
+    expect(got!.parts.map((p) => (p as { text: string }).text)).toEqual(['a', 'b', 'c']);
   });
 
   test('appendPart on an unknown message throws', async () => {
@@ -272,13 +279,13 @@ describe('SessionStore messages and parts', () => {
 
     const msgs = await store.getMessages('ses_1');
     expect(msgs.map((m) => m.id)).toEqual(['msg_1', 'msg_2']);
-    expect(msgs[1].model).toBe('openai/gpt-5');
-    expect(msgs[1].agent).toBe('plan');
-    expect(msgs[1].costUsd).toBeCloseTo(0.25);
-    expect(msgs[1].usage).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4, reasoning: 5 });
+    expect(msgs[1]!.model).toBe('openai/gpt-5');
+    expect(msgs[1]!.agent).toBe('plan');
+    expect(msgs[1]!.costUsd).toBeCloseTo(0.25);
+    expect(msgs[1]!.usage).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4, reasoning: 5 });
     // Optional fields stay absent rather than becoming null.
-    expect('model' in msgs[0]).toBe(false);
-    expect('usage' in msgs[0]).toBe(false);
+    expect('model' in msgs[0]!).toBe(false);
+    expect('usage' in msgs[0]!).toBe(false);
   });
 
   test('getMessages is scoped to the session', async () => {
@@ -296,7 +303,7 @@ describe('SessionStore messages and parts', () => {
     const created = await store.create(meta());
     await store.appendMessage(message('msg_1', 'ses_1', []));
     const [row] = await store.list(PROJECT);
-    expect(row.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
+    expect(row!.updatedAt).toBeGreaterThanOrEqual(created.updatedAt);
   });
 });
 
@@ -327,5 +334,49 @@ describe('SessionStore read set (edit gating)', () => {
     expect(await store.readHash('ses_1', '/p/a.ts')).toBe('a1');
     expect(await store.readHash('ses_1', '/p/b.ts')).toBe('b1');
     expect(await store.readHash('ses_2', '/p/a.ts')).toBeNull();
+  });
+});
+
+describe('SessionStore schema compatibility', () => {
+  test('works on a database that has already run the shared migrations', async () => {
+    const migratedDir = mkdtempSync(join(tmpdir(), 'argo-sessions-mig-'));
+    const migratedDb = new Db(join(migratedDir, 'migrated.db'));
+    try {
+      migratedDb.migrate();
+      const migratedStore = new SessionStore(migratedDb);
+
+      await migratedStore.create(meta({ id: 'ses_mig' }));
+      await migratedStore.appendMessage(
+        message('msg_mig', 'ses_mig', [{ type: 'text', text: 'after migrate' }]),
+      );
+
+      const [got] = await migratedStore.getMessages('ses_mig');
+      expect(got!.parts).toEqual([{ type: 'text', text: 'after migrate' }]);
+      expect((await migratedStore.list(PROJECT)).map((s) => s.id)).toEqual(['ses_mig']);
+    } finally {
+      migratedDb.close();
+      rmSync(migratedDir, { recursive: true, force: true });
+    }
+  });
+
+  test('data survives reopening the database', async () => {
+    await store.create(meta({ id: 'ses_persist' }));
+    await store.appendMessage(
+      message('msg_persist', 'ses_persist', [{ type: 'text', text: 'durable' }]),
+    );
+    await store.markRead('ses_persist', '/p/x.ts', 'h1');
+    db.close();
+
+    const reopened = new Db(join(dir, 'test.db'));
+    try {
+      const reopenedStore = new SessionStore(reopened);
+      const [got] = await reopenedStore.getMessages('ses_persist');
+      expect(got!.parts).toEqual([{ type: 'text', text: 'durable' }]);
+      expect(await reopenedStore.readHash('ses_persist', '/p/x.ts')).toBe('h1');
+    } finally {
+      reopened.close();
+      // afterEach closes `db` again; guard by reassigning to the live handle.
+      db = reopened;
+    }
   });
 });
