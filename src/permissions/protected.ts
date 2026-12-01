@@ -14,12 +14,15 @@ const SHELL_RC_BASENAMES = new Set<string>([
   '.bash_profile',
   '.bash_login',
   '.bash_logout',
+  '.bash_aliases',
+  '.bash_functions',
   '.profile',
   '.zshrc',
   '.zshenv',
   '.zprofile',
   '.zlogin',
   '.zlogout',
+  '.zsh_aliases',
   '.kshrc',
   '.cshrc',
   '.tcshrc',
@@ -32,7 +35,7 @@ const SHELL_RC_BASENAMES = new Set<string>([
 /** Directories whose immediate `hooks/` child is protected. */
 const HOOK_PARENTS = new Set<string>(['.git', '.argonaut', '.claude', '.opencode']);
 
-/** Names that only count as hook parents when nested under `.config/`. */
+/** Names that only count as hook parents when nested under `.config/` or `/etc/`. */
 const CONFIG_HOOK_PARENTS = new Set<string>(['argonaut', 'claude', 'opencode']);
 
 /** Agent config directories whose `settings*` files are protected. */
@@ -44,10 +47,18 @@ const ETC_SHELL_FILES = new Set<string>([
   'bashrc',
   'bash.bashrc',
   'zshrc',
+  'zsh.zshrc',
   'zshenv',
+  'zsh.zshenv',
   'zprofile',
+  'zsh.zprofile',
   'zlogin',
+  'zsh.zlogin',
   'zlogout',
+  'zsh.zlogout',
+  'csh.cshrc',
+  'csh.login',
+  'csh.logout',
 ]);
 
 /**
@@ -81,7 +92,11 @@ function isHooksPath(segs: string[]): boolean {
     const parent = segs[i - 1];
     if (parent === undefined) continue;
     if (HOOK_PARENTS.has(parent)) return true;
-    if (CONFIG_HOOK_PARENTS.has(parent) && segs[i - 2] === '.config') return true;
+    // `~/.config/<agent>/hooks/` and the managed `/etc/<agent>/hooks/`
+    if (CONFIG_HOOK_PARENTS.has(parent)) {
+      const grandparent = segs[i - 2];
+      if (grandparent === '.config' || grandparent === 'etc') return true;
+    }
   }
   return false;
 }
@@ -94,8 +109,11 @@ function isSettingsPath(segs: string[]): boolean {
     if (!next.startsWith('settings')) continue;
     // `.argonaut/settings*`, `.claude/settings*`, `.opencode/settings*`
     if (SETTINGS_DIRS.has(dir)) return true;
-    // `~/.config/argonaut/settings*` and the managed `/etc/argonaut/settings*`
-    if (dir === 'argonaut' && (segs[i - 1] === '.config' || segs[i - 1] === 'etc')) return true;
+    // `~/.config/<agent>/settings*` and the managed `/etc/<agent>/settings*`
+    if (CONFIG_HOOK_PARENTS.has(dir)) {
+      const grandparent = segs[i - 1];
+      if (grandparent === '.config' || grandparent === 'etc') return true;
+    }
   }
   return false;
 }
@@ -119,7 +137,9 @@ function isShellRc(segs: string[]): boolean {
   }
 
   // PowerShell profiles (any casing, e.g. Microsoft.PowerShell_profile.ps1).
-  if (base.endsWith('profile.ps1')) return true;
+  // Match `profile.ps1` and `*_profile.ps1` only, so an unrelated
+  // `myprofile.ps1` is not mistaken for a profile script.
+  if (base === 'profile.ps1' || base.endsWith('_profile.ps1')) return true;
 
   return false;
 }
