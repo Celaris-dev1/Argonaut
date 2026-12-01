@@ -8,12 +8,16 @@
  *  - Wire the shared infrastructure (Db, SessionStore, registries, config)
  *    for the paths that need it.
  *
- * Dispatch table (contract §0 / §8):
+ * Dispatch table (contract §0 / §8, updated for wave 2):
+ *   (bare)              -> tui (src/tui/main.ts openTui)
+ *   tui                 -> tui (src/tui/main.ts openTui)
  *   run | -p            -> headless-run (src/cli/run.ts)
  *   auth                -> auth-cmd (src/cli/auth.ts)
  *   debug paths         -> paths (src/lib/paths.ts)
  *   doctor              -> doctor (src/cli/doctor.ts)
- *   anything else       -> exit 1 with "not in wave 1"
+ *   --help | -h         -> usage text, exit 0
+ *   --version | -V      -> version string, exit 0
+ *   anything else       -> exit 1 with "not implemented"
  *
  * Sibling modules are resolved lazily so the scaffold is runnable (and testable)
  * even while other modules are still being written in parallel. When a module is
@@ -22,6 +26,7 @@
  */
 
 import { resolvePaths, ensureDirs, type ArgoPaths } from './lib/paths.ts';
+import { VERSION } from './version.ts';
 
 /** Exit codes per contract §8. */
 export const EXIT = {
@@ -32,8 +37,8 @@ export const EXIT = {
   interrupted: 143,
 } as const;
 
-/** Subcommands that are recognised but not implemented in wave 1. */
-const NOT_IN_WAVE_1 = new Set(['mcp', 'update', 'uninstall', 'serve', 'tui']);
+/** Subcommands that are recognised but not implemented yet. */
+const NOT_IMPLEMENTED = new Set(['mcp', 'update', 'uninstall', 'serve']);
 
 /* ------------------------------------------------------------------ */
 /* lazy module resolution                                              */
@@ -81,6 +86,8 @@ export interface CliFlags {
   verbose?: boolean;
   debug?: string;
   bare?: boolean;
+  help?: boolean;
+  version?: boolean;
   [k: string]: unknown;
 }
 
@@ -169,6 +176,14 @@ export function fallbackParseArgs(argv: string[]): CliArgs {
       case '--verbose':
         flags.verbose = true;
         break;
+      case '-h':
+      case '--help':
+        flags.help = true;
+        break;
+      case '-V':
+      case '--version':
+        flags.version = true;
+        break;
       case '--debug': {
         const [v, ni] = takeValue(i);
         if (v !== undefined) {
@@ -187,6 +202,31 @@ export function fallbackParseArgs(argv: string[]): CliArgs {
 
   return { command, prompt, flags };
 }
+
+/* ------------------------------------------------------------------ */
+/* help / version                                                      */
+/* ------------------------------------------------------------------ */
+
+export const USAGE = `argonaut ${VERSION} — a terminal coding agent
+
+Usage:
+  argonaut                    open the interactive TUI
+  argonaut run "prompt"       headless run (also: argonaut -p "prompt")
+  argonaut auth <sub>         manage provider credentials
+  argonaut doctor             check the local installation
+  argonaut debug paths [k]    print resolved data/config/cache/log/db paths
+
+Options:
+  -p, --print                 headless mode (print result and exit)
+  -m, --model <spec>          model override
+      --agent <name>          agent override
+      --mode <mode>           permission mode (ask|accept-edits|plan|dont-ask|yolo)
+  -c, --continue              continue the most recent session
+  -r, --resume <id>           resume a specific session
+      --output-format <fmt>   text | json | stream-json
+  -h, --help                  show this help
+  -V, --version               show version
+`;
 
 /* ------------------------------------------------------------------ */
 /* path formatting                                                     */
@@ -259,6 +299,11 @@ export interface MainIO {
   err?: (s: string) => void;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
+  /**
+   * Test seam: override the TUI entry point. When supplied, bare invocations
+   * and `argonaut tui` call this instead of importing src/tui/main.ts.
+   */
+  tui?: (opts: { cwd: string; argv: string[] }) => Promise<number>;
 }
 
 /**
@@ -270,6 +315,17 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   const err = io.err ?? ((s: string) => process.stderr.write(s));
   const env = io.env ?? process.env;
   const cwd = io.cwd ?? process.cwd();
+
+  // --help / --version are handled before any parsing or wiring so they work
+  // even in a broken environment (contract: args + cli wiring fix).
+  if (argv.includes('--help') || argv.includes('-h')) {
+    out(USAGE);
+    return EXIT.ok;
+  }
+  if (argv.includes('--version') || argv.includes('-V')) {
+    out(`${VERSION}\n`);
+    return EXIT.ok;
+  }
 
   const argsMod = await tryImport('./cli/args.ts');
   let args: CliArgs;
@@ -308,10 +364,31 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     return runMod.headlessMain(args);
   }
 
+  // Bare `argonaut` (no command, no -p) and the explicit `tui` subcommand both
+  // open the interactive TUI (wave 2).
+  if (command === undefined || command === 'tui') {
+    if (io.tui) {
+      return io.tui({ cwd, argv });
+    }
+    const tuiMod = await tryImport('./tui/main.ts');
+    if (!tuiMod?.openTui) {
+      err('tui: module unavailable\n');
+      return EXIT.error;
+    }
+    return tuiMod.openTui({
+      cwd,
+      sessionId: args.flags.sessionId,
+      continueLast: args.flags.continueSession === true,
+      model: args.flags.model,
+      agent: args.flags.agent,
+      mode: args.flags.mode,
+    });
+  }
+
   if (command === 'auth') {
     const authMod = await tryImport('./cli/auth.ts');
     if (!authMod?.authMain) {
-      err('auth: not in wave 1\n');
+      err('auth: not implemented\n');
       return EXIT.error;
     }
     const rest = argv.filter((a) => !a.startsWith('-') && a !== 'auth');
@@ -336,17 +413,12 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     return results.every((r) => r.ok) ? EXIT.ok : EXIT.error;
   }
 
-  if (command && NOT_IN_WAVE_1.has(command)) {
-    err(`${command}: not in wave 1\n`);
+  if (command && NOT_IMPLEMENTED.has(command)) {
+    err(`${command}: not implemented\n`);
     return EXIT.error;
   }
 
-  if (!command) {
-    err('argonaut: no command given (try `argonaut -p "..."`)\n');
-    return EXIT.usage;
-  }
-
-  err(`${command}: not in wave 1\n`);
+  err(`${command}: not implemented\n`);
   return EXIT.error;
 }
 
