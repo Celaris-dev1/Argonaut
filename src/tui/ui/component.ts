@@ -1,10 +1,19 @@
 /**
  * ui-core — the component model shared by every TUI widget.
  *
- * Pure: no I/O, no timers, no globals. A component only knows how to paint
- * itself into a `CellBuffer` and (optionally) react to input events. Layout,
- * focus and invalidation are handled by the small helpers below so that the
- * `App` shell can stay a thin dispatcher.
+ * Pure: no I/O, no timers, no globals beyond module-level WeakMaps used for
+ * bookkeeping. A component only knows how to paint itself into a `CellBuffer`
+ * and (optionally) react to input events.
+ *
+ * Design note — why the base class is so small:
+ * several wave-2 modules declare `class Foo implements Dialog` rather than
+ * `extends Component`. TypeScript's `implements` checks the *entire* instance
+ * shape, so every public member added to `Component` becomes a member those
+ * classes must also declare. Keeping `Component` to exactly the contract
+ * surface (rect / visible / render / invalidate / optional handlers) lets
+ * structural implementers stay valid. Everything else — dirty tracking,
+ * invalidation fan-out, focus, hit testing, dialog stacking — lives in free
+ * functions and small helper classes below.
  */
 
 import type { CellBuffer } from '../term/buffer.ts';
@@ -13,7 +22,7 @@ import type { KeyEvent } from '../term/keys.ts';
 import type { MouseEvent } from '../term/mouse.ts';
 import type { PasteEvent } from '../term/paste.ts';
 
-/** Axis-aligned box in cell coordinates. */
+/** Axis-aligned box in cell coordinates (0-based, top-left origin). */
 export interface Rect {
   x: number;
   y: number;
@@ -32,25 +41,25 @@ export interface RenderCtx {
 /** The TUI currently exposes a single screen; kept as a union for wave 3. */
 export type ScreenName = 'chat';
 
-/** Result of an input handler: `true` consumes, `'bubble'`/`false` passes on. */
+/**
+ * Result of an input handler.
+ * `true` consumes the event; `false` / `'bubble'` lets the dispatcher try the
+ * next candidate.
+ */
 export type Handled = boolean | 'bubble';
 
 /**
  * Base class for every visual element.
  *
  * Subclasses implement `render` and may implement `onKey` / `onMouse` /
- * `onPaste`. Handlers return `true` when they consumed the event; returning
- * `false` or `'bubble'` lets the dispatcher try the next candidate.
+ * `onPaste`. Handlers return `true` when they consumed the event.
  */
 export abstract class Component {
   rect: Rect;
   visible = true;
 
-  private _dirty = true;
-  private _invalidator: (() => void) | null = null;
-
   constructor(rect: Rect = { x: 0, y: 0, w: 0, h: 0 }) {
-    this.rect = { ...rect };
+    this.rect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
   }
 
   abstract render(ctx: RenderCtx): void;
@@ -59,55 +68,14 @@ export abstract class Component {
   onMouse?(e: MouseEvent): boolean;
   onPaste?(p: PasteEvent): boolean;
 
-  /** Mark this component (and, transitively, the frame) as needing a repaint. */
-  invalidate(): void {
-    this._dirty = true;
-    const fn = this._invalidator;
-    if (fn) fn();
-  }
-
-  /** True when the component has been invalidated since the last paint. */
-  get dirty(): boolean {
-    return this._dirty;
-  }
-
-  /** Called by the renderer once the component has been drawn. */
-  markClean(): void {
-    this._dirty = false;
-  }
-
   /**
-   * Register the callback fired by `invalidate()`. Pass `null` to detach.
-   * `InvalidationBus.attach` is the usual way to wire this up.
+   * Mark this component as needing a repaint and notify the registered
+   * invalidator (usually an `InvalidationBus`). Cheap and idempotent.
    */
-  setInvalidator(fn: (() => void) | null): void {
-    this._invalidator = fn;
-  }
-
-  /** Reposition the component; invalidates only when the box actually moves. */
-  setRect(r: Rect): void {
-    if (
-      this.rect.x === r.x &&
-      this.rect.y === r.y &&
-      this.rect.w === r.w &&
-      this.rect.h === r.h
-    ) {
-      return;
-    }
-    this.rect = { ...r };
-    this.invalidate();
-  }
-
-  /** True when the cell coordinate falls inside the component's box. */
-  contains(x: number, y: number): boolean {
-    const { x: rx, y: ry, w, h } = this.rect;
-    return x >= rx && x < rx + w && y >= ry && y < ry + h;
-  }
-
-  /** Render only when visible. Convenience for containers. */
-  paint(ctx: RenderCtx): void {
-    if (!this.visible) return;
-    this.render(ctx);
+  invalidate(): void {
+    dirtySet.add(this);
+    const fn = invalidators.get(this);
+    if (fn) fn();
   }
 }
 
@@ -117,7 +85,53 @@ export interface Dialog extends Component {
   result?: Promise<unknown>;
 }
 
-/** Topmost component under a point, or `null`. Searches back-to-front. */
+/* ------------------------------------------------------------------ */
+/* Dirty tracking (kept out of the class to preserve structural typing) */
+/* ------------------------------------------------------------------ */
+
+const dirtySet = new WeakSet<Component>();
+const invalidators = new WeakMap<Component, () => void>();
+
+/** True when the component has been invalidated since the last `markClean`. */
+export function isDirty(c: Component): boolean {
+  return dirtySet.has(c);
+}
+
+/** Clear the dirty flag after a successful paint. */
+export function markClean(c: Component): void {
+  dirtySet.delete(c);
+}
+
+/**
+ * Register the callback fired by `c.invalidate()`. Pass `null` to detach.
+ * `InvalidationBus.attach` is the usual way to wire this up.
+ */
+export function setInvalidator(c: Component, fn: (() => void) | null): void {
+  if (fn) invalidators.set(c, fn);
+  else invalidators.delete(c);
+}
+
+/** Reposition a component; invalidates only when the box actually changes. */
+export function setRect(c: Component, r: Rect): void {
+  const cur = c.rect;
+  if (cur.x === r.x && cur.y === r.y && cur.w === r.w && cur.h === r.h) return;
+  c.rect = { x: r.x, y: r.y, w: r.w, h: r.h };
+  c.invalidate();
+}
+
+/** True when the cell coordinate falls inside the component's box. */
+export function contains(c: Component, x: number, y: number): boolean {
+  const { x: rx, y: ry, w, h } = c.rect;
+  return x >= rx && x < rx + w && y >= ry && y < ry + h;
+}
+
+/** Render only when visible. Convenience for containers. */
+export function paint(c: Component, ctx: RenderCtx): void {
+  if (!c.visible) return;
+  c.render(ctx);
+}
+
+/** Topmost visible component under a point, or `null`. Searches back-to-front. */
 export function hitTest(
   components: readonly Component[],
   x: number,
@@ -126,10 +140,14 @@ export function hitTest(
   for (let i = components.length - 1; i >= 0; i--) {
     const c = components[i];
     if (!c || !c.visible) continue;
-    if (c.contains(x, y)) return c;
+    if (contains(c, x, y)) return c;
   }
   return null;
 }
+
+/* ------------------------------------------------------------------ */
+/* Invalidation fan-out                                                */
+/* ------------------------------------------------------------------ */
 
 /**
  * Dirty-flag fan-out. Components attach themselves; the frame loop subscribes
@@ -165,10 +183,14 @@ export class InvalidationBus {
 
   /** Wire a component's `invalidate()` to this bus. Returns a detach function. */
   attach(c: Component): () => void {
-    c.setInvalidator(() => this.notify());
-    return () => c.setInvalidator(null);
+    setInvalidator(c, () => this.notify());
+    return () => setInvalidator(c, null);
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Focus + input dispatch                                              */
+/* ------------------------------------------------------------------ */
 
 /**
  * Focus stack + input dispatch.
@@ -228,8 +250,7 @@ export class FocusManager {
       if (!c || !c.visible) continue;
       const handler = c.onKey;
       if (!handler) continue;
-      const res = handler.call(c, e);
-      if (res === true) return true;
+      if (handler.call(c, e) === true) return true;
     }
     return false;
   }
@@ -258,6 +279,10 @@ export class FocusManager {
     return handler.call(target, e) === true;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Dialog stack                                                        */
+/* ------------------------------------------------------------------ */
 
 /** A LIFO stack of open dialogs. */
 export class DialogStack {
@@ -305,6 +330,10 @@ export class DialogStack {
     this.bus?.notify();
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Misc                                                                */
+/* ------------------------------------------------------------------ */
 
 /** A promise plus its resolver — handy for `Dialog.result`. */
 export interface Deferred<T> {
