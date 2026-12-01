@@ -314,22 +314,51 @@ function substitutePlaceholders(body: string, args: string[], hint: string | und
   });
 }
 
-function includeFiles(body: string, cwd: string): string {
-  return body.replace(/(^|[\s(])@([^\s@`]+)/g, (match, lead: string, rawPath: string) => {
-    const target = resolve(cwd, rawPath);
+/** Trailing characters that commonly follow an `@path` reference in prose. */
+const TRAILING_PUNCT = /[.,;:!?)\]}"'>]+$/;
+
+/**
+ * Resolve an `@path` reference, tolerating trailing punctuation that is
+ * not part of the filename (e.g. `@a.txt.` or `(@a.txt)`). Returns the
+ * file contents plus the punctuation that must be re-emitted verbatim,
+ * or `null` when no readable file matches.
+ */
+function resolveInclude(rawPath: string, cwd: string): { content: string; rest: string } | null {
+  let candidate = rawPath;
+  while (candidate.length > 0) {
+    const target = resolve(cwd, candidate);
     try {
-      if (!existsSync(target) || !statSync(target).isFile()) return match;
-      if (statSync(target).size > MAX_INCLUDE_BYTES) return match;
-      return `${lead}${readIncluded(target)}`;
+      if (existsSync(target) && statSync(target).isFile() && statSync(target).size <= MAX_INCLUDE_BYTES) {
+        return { content: readFileSync(target, 'utf8'), rest: rawPath.slice(candidate.length) };
+      }
     } catch {
-      return match;
+      /* fall through to trimming */
     }
+    const trimmed = candidate.replace(TRAILING_PUNCT, '');
+    if (trimmed === candidate) break;
+    candidate = trimmed;
+  }
+  return null;
+}
+
+function expandIncludesInText(text: string, cwd: string): string {
+  // `@` must start a reference: at the beginning of the text or after a
+  // non-word character (so `user@example.com` is left alone).
+  return text.replace(/(^|[^\w])@([^\s@`]+)/g, (match, lead: string, rawPath: string) => {
+    const resolved = resolveInclude(rawPath, cwd);
+    if (!resolved) return match;
+    return `${lead}${resolved.content}${resolved.rest}`;
   });
 }
 
-function readIncluded(path: string): string {
-  // Synchronous read keeps the include pass simple and ordered.
-  return readFileSync(path, 'utf8');
+function includeFiles(body: string, cwd: string): string {
+  // Inline shell commands are expanded later; leave their text intact so
+  // an `@` inside a command (e.g. `grep @foo`) is not mistaken for an
+  // include. Split on shell segments and only expand the prose between.
+  const parts = body.split(/(!`[^`\n]*`)/g);
+  return parts
+    .map((part, i) => (i % 2 === 1 ? part : expandIncludesInText(part, cwd)))
+    .join('');
 }
 
 function runShell(body: string, cwd: string): string {
