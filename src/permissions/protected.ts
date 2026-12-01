@@ -1,0 +1,184 @@
+import * as path from 'node:path';
+
+/**
+ * Paths that must never be auto-written by the agent, even in `yolo` mode.
+ *
+ * The rules are intentionally conservative: a false positive only costs the
+ * user one extra confirmation, while a false negative can silently rewrite
+ * the very configuration that governs the agent (settings, hooks, shell rc).
+ */
+
+/** Basenames of shell startup / rc files that are considered protected. */
+const SHELL_RC_BASENAMES = new Set<string>([
+  '.bashrc',
+  '.bash_profile',
+  '.bash_login',
+  '.bash_logout',
+  '.profile',
+  '.zshrc',
+  '.zshenv',
+  '.zprofile',
+  '.zlogin',
+  '.zlogout',
+  '.kshrc',
+  '.cshrc',
+  '.tcshrc',
+  '.login',
+  '.logout',
+  '.inputrc',
+  'config.fish',
+]);
+
+/** Directories whose immediate `hooks/` child is protected. */
+const HOOK_PARENTS = new Set<string>(['.git', '.argonaut', '.claude', '.opencode']);
+
+/** Names that only count as hook parents when nested under `.config/`. */
+const CONFIG_HOOK_PARENTS = new Set<string>(['argonaut', 'claude', 'opencode']);
+
+/** `/etc` files that configure the login shell. */
+const ETC_SHELL_FILES = new Set<string>([
+  'profile',
+  'bashrc',
+  'bash.bashrc',
+  'zshrc',
+  'zshenv',
+  'zprofile',
+  'zlogin',
+  'zlogout',
+]);
+
+/**
+ * Split a path into normalized, lower-cased segments.
+ *
+ * Both separators are accepted so Windows-style inputs behave the same as
+ * POSIX ones, and `.` / `..` are collapsed before matching so that
+ * `/repo/.git/../src/a.ts` is not mistaken for a protected path.
+ */
+function segmentsOf(input: string): string[] {
+  const unified = input.replace(/\\/g, '/');
+  const normalized = path.posix.normalize(unified);
+  return normalized
+    .split('/')
+    .filter((s) => s.length > 0 && s !== '.')
+    .map((s) => s.toLowerCase());
+}
+
+function endsWithSegments(segs: string[], tail: string[]): boolean {
+  if (segs.length < tail.length) return false;
+  const offset = segs.length - tail.length;
+  for (let i = 0; i < tail.length; i++) {
+    if (segs[offset + i] !== tail[i]) return false;
+  }
+  return true;
+}
+
+function isHooksPath(segs: string[]): boolean {
+  for (let i = 1; i < segs.length; i++) {
+    if (segs[i] !== 'hooks') continue;
+    const parent = segs[i - 1];
+    if (HOOK_PARENTS.has(parent)) return true;
+    if (CONFIG_HOOK_PARENTS.has(parent) && segs[i - 2] === '.config') return true;
+  }
+  return false;
+}
+
+function isSettingsPath(segs: string[]): boolean {
+  for (let i = 0; i < segs.length - 1; i++) {
+    const next = segs[i + 1];
+    if (segs[i] === '.argonaut' && next.startsWith('settings')) return true;
+    if (segs[i] === 'argonaut' && segs[i - 1] === '.config' && next.startsWith('settings')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isShellRc(segs: string[]): boolean {
+  const base = segs[segs.length - 1];
+  if (SHELL_RC_BASENAMES.has(base)) return true;
+
+  // Fish: ~/.config/fish/config.fish and ~/.config/fish/conf.d/*.fish
+  if (endsWithSegments(segs, ['.config', 'fish', 'config.fish'])) return true;
+  if (segs.length >= 2 && segs[segs.length - 2] === 'conf.d' && base.endsWith('.fish')) {
+    if (segs.includes('fish')) return true;
+  }
+
+  // System-wide shell configuration.
+  if (segs[0] === 'etc') {
+    if (ETC_SHELL_FILES.has(base)) return true;
+    if (segs[1] === 'profile.d' && base.endsWith('.sh')) return true;
+    if (segs[1] === 'fish' && (base === 'config.fish' || segs[2] === 'conf.d')) return true;
+  }
+
+  // PowerShell profiles (any casing, e.g. Microsoft.PowerShell_profile.ps1).
+  if (base.endsWith('profile.ps1')) return true;
+
+  return false;
+}
+
+/**
+ * True when `absPath` points at a path the agent must never write without an
+ * explicit user decision: `.git/`, `.argonaut/settings*`, hooks, shell rc
+ * files and git config.
+ */
+export function isProtectedPath(absPath: string): boolean {
+  if (typeof absPath !== 'string' || absPath.length === 0) return false;
+
+  const segs = segmentsOf(absPath);
+  if (segs.length === 0) return false;
+
+  const base = segs[segs.length - 1];
+
+  // Anything inside a `.git` directory (including the directory itself).
+  if (segs.includes('.git')) return true;
+
+  // Git configuration.
+  if (base === '.gitconfig' || base === '.gitmodules') return true;
+  if (endsWithSegments(segs, ['.config', 'git', 'config'])) return true;
+
+  // Agent settings.
+  if (isSettingsPath(segs)) return true;
+
+  // Hooks.
+  if (isHooksPath(segs)) return true;
+
+  // Shell startup files.
+  if (isShellRc(segs)) return true;
+
+  return false;
+}
+
+function comparable(p: string): string {
+  // macOS and Windows filesystems are commonly case-insensitive; normalizing
+  // here keeps the containment check consistent with what the OS will do.
+  return process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p;
+}
+
+function isInside(target: string, root: string): boolean {
+  const rel = path.relative(comparable(root), comparable(target));
+  if (rel === '') return true;
+  if (path.isAbsolute(rel)) return false;
+  return rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+/**
+ * True when `absPath` lies outside both the project directory and every
+ * explicitly allowed extra directory (`--add-dir`).
+ */
+export function isExternalPath(absPath: string, projectDir: string, addDirs: string[]): boolean {
+  if (typeof absPath !== 'string' || absPath.length === 0) return false;
+
+  const target = path.resolve(absPath);
+  const roots: string[] = [];
+  if (typeof projectDir === 'string' && projectDir.length > 0) {
+    roots.push(path.resolve(projectDir));
+  }
+  for (const dir of addDirs ?? []) {
+    if (typeof dir === 'string' && dir.length > 0) roots.push(path.resolve(dir));
+  }
+
+  for (const root of roots) {
+    if (isInside(target, root)) return false;
+  }
+  return true;
+}
