@@ -215,17 +215,21 @@ function httpError(status: number, detail: string): ArgoError {
   return new ArgoError(code, `google: HTTP ${status}${trimmed ? `: ${trimmed}` : ''}`);
 }
 
+/** SSE event boundary: LF LF or CRLF CRLF (spec allows both). */
+const EVENT_BOUNDARY = /\r?\n\r?\n/;
+
 /** Split a raw SSE buffer into complete events, returning the unconsumed tail. */
 function drainEvents(buffer: string): { events: string[]; rest: string } {
   const events: string[] = [];
-  let rest = buffer;
+  let start = 0;
   for (;;) {
-    const boundary = rest.indexOf('\n\n');
-    if (boundary === -1) break;
-    events.push(rest.slice(0, boundary));
-    rest = rest.slice(boundary + 2);
+    const match = EVENT_BOUNDARY.exec(buffer.slice(start));
+    if (!match) break;
+    const boundaryStart = start + match.index;
+    events.push(buffer.slice(start, boundaryStart));
+    start = boundaryStart + match[0].length;
   }
-  return { events, rest };
+  return { events, rest: buffer.slice(start) };
 }
 
 /** Pull the concatenated `data:` payload out of one SSE event block. */
