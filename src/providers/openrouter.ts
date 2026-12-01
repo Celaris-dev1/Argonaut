@@ -155,6 +155,11 @@ function mapLiveModel(m: ORModel): ModelInfo | null {
 }
 
 function bundledOpenrouterModels(): ModelInfo[] {
+  // Test seam: lets offline tests inject a bundled catalog without the
+  // models-registry module being present yet (module namespace objects
+  // cannot be re-bound at runtime).
+  const seam = (globalThis as { __ARGO_BUNDLED_OPENROUTER__?: ModelInfo[] }).__ARGO_BUNDLED_OPENROUTER__;
+  if (Array.isArray(seam)) return seam;
   const bundled = (modelsMod as { BUNDLED_MODELS?: ModelInfo[] } | null)?.BUNDLED_MODELS;
   if (!Array.isArray(bundled)) return [];
   return bundled.filter((m) => m.provider === 'openrouter');
