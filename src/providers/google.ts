@@ -9,7 +9,8 @@
  *    into a single `contents` entry or the API rejects the request.
  *  - Tool calls arrive as `parts[].functionCall` and are *not* streamed
  *    incrementally, so each one is expanded into a start/delta/end triple to
- *    keep the `StreamDelta` contract uniform with the other adapters.
+ *    keep the `StreamDelta` contract uniform with the other adapters. Call IDs
+ *    are minted locally (`tool_*` via `lib/id.ts`) because Gemini assigns none.
  *  - Thought summaries arrive as `parts[].text` with `thought: true` and are
  *    surfaced as `reasoning` deltas (§5).
  *
@@ -18,6 +19,7 @@
  */
 import { ArgoError, Codes } from '../core/errors.ts';
 import { mapEffort } from '../core/effort.ts';
+import { newId } from '../lib/id.ts';
 import { lookup } from './models.ts';
 import type { Message, ModelInfo, Part, Usage } from '../core/types.ts';
 import type { Provider, ProviderCtx, ProviderFactory, PromptRequest, StreamDelta, ToolSchema } from './interface.ts';
@@ -111,8 +113,21 @@ function sanitizeSchema(schema: unknown): Record<string, unknown> {
   return out;
 }
 
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Base64-encode bytes without relying on Node/Bun globals. */
 function toBase64(data: Uint8Array): string {
-  return Buffer.from(data).toString('base64');
+  let out = '';
+  for (let i = 0; i < data.length; i += 3) {
+    const b0 = data[i]!;
+    const b1 = data[i + 1];
+    const b2 = data[i + 2];
+    out += B64_ALPHABET[b0 >> 2];
+    out += B64_ALPHABET[((b0 & 0x03) << 4) | ((b1 ?? 0) >> 4)];
+    out += b1 === undefined ? '=' : B64_ALPHABET[((b1 & 0x0f) << 2) | ((b2 ?? 0) >> 6)];
+    out += b2 === undefined ? '=' : B64_ALPHABET[b2 & 0x3f];
+  }
+  return out;
 }
 
 /** Collect `callId -> tool name` so tool results can be replayed as functionResponse. */
@@ -215,9 +230,9 @@ function drainEvents(buffer: string): { events: string[]; rest: string } {
 
 /** Pull the concatenated `data:` payload out of one SSE event block. */
 function eventData(block: string): string | null {
-  const lines = block.split('\n');
   const data: string[] = [];
-  for (const line of lines) {
+  for (const rawLine of block.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (!line.startsWith('data:')) continue;
     data.push(line.slice(5).replace(/^ /, ''));
   }
@@ -249,6 +264,7 @@ class GoogleProvider implements Provider {
   }
 
   private async headers(signal: AbortSignal): Promise<Record<string, string>> {
+    void signal;
     const key = await this.apiKey();
     return {
       'content-type': 'application/json',
@@ -274,8 +290,12 @@ class GoogleProvider implements Provider {
 
     const body: Record<string, unknown> = { contents, generationConfig };
 
-    if (system.length > 0) {
-      body.systemInstruction = { parts: system.map((text) => ({ text })) };
+    // `req.system` blocks come from the context builder (instructions, agent
+    // prompt, …); `system`-role messages in the transcript are appended after
+    // them so both channels reach the model.
+    const allSystem = [...req.system, ...system];
+    if (allSystem.length > 0) {
+      body.systemInstruction = { parts: allSystem.map((text) => ({ text })) };
     }
 
     if (req.tools.length > 0) {
@@ -368,7 +388,6 @@ class GoogleProvider implements Provider {
     let sawFinish = false;
     let sawToolCall = false;
     let sawContent = false;
-    let callSeq = 0;
 
     try {
       for await (const chunk of this.ctx.http.postStream(url, {
@@ -419,7 +438,7 @@ class GoogleProvider implements Provider {
               if (part.functionCall) {
                 sawToolCall = true;
                 sawContent = true;
-                const callId = `call_google_${callSeq++}`;
+                const callId = newId('tool');
                 const name = part.functionCall.name;
                 yield { type: 'tool_call_start', callId, name };
                 yield {
