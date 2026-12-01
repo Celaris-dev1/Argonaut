@@ -2,9 +2,10 @@
  * Offline tests for the OpenRouter provider adapter.
  * Uses a fake HttpClient (no network) and a stub keychain/config context.
  */
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect } from 'bun:test';
 import { OpenRouterProvider, factory, OPENROUTER_DEFAULT_BASE_URL } from '../src/providers/openrouter';
-import type { ModelInfo, Message, Usage } from '../src/core/types';
+import { BUNDLED_MODELS } from '../src/providers/models';
+import type { Message, Usage } from '../src/core/types';
 import type { PromptRequest, StreamDelta } from '../src/providers/interface';
 import type { HttpClient } from '../src/lib/http';
 
@@ -38,10 +39,10 @@ class FakeHttpClient implements HttpClient {
   }
 }
 
-const ctx = (http: HttpClient) => ({
+const ctx = (http: HttpClient, keychainKey: string | null = null) => ({
   http,
   keychain: {
-    get: async () => null,
+    get: async () => keychainKey,
     set: async () => {},
     delete: async () => {},
   },
@@ -123,6 +124,17 @@ describe('openrouter streaming', () => {
     } satisfies Usage);
   });
 
+  test('maps cached prompt tokens from prompt_tokens_details', async () => {
+    const sse = [
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":3}}}\n',
+      'data: [DONE]\n',
+    ];
+    const p = new OpenRouterProvider({ apiKey: 'k' }, ctx(new FakeHttpClient(sse)));
+    const deltas = await collect(p.stream(makeReq()));
+    const usage = deltas.find((d) => d.type === 'usage')?.usage;
+    expect(usage).toEqual({ input: 100, output: 7, cacheRead: 40, cacheWrite: 0, reasoning: 3 });
+  });
+
   test('sends OpenAI-compatible request body with system, tools and effort', async () => {
     const http = new FakeHttpClient(['data: [DONE]\n']);
     const p = new OpenRouterProvider({ apiKey: 'sk-test' }, ctx(http));
@@ -140,6 +152,7 @@ describe('openrouter streaming', () => {
     const body = init.body as Record<string, unknown>;
     expect(body['model']).toBe('anthropic/claude-sonnet-4');
     expect(body['stream']).toBe(true);
+    expect(body['stream_options']).toEqual({ include_usage: true });
     expect(body['max_tokens']).toBe(256);
     expect(body['reasoning']).toEqual({ effort: 'high' }); // max clamps to high
     const messages = body['messages'] as Array<{ role: string; content: string }>;
@@ -148,6 +161,41 @@ describe('openrouter streaming', () => {
     const tools = body['tools'] as Array<{ type: string; function: { name: string } }>;
     expect(tools[0].type).toBe('function');
     expect(tools[0].function.name).toBe('read');
+  });
+
+  test('replays assistant tool calls and tool results in OpenAI shape', async () => {
+    const http = new FakeHttpClient(['data: [DONE]\n']);
+    const p = new OpenRouterProvider({ apiKey: 'k' }, ctx(http));
+    const messages: Message[] = [
+      makeMsg('user', 'fix it'),
+      {
+        id: 'msg_a',
+        sessionId: 'ses_test',
+        role: 'assistant',
+        parts: [
+          { type: 'text', text: 'reading' },
+          { type: 'tool_call', id: 'call_1', name: 'read', input: { path: 'a.ts' } },
+        ],
+        createdAt: 1,
+      },
+      {
+        id: 'msg_t',
+        sessionId: 'ses_test',
+        role: 'tool',
+        parts: [{ type: 'tool_result', callId: 'call_1', output: { text: 'contents' } }],
+        createdAt: 2,
+      },
+    ];
+    await collect(p.stream(makeReq({ messages })));
+    const body = http.postStreamCalls[0].init.body as Record<string, unknown>;
+    const sent = body['messages'] as Array<Record<string, unknown>>;
+    expect(sent[1]).toEqual({ role: 'user', content: 'fix it' });
+    expect(sent[2]).toEqual({
+      role: 'assistant',
+      content: 'reading',
+      tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"a.ts"}' } }],
+    });
+    expect(sent[3]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'contents' });
   });
 
   test('streams tool calls: start, deltas, end, done with tool_calls finish', async () => {
@@ -248,17 +296,6 @@ const liveBody = {
 };
 
 describe('openrouter model listing', () => {
-  const seamKey = '__ARGO_BUNDLED_OPENROUTER__' as const;
-  let orig: unknown;
-
-  beforeEach(() => {
-    orig = (globalThis as Record<string, unknown>)[seamKey];
-  });
-  afterEach(() => {
-    if (orig === undefined) delete (globalThis as Record<string, unknown>)[seamKey];
-    else (globalThis as Record<string, unknown>)[seamKey] = orig;
-  });
-
   test('maps live models into ModelInfo with capabilities', async () => {
     const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], liveBody)));
     const models = await p.listModels();
@@ -267,8 +304,9 @@ describe('openrouter model listing', () => {
     expect(alpha!.provider).toBe('openrouter');
     expect(alpha!.context).toBe(200000);
     expect(alpha!.maxOutput).toBe(8192);
-    expect(alpha!.inputCost).toBeCloseTo(0.000003, 10);
-    expect(alpha!.outputCost).toBeCloseTo(0.000015, 10);
+    // OpenRouter prices are per-token; the catalog convention is per-1M tokens.
+    expect(alpha!.inputCost).toBeCloseTo(3, 10);
+    expect(alpha!.outputCost).toBeCloseTo(15, 10);
     expect(alpha!.capabilities).toEqual({ tools: true, vision: true, reasoning: true, attachments: true });
     const beta = models.find((m) => m.id === 'vendor/beta');
     expect(beta!.capabilities.tools).toBe(false);
@@ -276,38 +314,37 @@ describe('openrouter model listing', () => {
   });
 
   test('merges live listing over bundled catalog (live wins, bundled kept)', async () => {
-    const bundled: ModelInfo[] = [
-      {
-        id: 'vendor/alpha', provider: 'openrouter', context: 1000, maxOutput: 100,
-        inputCost: 1, outputCost: 1,
-        capabilities: { tools: false, vision: false, reasoning: false, attachments: false },
-      },
-      {
-        id: 'vendor/bundled-only', provider: 'openrouter', context: 4096, maxOutput: 1024,
-        inputCost: 0, outputCost: 0,
-        capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
-      },
-    ];
-    (globalThis as Record<string, unknown>)[seamKey] = bundled;
-    const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], liveBody)));
+    const bundledId = 'anthropic/claude-sonnet-4.5';
+    const bundled = BUNDLED_MODELS.find((m) => m.provider === 'openrouter' && m.id === bundledId);
+    expect(bundled).toBeDefined();
+
+    const body = {
+      data: [
+        {
+          id: bundledId,
+          context_length: 999_999,
+          pricing: { prompt: '0.000001', completion: '0.000002' },
+          architecture: { input_modalities: ['text'] },
+          supported_parameters: ['tools'],
+        },
+      ],
+    };
+    const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], body)));
     const models = await p.listModels();
-    const alpha = models.find((m) => m.id === 'vendor/alpha')!;
-    expect(alpha.context).toBe(200000); // live wins
-    expect(models.find((m) => m.id === 'vendor/bundled-only')).toBeDefined(); // bundled kept
+    const merged = models.find((m) => m.id === bundledId)!;
+    expect(merged.context).toBe(999_999); // live wins
+    // Bundled-only entries survive.
+    const bundledOnly = BUNDLED_MODELS.find(
+      (m) => m.provider === 'openrouter' && m.id !== bundledId,
+    )!;
+    expect(models.find((m) => m.id === bundledOnly.id)).toBeDefined();
   });
 
   test('falls back to bundled catalog when listing fails (non-auth)', async () => {
-    const bundled: ModelInfo[] = [
-      {
-        id: 'vendor/bundled-only', provider: 'openrouter', context: 4096, maxOutput: 1024,
-        inputCost: 0, outputCost: 0,
-        capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
-      },
-    ];
-    (globalThis as Record<string, unknown>)[seamKey] = bundled;
     const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], undefined, [], [], 500)));
     const models = await p.listModels();
-    expect(models.some((m) => m.id === 'vendor/bundled-only')).toBe(true);
+    const bundledOnly = BUNDLED_MODELS.find((m) => m.provider === 'openrouter')!;
+    expect(models.some((m) => m.id === bundledOnly.id)).toBe(true);
   });
 
   test('auth failure on listing throws ProviderAuth', async () => {
@@ -330,6 +367,18 @@ describe('openrouter model listing', () => {
     );
     const models = await p.listModels();
     expect(models.find((m) => m.id === 'vendor/beta')!.context).toBe(999999);
+  });
+
+  test('appends unknown custom models instead of dropping them', async () => {
+    const p = new OpenRouterProvider(
+      { models: { 'my-org/private-route': { context: 32000, maxOutput: 4096 } } },
+      ctx(new FakeHttpClient([], liveBody)),
+    );
+    const models = await p.listModels();
+    const custom = models.find((m) => m.id === 'my-org/private-route');
+    expect(custom).toBeDefined();
+    expect(custom!.provider).toBe('openrouter');
+    expect(custom!.context).toBe(32000);
   });
 });
 
@@ -362,6 +411,13 @@ describe('openrouter auth', () => {
     }
   });
 
+  test('falls back to the keychain when no config/env key is present', async () => {
+    const http = new FakeHttpClient(['data: [DONE]\n']);
+    const p = new OpenRouterProvider({}, ctx(http, 'keychain-key'));
+    await collect(p.stream(makeReq()));
+    expect(http.postStreamCalls[0].init.headers?.['authorization']).toBe('Bearer keychain-key');
+  });
+
   test('custom baseURL and extra headers/body are honored', async () => {
     const http = new FakeHttpClient(['data: [DONE]\n']);
     const p = new OpenRouterProvider(
@@ -383,7 +439,7 @@ describe('openrouter auth', () => {
 describe('openrouter countTokens', () => {
   test('approximates tokens from text parts', async () => {
     const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([])));
-    const n = await p.countTokens!([{ parts: [{ type: 'text', text: 'a'.repeat(40) }] }]);
+    const n = await p.countTokens!([makeMsg('user', 'a'.repeat(40))]);
     expect(n).toBe(10);
   });
 });
