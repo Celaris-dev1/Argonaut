@@ -17,12 +17,14 @@
  *  2. **Text is de-duplicated.** Text and reasoning deltas are forwarded immediately so
  *     the UI keeps streaming, but a retry suppresses the prefix that was already
  *     delivered. A deterministic provider replays the same prefix, so the consumer sees
- *     each character exactly once. The same suppression carries across a hand-off to the
- *     next provider in the chain, so a fallback that replays the prefix does not
- *     duplicate it.
+ *     each character exactly once.
+ *
+ * Resume state is scoped per provider: a retry replays the same model and therefore the
+ * same prefix, but a hand-off to the next provider is a different model whose output is
+ * unrelated, so its text is forwarded in full.
  *
  * Usage deltas are buffered until the attempt reaches its terminal `done`, so a stream
- * that dies after reporting usage does not report it twice.
+ * that dies after reporting usage does not report it twice once the retry succeeds.
  *
  * Aborts are honoured everywhere: before an attempt, between deltas, and while sleeping
  * between retries. An abort never triggers a retry.
@@ -75,24 +77,22 @@ export async function* streamWithFallback(
 
   let lastError: unknown;
 
-  // Resume state shared across the whole chain: a retry (or a fallback provider that
-  // replays the same prefix) must not duplicate output the consumer already received.
-  let emittedText = 0;
-  let emittedReasoning = 0;
-  let skipText = 0;
-  let skipReasoning = 0;
-  const delivered = new Set<string>();
-
   for (let index = 0; index < chain.length; index++) {
     const target = chain[index]!;
     const attemptReq = retarget(req, target);
 
+    // Per-provider resume state.
+    let emittedText = 0;
+    let emittedReasoning = 0;
+    let skipText = 0;
+    let skipReasoning = 0;
+    const delivered = new Set<string>();
     let attempt = 0;
 
     for (;;) {
       throwIfAborted(req.signal);
 
-      // Re-sync: suppress the prefix the consumer already received.
+      // Re-sync: suppress the prefix the consumer already received from this provider.
       skipText = emittedText;
       skipReasoning = emittedReasoning;
 
