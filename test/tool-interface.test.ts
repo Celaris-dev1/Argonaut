@@ -101,9 +101,9 @@ describe('ToolRegistry.schemas', () => {
     const reg = new ToolRegistry();
     reg.add(makeTool());
     const [schema] = reg.schemas();
-    expect(schema.name).toBe('read');
-    expect(schema.description).toBe('Read a file from disk');
-    expect(schema.parameters).toEqual({
+    expect(schema?.name).toBe('read');
+    expect(schema?.description).toBe('Read a file from disk');
+    expect(schema?.parameters).toEqual({
       type: 'object',
       properties: { path: { type: 'string' } },
       required: ['path'],
@@ -113,14 +113,14 @@ describe('ToolRegistry.schemas', () => {
   test('defaults a missing schema to an empty object schema', () => {
     const reg = new ToolRegistry();
     reg.add(makeTool({ schema: {} }));
-    expect(reg.schemas()[0].parameters).toEqual({ type: 'object', properties: {} });
+    expect(reg.schemas()[0]?.parameters).toEqual({ type: 'object', properties: {} });
   });
 
   test('does not leak the tool schema by reference', () => {
     const reg = new ToolRegistry();
     const tool = makeTool();
     reg.add(tool);
-    const params = reg.schemas()[0].parameters as Record<string, any>;
+    const params = reg.schemas()[0]?.parameters as Record<string, any>;
     params.properties.path.type = 'number';
     expect((tool.schema.properties as any).path.type).toBe('string');
   });
