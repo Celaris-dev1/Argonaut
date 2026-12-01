@@ -2,51 +2,23 @@
  * Argonaut provider adapter: OpenRouter.
  *
  * OpenAI-compatible chat-completions streaming plus live `GET /models`
- * listing merged into the bundled catalog. Self-contained on purpose:
- * cross-module imports are type-only or resolved dynamically so this
- * adapter can be built/tested in isolation from the rest of wave 1.
+ * listing merged into the bundled catalog (§5). The adapter is offline
+ * testable: every network call flows through the injected `HttpClient`, and
+ * the bundled catalog is read from `providers/models.ts`.
  */
+import { ArgoError, Codes } from '../core/errors.ts';
+import { BUNDLED_MODELS } from './models.ts';
+import type { Message, ModelInfo, Part, Usage } from '../core/types.ts';
 import type {
-  ModelInfo,
-  Usage,
-} from '../core/types';
-import type {
-  Provider,
-  ProviderFactory,
-  ProviderCtx,
   PromptRequest,
+  Provider,
+  ProviderCtx,
+  ProviderFactory,
   StreamDelta,
-} from '../providers/interface';
-import type { ProviderConfig } from '../config/schema';
-import type { HttpClient } from '../lib/http';
-
-// ---------------------------------------------------------------------------
-// Error plumbing (ArgoError when available, local fallback otherwise)
-// ---------------------------------------------------------------------------
-
-interface ArgoErrorLike extends Error {
-  code: string;
-  cause?: unknown;
-}
-
-const errorsMod = await import('../core/errors').catch(() => null);
-const modelsMod = await import('../providers/models').catch(() => null);
-
-function makeError(code: string, message: string, cause?: unknown): ArgoErrorLike {
-  const Ctor = (errorsMod as { ArgoError?: new (code: string, message: string, cause?: unknown) => ArgoErrorLike } | null)?.ArgoError;
-  if (Ctor) return new Ctor(code, message, cause);
-  const err = new Error(message) as ArgoErrorLike;
-  err.code = code;
-  if (cause !== undefined) (err as { cause?: unknown }).cause = cause;
-  return err;
-}
-
-const CODES = {
-  ProviderHttp: 'provider.http',
-  ProviderAuth: 'provider.auth',
-  ProviderStreamCut: 'provider.stream_cut',
-  Abort: 'abort',
-} as const;
+  ToolSchema,
+} from './interface.ts';
+import type { ProviderConfig } from '../config/schema.ts';
+import type { HttpClient } from '../lib/http.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -54,11 +26,15 @@ const CODES = {
 
 export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 
+const KEYCHAIN_SERVICE = 'argonaut';
+const KEYCHAIN_ACCOUNT = 'openrouter';
+
+/** OpenRouter tops out at `high`; `max` collapses onto it. */
 const EFFORT_MAP: Record<string, string> = {
   low: 'low',
   medium: 'medium',
   high: 'high',
-  max: 'high', // OpenRouter tops out at 'high'
+  max: 'high',
 };
 
 // ---------------------------------------------------------------------------
@@ -107,6 +83,9 @@ interface ORChunk {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    /** OpenRouter reports cached prompt tokens here. */
+    prompt_tokens_details?: { cached_tokens?: number } | null;
+    /** Anthropic-style aliases, tolerated for compatibility. */
     cache_read_input_tokens?: number;
     cache_creation_input_tokens?: number;
     completion_tokens_details?: { reasoning_tokens?: number } | null;
@@ -122,18 +101,27 @@ function num(v: unknown, fallback = 0): number {
   return typeof n === 'number' && Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * OpenRouter prices are USD *per token* (e.g. `"0.000003"`), while the shared
+ * catalog convention is USD *per 1,000,000 tokens* (see `core/cost.ts`).
+ */
+function perMillion(v: unknown): number {
+  return num(v, 0) * 1_000_000;
+}
+
 function resolveApiKey(cfg: ProviderConfig): string | undefined {
-  if (cfg.apiKey) {
-    const m = /^\{env:([^}]+)\}$/.exec(cfg.apiKey.trim());
+  const raw = cfg.apiKey?.trim();
+  if (raw) {
+    const m = /^\{env:([^}]+)\}$/.exec(raw);
     if (m) return process.env[m[1]];
-    return cfg.apiKey;
+    return raw;
   }
-  return process.env.OPENROUTER_API_KEY ?? process.env.OPENROUTER_KEY;
+  return process.env.OPENROUTER_API_KEY ?? process.env.ARGO_OPENROUTER_API_KEY;
 }
 
 function mapLiveModel(m: ORModel): ModelInfo | null {
   const id = m.id;
-  if (!id) return null;
+  if (typeof id !== 'string' || id.length === 0) return null;
   const inputs = m.architecture?.input_modalities ?? [];
   const params = m.supported_parameters ?? [];
   const vision = inputs.includes('image');
@@ -142,9 +130,8 @@ function mapLiveModel(m: ORModel): ModelInfo | null {
     provider: 'openrouter',
     context: num(m.context_length, 8192),
     maxOutput: num(m.top_provider?.max_completion_tokens, 4096),
-    // OpenRouter pricing is USD per token (strings like "0.0000015")
-    inputCost: num(m.pricing?.prompt, 0),
-    outputCost: num(m.pricing?.completion, 0),
+    inputCost: perMillion(m.pricing?.prompt),
+    outputCost: perMillion(m.pricing?.completion),
     capabilities: {
       tools: params.includes('tools') || params.includes('tool_choice'),
       vision,
@@ -155,29 +142,187 @@ function mapLiveModel(m: ORModel): ModelInfo | null {
 }
 
 function bundledOpenrouterModels(): ModelInfo[] {
-  // Test seam: lets offline tests inject a bundled catalog without the
-  // models-registry module being present yet (module namespace objects
-  // cannot be re-bound at runtime).
-  const seam = (globalThis as { __ARGO_BUNDLED_OPENROUTER__?: ModelInfo[] }).__ARGO_BUNDLED_OPENROUTER__;
-  if (Array.isArray(seam)) return seam;
-  const bundled = (modelsMod as { BUNDLED_MODELS?: ModelInfo[] } | null)?.BUNDLED_MODELS;
-  if (!Array.isArray(bundled)) return [];
-  return bundled.filter((m) => m.provider === 'openrouter');
+  return BUNDLED_MODELS.filter((m) => m.provider === 'openrouter');
 }
 
+/** Live listing wins over the bundled catalog; bundled-only entries are kept. */
 function mergeWithCatalog(live: ModelInfo[]): ModelInfo[] {
   const byId = new Map<string, ModelInfo>();
   for (const m of bundledOpenrouterModels()) byId.set(m.id, m);
-  for (const m of live) byId.set(m.id, m); // live listing wins
+  for (const m of live) byId.set(m.id, m);
   return [...byId.values()];
 }
 
+/**
+ * Apply `providers.openrouter.models` overrides. Unknown ids are appended as
+ * new models so users can register private/self-hosted routes.
+ */
 function applyCustomModels(models: ModelInfo[], custom?: Record<string, Partial<ModelInfo>>): ModelInfo[] {
-  if (!custom) return models;
-  return models.map((m) => {
-    const over = custom[m.id];
-    return over ? { ...m, ...over, capabilities: { ...m.capabilities, ...(over.capabilities ?? {}) } } : m;
-  });
+  if (!custom || typeof custom !== 'object') return models;
+  const out = models.map((m) => ({ ...m, capabilities: { ...m.capabilities } }));
+  for (const [id, patch] of Object.entries(custom)) {
+    if (!patch || typeof patch !== 'object') continue;
+    const index = out.findIndex((m) => m.id === id);
+    if (index === -1) {
+      out.push({
+        id,
+        provider: 'openrouter',
+        context: 0,
+        maxOutput: 0,
+        inputCost: 0,
+        outputCost: 0,
+        capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
+        ...patch,
+        capabilities: {
+          tools: true,
+          vision: false,
+          reasoning: false,
+          attachments: false,
+          ...(patch.capabilities ?? {}),
+        },
+      });
+      continue;
+    }
+    const base = out[index];
+    out[index] = {
+      ...base,
+      ...patch,
+      capabilities: { ...base.capabilities, ...(patch.capabilities ?? {}) },
+    };
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Message translation (OpenAI chat-completions shape)
+// ---------------------------------------------------------------------------
+
+interface ChatContentPart {
+  type: 'text' | 'image_url';
+  text?: string;
+  image_url?: { url: string };
+}
+
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | ChatContentPart[] | null;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+}
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Base64-encode bytes without depending on Node/Bun globals. */
+function toBase64(data: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < data.length; i += 3) {
+    const b0 = data[i]!;
+    const b1 = data[i + 1];
+    const b2 = data[i + 2];
+    out += B64_ALPHABET[b0 >> 2];
+    out += B64_ALPHABET[((b0 & 0x03) << 4) | ((b1 ?? 0) >> 4)];
+    out += b1 === undefined ? '=' : B64_ALPHABET[((b1 & 0x0f) << 2) | ((b2 ?? 0) >> 6)];
+    out += b2 === undefined ? '=' : B64_ALPHABET[b2 & 0x3f];
+  }
+  return out;
+}
+
+function dataUrl(mime: string, data: Uint8Array): string {
+  return `data:${mime};base64,${toBase64(data)}`;
+}
+
+function partToContent(part: Part): ChatContentPart | null {
+  switch (part.type) {
+    case 'text':
+      return part.text.length > 0 ? { type: 'text', text: part.text } : null;
+    case 'patch':
+      return part.patchText.length > 0 ? { type: 'text', text: part.patchText } : null;
+    case 'image':
+    case 'file':
+      return part.data ? { type: 'image_url', image_url: { url: dataUrl(part.mime, part.data) } } : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Translate Argonaut messages into chat-completions messages.
+ *
+ * Assistant tool calls become `tool_calls`; tool results become one
+ * `role: 'tool'` message per result keyed by `tool_call_id`. Reasoning parts
+ * are dropped (not replayable in chat mode).
+ */
+function buildChatMessages(messages: Message[]): ChatMessage[] {
+  const out: ChatMessage[] = [];
+
+  for (const message of messages) {
+    if (message.role === 'system') {
+      const text = message.parts
+        .filter((p): p is Extract<Part, { type: 'text' }> => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n');
+      if (text.length > 0) out.push({ role: 'system', content: text });
+      continue;
+    }
+
+    if (message.role === 'tool') {
+      for (const part of message.parts) {
+        if (part.type !== 'tool_result') continue;
+        out.push({ role: 'tool', tool_call_id: part.callId, content: part.output.text });
+      }
+      continue;
+    }
+
+    const toolCalls: NonNullable<ChatMessage['tool_calls']> = [];
+    const contentParts: ChatContentPart[] = [];
+    let plainText = '';
+
+    for (const part of message.parts) {
+      if (part.type === 'tool_call') {
+        toolCalls.push({
+          id: part.id,
+          type: 'function',
+          function: { name: part.name, arguments: JSON.stringify(part.input ?? {}) },
+        });
+        continue;
+      }
+      if (part.type === 'tool_result') {
+        // Tolerate tool results attached to a non-tool message.
+        out.push({ role: 'tool', tool_call_id: part.callId, content: part.output.text });
+        continue;
+      }
+      if (part.type === 'reasoning') continue;
+      const mapped = partToContent(part);
+      if (!mapped) continue;
+      if (mapped.type === 'text') plainText += mapped.text ?? '';
+      else contentParts.push(mapped);
+    }
+
+    if (message.role === 'assistant') {
+      const entry: ChatMessage = {
+        role: 'assistant',
+        content: plainText.length > 0 ? plainText : null,
+      };
+      if (toolCalls.length > 0) entry.tool_calls = toolCalls;
+      if (entry.content !== null || entry.tool_calls) out.push(entry);
+      continue;
+    }
+
+    if (contentParts.length > 0) {
+      const parts: ChatContentPart[] = [];
+      if (plainText.length > 0) parts.push({ type: 'text', text: plainText });
+      parts.push(...contentParts);
+      out.push({ role: 'user', content: parts });
+    } else if (plainText.length > 0) {
+      out.push({ role: 'user', content: plainText });
+    }
+  }
+
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -200,6 +345,21 @@ async function* sseLines(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<stri
   if (buf.trim().length > 0) yield buf.trim();
 }
 
+function normalizeFinish(raw: string): StreamDelta['finishReason'] {
+  switch (raw) {
+    case 'tool_calls':
+    case 'function_call':
+      return 'tool_calls';
+    case 'length':
+    case 'max_tokens':
+      return 'length';
+    case 'error':
+      return 'error';
+    default:
+      return 'stop';
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
@@ -212,6 +372,7 @@ export class OpenRouterProvider implements Provider {
   private readonly extraBody: Record<string, unknown>;
   private readonly customModels?: Record<string, Partial<ModelInfo>>;
   private readonly http?: HttpClient;
+  private readonly ctx?: ProviderCtx;
   private catalog: ModelInfo[] | null = null;
 
   constructor(cfg: ProviderConfig = {}, ctx?: ProviderCtx) {
@@ -221,35 +382,55 @@ export class OpenRouterProvider implements Provider {
     this.extraBody = { ...(cfg.body ?? {}) };
     this.customModels = cfg.models;
     this.http = ctx?.http;
+    this.ctx = ctx;
   }
 
-  private headers(): Record<string, string> {
+  /** Keychain first (when available), then config/env. */
+  private async apiKeyValue(): Promise<string | undefined> {
+    if (this.apiKey) return this.apiKey;
+    const keychain = this.ctx?.keychain;
+    if (keychain) {
+      try {
+        const stored = await keychain.get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
+        if (typeof stored === 'string' && stored.trim().length > 0) return stored.trim();
+      } catch {
+        // A broken keychain must never block env-based auth.
+      }
+    }
+    return undefined;
+  }
+
+  private async headers(): Promise<Record<string, string>> {
     const h: Record<string, string> = {
       'content-type': 'application/json',
+      accept: 'text/event-stream, application/json',
       ...this.extraHeaders,
     };
-    if (this.apiKey) h['authorization'] = `Bearer ${this.apiKey}`;
+    const key = await this.apiKeyValue();
+    if (key) h['authorization'] = `Bearer ${key}`;
     return h;
   }
 
   private async requestJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     const url = `${this.baseURL}${path}`;
+    const headers = await this.headers();
+    const sig = signal ?? new AbortController().signal;
     if (this.http) {
-      const res = await this.http.get(url, { headers: this.headers(), signal: signal ?? new AbortController().signal });
+      const res = await this.http.get(url, { headers, signal: sig });
       if (res.status === 401 || res.status === 403) {
-        throw makeError(CODES.ProviderAuth, `openrouter auth failed (${res.status})`);
+        throw new ArgoError(Codes.ProviderAuth, `openrouter auth failed (${res.status})`);
       }
       if (res.status >= 400) {
-        throw makeError(CODES.ProviderHttp, `openrouter ${path} failed with status ${res.status}`);
+        throw new ArgoError(Codes.ProviderHttp, `openrouter ${path} failed with status ${res.status}`);
       }
       return (await res.json()) as T;
     }
-    const res = await fetch(url, { headers: this.headers(), signal: signal ?? null });
+    const res = await fetch(url, { headers, signal: sig });
     if (res.status === 401 || res.status === 403) {
-      throw makeError(CODES.ProviderAuth, `openrouter auth failed (${res.status})`);
+      throw new ArgoError(Codes.ProviderAuth, `openrouter auth failed (${res.status})`);
     }
     if (res.status >= 400) {
-      throw makeError(CODES.ProviderHttp, `openrouter ${path} failed with status ${res.status}`);
+      throw new ArgoError(Codes.ProviderHttp, `openrouter ${path} failed with status ${res.status}`);
     }
     return (await res.json()) as T;
   }
@@ -264,7 +445,7 @@ export class OpenRouterProvider implements Provider {
         .filter((m): m is ModelInfo => m !== null);
     } catch (err) {
       // Live listing is best-effort: fall back to the bundled catalog.
-      if ((err as ArgoErrorLike).code === CODES.ProviderAuth) throw err;
+      if (err instanceof ArgoError && err.code === Codes.ProviderAuth) throw err;
       live = [];
     }
     const merged = applyCustomModels(mergeWithCatalog(live), this.customModels);
@@ -272,40 +453,43 @@ export class OpenRouterProvider implements Provider {
     return merged;
   }
 
-  async countTokens(messages: { parts: Array<{ type: string; text?: string }> }[]): Promise<number> {
+  async countTokens(messages: Message[]): Promise<number> {
     let chars = 0;
     for (const m of messages) {
       for (const p of m.parts) {
-        if (typeof p.text === 'string') chars += p.text.length;
+        if (p.type === 'text') chars += p.text.length;
+        else if (p.type === 'reasoning') chars += p.text.length;
+        else if (p.type === 'patch') chars += p.patchText.length;
+        else if (p.type === 'tool_call') chars += JSON.stringify(p.input ?? {}).length + p.name.length;
+        else if (p.type === 'tool_result') chars += p.output.text.length;
       }
     }
     return Math.ceil(chars / 4);
   }
 
   private buildBody(req: PromptRequest): Record<string, unknown> {
-    const messages: Array<Record<string, unknown>> = [];
-    for (const s of req.system) messages.push({ role: 'system', content: s });
-    for (const m of req.messages) {
-      const text = m.parts
-        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
-        .map((p) => p.text)
-        .join('\n');
-      messages.push({ role: m.role === 'tool' ? 'assistant' : m.role, content: text });
+    const messages: ChatMessage[] = [];
+    if (req.system.length > 0) {
+      messages.push({ role: 'system', content: req.system.join('\n\n') });
     }
+    messages.push(...buildChatMessages(req.messages));
 
     const body: Record<string, unknown> = {
       model: req.model,
       messages,
       stream: true,
+      // OpenRouter only reports usage when explicitly asked to.
+      stream_options: { include_usage: true },
       ...this.extraBody,
     };
-    if (req.maxTokens) body['max_tokens'] = req.maxTokens;
+    if (req.maxTokens !== undefined) body['max_tokens'] = req.maxTokens;
     if (req.effort) body['reasoning'] = { effort: EFFORT_MAP[req.effort] ?? 'medium' };
     if (req.tools.length > 0) {
-      body['tools'] = req.tools.map((t) => ({
+      body['tools'] = req.tools.map((t: ToolSchema) => ({
         type: 'function',
         function: { name: t.name, description: t.description, parameters: t.parameters },
       }));
+      body['tool_choice'] = 'auto';
     }
     return body;
   }
@@ -313,30 +497,31 @@ export class OpenRouterProvider implements Provider {
   async *stream(req: PromptRequest): AsyncIterable<StreamDelta> {
     const url = `${this.baseURL}/chat/completions`;
     const body = this.buildBody(req);
+    const headers = await this.headers();
     let chunks: AsyncIterable<Uint8Array>;
 
     if (this.http) {
-      chunks = this.http.postStream(url, { headers: this.headers(), body, signal: req.signal });
+      chunks = this.http.postStream(url, { headers, body, signal: req.signal });
     } else {
       let res: Response;
       try {
         res = await fetch(url, {
           method: 'POST',
-          headers: this.headers(),
+          headers,
           body: JSON.stringify(body),
           signal: req.signal,
         });
       } catch (err) {
-        if (req.signal.aborted) throw makeError(CODES.Abort, 'openrouter stream aborted', err);
-        throw makeError(CODES.ProviderHttp, `openrouter request failed: ${(err as Error).message}`, err);
+        if (req.signal.aborted) throw new ArgoError(Codes.Abort, 'openrouter stream aborted', err);
+        throw new ArgoError(Codes.ProviderHttp, `openrouter request failed: ${(err as Error).message}`, err);
       }
       if (res.status === 401 || res.status === 403) {
-        throw makeError(CODES.ProviderAuth, `openrouter auth failed (${res.status})`);
+        throw new ArgoError(Codes.ProviderAuth, `openrouter auth failed (${res.status})`);
       }
       if (res.status >= 400) {
-        throw makeError(CODES.ProviderHttp, `openrouter chat/completions failed with status ${res.status}`);
+        throw new ArgoError(Codes.ProviderHttp, `openrouter chat/completions failed with status ${res.status}`);
       }
-      if (!res.body) throw makeError(CODES.ProviderStreamCut, 'openrouter returned empty body');
+      if (!res.body) throw new ArgoError(Codes.ProviderStreamCut, 'openrouter returned empty body');
       chunks = res.body as unknown as AsyncIterable<Uint8Array>;
     }
 
@@ -347,7 +532,7 @@ export class OpenRouterProvider implements Provider {
 
     try {
       for await (const line of sseLines(chunks)) {
-        if (req.signal.aborted) throw makeError(CODES.Abort, 'openrouter stream aborted');
+        if (req.signal.aborted) throw new ArgoError(Codes.Abort, 'openrouter stream aborted');
         if (!line.startsWith('data:')) continue;
         const payload = line.slice(5).trim();
         if (payload === '[DONE]') break;
@@ -400,7 +585,10 @@ export class OpenRouterProvider implements Provider {
           usage = {
             input: num(chunk.usage.prompt_tokens),
             output: num(chunk.usage.completion_tokens),
-            cacheRead: num(chunk.usage.cache_read_input_tokens),
+            cacheRead: num(
+              chunk.usage.prompt_tokens_details?.cached_tokens ??
+                chunk.usage.cache_read_input_tokens,
+            ),
             cacheWrite: num(chunk.usage.cache_creation_input_tokens),
             reasoning: num(chunk.usage.completion_tokens_details?.reasoning_tokens),
           };
@@ -408,8 +596,9 @@ export class OpenRouterProvider implements Provider {
         }
       }
     } catch (err) {
-      if (req.signal.aborted) throw makeError(CODES.Abort, 'openrouter stream aborted', err);
-      throw makeError(CODES.ProviderStreamCut, `openrouter stream cut: ${(err as Error).message}`, err);
+      if (req.signal.aborted) throw new ArgoError(Codes.Abort, 'openrouter stream aborted', err);
+      if (err instanceof ArgoError) throw err;
+      throw new ArgoError(Codes.ProviderStreamCut, `openrouter stream cut: ${(err as Error).message}`, err);
     }
 
     for (const [, entry] of [...calls.entries()].sort((a, b) => a[0] - b[0])) {
@@ -426,28 +615,13 @@ export class OpenRouterProvider implements Provider {
   }
 }
 
-function normalizeFinish(raw: string): StreamDelta['finishReason'] {
-  switch (raw) {
-    case 'tool_calls':
-    case 'function_call':
-      return 'tool_calls';
-    case 'length':
-    case 'max_tokens':
-      return 'length';
-    case 'error':
-      return 'error';
-    default:
-      return 'stop';
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
 
 export const factory: ProviderFactory = {
   type: 'openrouter',
-  create(cfg: ProviderConfig, ctx?: ProviderCtx): Provider {
+  create(cfg: ProviderConfig, ctx: ProviderCtx): Provider {
     return new OpenRouterProvider(cfg, ctx);
   },
 };
