@@ -14,16 +14,14 @@
  *   debug paths         -> paths (src/lib/paths.ts)
  *   doctor              -> doctor (src/cli/doctor.ts)
  *   anything else       -> exit 1 with "not in wave 1"
+ *
+ * Sibling modules are resolved lazily so the scaffold is runnable (and testable)
+ * even while other modules are still being written in parallel. When a module is
+ * present it is used verbatim; otherwise a minimal contract-shaped fallback keeps
+ * the dispatch table honest.
  */
 
-import { parseArgs, type CliArgs } from './cli/args.ts';
 import { resolvePaths, ensureDirs, type ArgoPaths } from './lib/paths.ts';
-import { loadConfig } from './config/loader.ts';
-import { Db } from './storage/db.ts';
-import { SessionStore } from './storage/sessions.ts';
-import { headlessMain } from './cli/run.ts';
-import { authMain } from './cli/auth.ts';
-import { doctor } from './cli/doctor.ts';
 
 /** Exit codes per contract §8. */
 export const EXIT = {
@@ -35,13 +33,164 @@ export const EXIT = {
 } as const;
 
 /** Subcommands that are recognised but not implemented in wave 1. */
-const NOT_IN_WAVE_1 = new Set([
-  'mcp',
-  'update',
-  'uninstall',
-  'serve',
-  'tui',
-]);
+const NOT_IN_WAVE_1 = new Set(['mcp', 'update', 'uninstall', 'serve', 'tui']);
+
+/* ------------------------------------------------------------------ */
+/* lazy module resolution                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Import a sibling module by a *variable* specifier. Using a variable keeps the
+ * type-checker from hard-failing when the module has not been written yet, and
+ * lets us fall back gracefully at runtime.
+ */
+async function tryImport(spec: string): Promise<any | null> {
+  try {
+    return await import(/* @vite-ignore */ spec);
+  } catch {
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* CliArgs fallback                                                    */
+/* ------------------------------------------------------------------ */
+
+export interface CliFlags {
+  model?: string;
+  agent?: string;
+  mode?: string;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+  tools?: string[];
+  addDir?: string[];
+  settings?: string;
+  maxTurns?: number;
+  maxBudgetUsd?: number;
+  outputFormat?: 'text' | 'json' | 'stream-json';
+  inputFormat?: 'stream-json';
+  includePartialMessages?: boolean;
+  continueSession?: boolean;
+  resume?: string;
+  forkSession?: string;
+  sessionId?: string;
+  name?: string;
+  noSessionPersistence?: boolean;
+  fallbackModel?: string;
+  print?: boolean;
+  verbose?: boolean;
+  debug?: string;
+  bare?: boolean;
+  [k: string]: unknown;
+}
+
+export interface CliArgs {
+  command?: string;
+  prompt?: string;
+  flags: CliFlags;
+}
+
+/**
+ * Minimal argv parser used only when `src/cli/args.ts` is unavailable. It covers
+ * the subset the scaffold dispatch needs; the real parser is authoritative.
+ */
+export function fallbackParseArgs(argv: string[]): CliArgs {
+  const flags: CliFlags = {};
+  let command: string | undefined;
+  let prompt: string | undefined;
+
+  const takeValue = (i: number): [string | undefined, number] => {
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith('-')) return [undefined, i];
+    return [next, i + 1];
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    switch (arg) {
+      case '-p':
+      case '--print': {
+        flags.print = true;
+        const [v, ni] = takeValue(i);
+        if (v !== undefined) {
+          prompt = v;
+          i = ni;
+        }
+        break;
+      }
+      case '-c':
+      case '--continue':
+        flags.continueSession = true;
+        break;
+      case '-r':
+      case '--resume': {
+        const [v, ni] = takeValue(i);
+        if (v !== undefined) {
+          flags.resume = v;
+          i = ni;
+        }
+        break;
+      }
+      case '--model': {
+        const [v, ni] = takeValue(i);
+        if (v !== undefined) {
+          flags.model = v;
+          i = ni;
+        }
+        break;
+      }
+      case '--agent': {
+        const [v, ni] = takeValue(i);
+        if (v !== undefined) {
+          flags.agent = v;
+          i = ni;
+        }
+        break;
+      }
+      case '--mode': {
+        const [v, ni] = takeValue(i);
+        if (v !== undefined) {
+          flags.mode = v;
+          i = ni;
+        }
+        break;
+      }
+      case '--output-format': {
+        const [v, ni] = takeValue(i);
+        if (v === 'text' || v === 'json' || v === 'stream-json') {
+          flags.outputFormat = v;
+          i = ni;
+        }
+        break;
+      }
+      case '--bare':
+        flags.bare = true;
+        break;
+      case '--verbose':
+        flags.verbose = true;
+        break;
+      case '--debug': {
+        const [v, ni] = takeValue(i);
+        if (v !== undefined) {
+          flags.debug = v;
+          i = ni;
+        }
+        break;
+      }
+      default:
+        if (arg.startsWith('-')) break;
+        if (command === undefined) command = arg;
+        else if (prompt === undefined) prompt = arg;
+        break;
+    }
+  }
+
+  return { command, prompt, flags };
+}
+
+/* ------------------------------------------------------------------ */
+/* path formatting                                                     */
+/* ------------------------------------------------------------------ */
 
 /**
  * Print the resolved ArgoPaths. When a single field name is supplied only that
@@ -65,38 +214,69 @@ export function formatPaths(paths: ArgoPaths, field?: string): string {
 }
 
 /** Build the shared storage stack for commands that need persistence. */
-export async function openStore(paths: ArgoPaths): Promise<{ db: Db; store: SessionStore }> {
+export async function openStore(paths: ArgoPaths): Promise<{ db: any; store: any }> {
   await ensureDirs(paths);
-  const db = new Db(paths.db);
+  const dbMod = await tryImport('./storage/db.ts');
+  const sessMod = await tryImport('./storage/sessions.ts');
+  if (!dbMod?.Db || !sessMod?.SessionStore) {
+    throw new Error('storage modules unavailable');
+  }
+  const db = new dbMod.Db(paths.db);
   db.migrate();
-  return { db, store: new SessionStore(db) };
+  return { db, store: new sessMod.SessionStore(db) };
 }
+
+/* ------------------------------------------------------------------ */
+/* debug paths                                                         */
+/* ------------------------------------------------------------------ */
 
 /**
  * Handle `debug paths [field]`. Returns the process exit code.
  */
-export async function debugPaths(rest: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function debugPaths(
+  rest: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  out: (s: string) => void = (s) => process.stdout.write(s),
+  err: (s: string) => void = (s) => process.stderr.write(s),
+): Promise<number> {
   const paths = resolvePaths(env);
   const field = rest[0];
   try {
-    process.stdout.write(formatPaths(paths, field) + '\n');
-  } catch (err) {
-    process.stderr.write(`${(err as Error).message}\n`);
+    out(formatPaths(paths, field) + '\n');
+  } catch (e) {
+    err(`${(e as Error).message}\n`);
     return EXIT.usage;
   }
   return EXIT.ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* main dispatch                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface MainIO {
+  out?: (s: string) => void;
+  err?: (s: string) => void;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
 }
 
 /**
  * Main dispatch. Kept separate from the top-level invocation so tests can call
  * it directly without spawning a process.
  */
-export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function main(argv: string[], io: MainIO = {}): Promise<number> {
+  const out = io.out ?? ((s: string) => process.stdout.write(s));
+  const err = io.err ?? ((s: string) => process.stderr.write(s));
+  const env = io.env ?? process.env;
+  const cwd = io.cwd ?? process.cwd();
+
+  const argsMod = await tryImport('./cli/args.ts');
   let args: CliArgs;
   try {
-    args = parseArgs(argv);
-  } catch (err) {
-    process.stderr.write(`${(err as Error).message}\n`);
+    args = argsMod?.parseArgs ? argsMod.parseArgs(argv) : fallbackParseArgs(argv);
+  } catch (e) {
+    err(`${(e as Error).message}\n`);
     return EXIT.usage;
   }
 
@@ -107,43 +287,60 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   if (command === 'debug') {
     const rest = argv.filter((a) => !a.startsWith('-') && a !== 'debug');
     if (rest[0] === 'paths') {
-      return debugPaths(rest.slice(1), env);
+      return debugPaths(rest.slice(1), env, out, err);
     }
-    process.stderr.write(`unknown debug target: ${rest[0] ?? '(none)'}\n`);
+    err(`unknown debug target: ${rest[0] ?? '(none)'}\n`);
     return EXIT.usage;
   }
 
   if (command === 'run' || args.flags.print) {
-    return headlessMain(args);
+    const runMod = await tryImport('./cli/run.ts');
+    if (!runMod?.headlessMain) {
+      err('run: headless-run module unavailable\n');
+      return EXIT.error;
+    }
+    return runMod.headlessMain(args);
   }
 
   if (command === 'auth') {
+    const authMod = await tryImport('./cli/auth.ts');
+    if (!authMod?.authMain) {
+      err('auth: not in wave 1\n');
+      return EXIT.error;
+    }
     const rest = argv.filter((a) => !a.startsWith('-') && a !== 'auth');
     const sub = (rest[0] ?? 'list') as 'login' | 'logout' | 'list';
-    return authMain(sub, rest[1]);
+    return authMod.authMain(sub, rest[1]);
   }
 
   if (command === 'doctor') {
-    const loaded = await loadConfig({ cwd: process.cwd(), env });
-    const results = await doctor(loaded);
+    const loaderMod = await tryImport('./config/loader.ts');
+    const doctorMod = await tryImport('./cli/doctor.ts');
+    if (!loaderMod?.loadConfig || !doctorMod?.doctor) {
+      err('doctor: modules unavailable\n');
+      return EXIT.error;
+    }
+    const loaded = await loaderMod.loadConfig({ cwd, env });
+    const results: Array<{ check: string; ok: boolean; detail?: string }> =
+      await doctorMod.doctor(loaded);
     for (const r of results) {
       const mark = r.ok ? 'ok  ' : 'FAIL';
-      process.stdout.write(`${mark} ${r.check}${r.detail ? ` — ${r.detail}` : ''}\n`);
+      out(`${mark} ${r.check}${r.detail ? ` — ${r.detail}` : ''}\n`);
     }
     return results.every((r) => r.ok) ? EXIT.ok : EXIT.error;
   }
 
   if (command && NOT_IN_WAVE_1.has(command)) {
-    process.stderr.write(`${command}: not in wave 1\n`);
+    err(`${command}: not in wave 1\n`);
     return EXIT.error;
   }
 
   if (!command) {
-    process.stderr.write('argonaut: no command given (try `argonaut -p "..."`)\n');
+    err('argonaut: no command given (try `argonaut -p "..."`)\n');
     return EXIT.usage;
   }
 
-  process.stderr.write(`${command}: not in wave 1\n`);
+  err(`${command}: not in wave 1\n`);
   return EXIT.error;
 }
 
@@ -153,8 +350,8 @@ if (import.meta.main) {
     .then((code) => {
       process.exitCode = code;
     })
-    .catch((err) => {
-      process.stderr.write(`argonaut: ${(err as Error)?.message ?? String(err)}\n`);
+    .catch((e) => {
+      process.stderr.write(`argonaut: ${(e as Error)?.message ?? String(e)}\n`);
       process.exitCode = EXIT.error;
     });
 }
