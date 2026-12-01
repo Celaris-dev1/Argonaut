@@ -15,7 +15,7 @@ export interface MdNode {
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const HR_RE = /^(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const LIST_RE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-const TABLE_DIVIDER_RE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+const TABLE_DIVIDER_RE = /^\s*\|?(\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?\s*$/;
 
 function isTableDivider(line: string): boolean {
   return line.includes('|') && TABLE_DIVIDER_RE.test(line);
@@ -41,18 +41,18 @@ export class StreamingMdParser {
   private inTable = false;
   private tableRows: string[][] = [];
   private paraLines: string[] = [];
+  private pendingTableHeader = false;
 
   /** Feed a chunk; returns nodes for blocks that completed during this chunk. */
   push(chunk: string): MdNode[] {
     this.buf += chunk;
     const out: MdNode[] = [];
-    // Only process up to the last newline; keep the trailing partial line buffered.
-    let nl = this.buf.lastIndexOf('\n');
+    const nl = this.buf.lastIndexOf('\n');
     if (nl === -1) return out;
     const processable = this.buf.slice(0, nl + 1);
     this.buf = this.buf.slice(nl + 1);
     for (const line of processable.split('\n')) {
-      if (line === '') continue; // split yields trailing '' after final \n
+      if (line === '') continue; // trailing '' after final \n
       this.handleLine(line, out);
     }
     return out;
@@ -67,17 +67,11 @@ export class StreamingMdParser {
       this.codeLang = '';
       this.codeLines = [];
     }
-    if (this.inList) {
-      out.push(this.finishList());
-    }
+    if (this.inList) out.push(this.finishList());
     if (this.inQuote) {
-      out.push({ type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] });
-      this.inQuote = false;
-      this.quoteLines = [];
+      out.push(this.finishQuote());
     }
-    if (this.inTable) {
-      out.push(this.finishTable());
-    }
+    if (this.inTable) out.push(this.finishTable());
     if (this.paraLines.length) {
       out.push({ type: 'paragraph', text: this.paraLines.join('\n') });
       this.paraLines = [];
@@ -96,6 +90,13 @@ export class StreamingMdParser {
     }
   }
 
+  private finishQuote(): MdNode {
+    const node: MdNode = { type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] };
+    this.inQuote = false;
+    this.quoteLines = [];
+    return node;
+  }
+
   private finishList(): MdNode {
     const node: MdNode = { type: 'list', children: this.listItems.map((t) => ({ type: 'paragraph' as MdNodeType, text: t })) };
     if (this.listDepth > 0) node.depth = this.listDepth;
@@ -109,7 +110,27 @@ export class StreamingMdParser {
     const node: MdNode = { type: 'table', children: this.tableRows.map((cells) => ({ type: 'paragraph' as MdNodeType, text: cells.join(' | ') })) };
     this.inTable = false;
     this.tableRows = [];
+    this.pendingTableHeader = false;
     return node;
+  }
+
+  /** A tentative table turned out to be plain text; recover the header line. */
+  private abortTentativeTable(out: MdNode[]): void {
+    const header = this.tableRows[0];
+    this.inTable = false;
+    this.tableRows = [];
+    this.pendingTableHeader = false;
+    out.push({ type: 'paragraph', text: header.join(' | ') });
+  }
+
+  private closeAllBlocks(out: MdNode[]): void {
+    this.closeParagraph(out);
+    if (this.inList) out.push(this.finishList());
+    if (this.inQuote) out.push(this.finishQuote());
+    if (this.inTable) {
+      if (this.pendingTableHeader) this.abortTentativeTable(out);
+      else out.push(this.finishTable());
+    }
   }
 
   private handleLine(line: string, out: MdNode[]): void {
@@ -122,14 +143,7 @@ export class StreamingMdParser {
         this.codeLang = '';
         this.codeLines = [];
       } else {
-        this.closeParagraph(out);
-        if (this.inList) out.push(this.finishList());
-        if (this.inQuote) {
-          out.push({ type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] });
-          this.inQuote = false;
-          this.quoteLines = [];
-        }
-        if (this.inTable) out.push(this.finishTable());
+        this.closeAllBlocks(out);
         this.inCode = true;
         this.codeLang = fence[2] || '';
       }
@@ -140,99 +154,63 @@ export class StreamingMdParser {
       return;
     }
 
-    // blank line closes paragraph / list / quote / table
+    // blank line closes open blocks
     if (line.trim() === '') {
-      this.closeParagraph(out);
-      if (this.inList) out.push(this.finishList());
-      if (this.inQuote) {
-        out.push({ type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] });
-        this.inQuote = false;
-        this.quoteLines = [];
-      }
-      if (this.inTable) out.push(this.finishTable());
+      this.closeAllBlocks(out);
       return;
     }
 
     // heading
     const h = line.match(HEADING_RE);
     if (h) {
-      this.closeParagraph(out);
-      if (this.inList) out.push(this.finishList());
-      if (this.inQuote) {
-        out.push({ type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] });
-        this.inQuote = false;
-        this.quoteLines = [];
-      }
-      if (this.inTable) out.push(this.finishTable());
+      this.closeAllBlocks(out);
       out.push({ type: 'heading', depth: h[1].length, text: h[2].trim() });
       return;
     }
 
     // hr
     if (HR_RE.test(line.trim())) {
-      this.closeParagraph(out);
-      if (this.inList) out.push(this.finishList());
-      if (this.inQuote) {
-        out.push({ type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] });
-        this.inQuote = false;
-        this.quoteLines = [];
-      }
-      if (this.inTable) out.push(this.finishTable());
+      this.closeAllBlocks(out);
       out.push({ type: 'hr' });
       return;
     }
 
-    // table
+    // table rows
     if (line.includes('|')) {
       if (this.inTable) {
-        if (isTableDivider(line)) return; // separator row: skip
+        if (isTableDivider(line)) {
+          this.pendingTableHeader = false;
+          return;
+        }
         this.tableRows.push(splitRow(line));
         return;
       }
-      // possible table start: current line + divider on next line unknown yet.
-      // Buffer: treat as paragraph continuation candidate; we peek by holding it.
-      // Simplest robust approach: start table tentatively; if next line isn't a
-      // divider, flush as paragraph.
-      this.closeParagraph(out);
-      if (this.inList) out.push(this.finishList());
-      if (this.inQuote) {
-        out.push({ type: 'quote', children: [{ type: 'paragraph', text: this.quoteLines.join('\n') }] });
-        this.inQuote = false;
-        this.quoteLines = [];
-      }
+      // tentative table start; confirmed only when the next line is a divider
+      this.closeAllBlocks(out);
       this.inTable = true;
-      this.tableRows = [splitRow(line)];
       this.pendingTableHeader = true;
+      this.tableRows = [splitRow(line)];
       return;
     }
 
-    // list
+    // list items
     const li = line.match(LIST_RE);
     if (li) {
       this.closeParagraph(out);
       if (this.inTable) {
-        if (this.pendingTableHeader) {
-          // wasn't a table after all
-          this.inTable = false;
-          const header = this.tableRows[0];
-          this.tableRows = [];
-          out.push({ type: 'paragraph', text: header.join(' | ') });
-        } else {
-          out.push(this.finishTable());
-        }
+        if (this.pendingTableHeader) this.abortTentativeTable(out);
+        else out.push(this.finishTable());
       }
       if (this.inQuote) {
-        // list inside quote: append to quote text
         this.quoteLines.push(line.replace(/^\s*>\s?/, ''));
         return;
       }
-      const depth = Math.floor((li[1].length || 0) / 2);
+      const depth = Math.floor((li[1]?.length ?? 0) / 2);
       if (!this.inList) {
         this.inList = true;
         this.listDepth = depth;
         this.listItems = [li[3]];
       } else if (depth > this.listDepth) {
-        // nested: append indented content to previous item (flat model)
         this.listItems[this.listItems.length - 1] += '\n' + '  '.repeat(depth - this.listDepth) + li[3];
       } else {
         this.listItems.push(li[3]);
@@ -241,38 +219,29 @@ export class StreamingMdParser {
       return;
     }
 
-    // quote
+    // blockquote
     if (/^\s*>/.test(line)) {
       this.closeParagraph(out);
       if (this.inList) out.push(this.finishList());
       if (this.inTable) {
-        if (this.pendingTableHeader) {
-          this.inTable = false;
-          const header = this.tableRows[0];
-          this.tableRows = [];
-          out.push({ type: 'paragraph', text: header.join(' | ') });
-        } else out.push(this.finishTable());
+        if (this.pendingTableHeader) this.abortTentativeTable(out);
+        else out.push(this.finishTable());
       }
       this.inQuote = true;
       this.quoteLines.push(line.replace(/^\s*>\s?/, ''));
       return;
     }
 
-    // continuation inside quote
+    // lazy continuation inside a quote
     if (this.inQuote) {
       this.quoteLines.push(line.trim());
       return;
     }
 
-    // table continuation check: if we opened a tentative table and this line
-    // has no '|', the "table" was actually a paragraph line containing '|'.
+    // non-| line while a tentative table is open: it was just a paragraph
     if (this.inTable) {
       if (this.pendingTableHeader) {
-        this.inTable = false;
-        const header = this.tableRows[0];
-        this.tableRows = [];
-        out.push({ type: 'paragraph', text: header.join(' | ') });
-        this.pendingTableHeader = false;
+        this.abortTentativeTable(out);
         this.paraLines.push(line.trim());
         return;
       }
@@ -283,8 +252,6 @@ export class StreamingMdParser {
     // paragraph text (lazy continuation)
     this.paraLines.push(line.trim());
   }
-
-  private pendingTableHeader = false;
 }
 
 export function parseMarkdown(src: string): MdNode[] {
