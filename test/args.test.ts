@@ -69,6 +69,10 @@ describe('parseArgs — model, agent, mode', () => {
     expect(a.flags.model).toBe('fake/one');
   });
 
+  test('-m=value attached form', () => {
+    expect(parseArgs(['-m=fake/one']).flags.model).toBe('fake/one');
+  });
+
   test('--agent', () => {
     const a = parseArgs(['--agent', 'plan', '-p', 'hi']);
     expect(a.flags.agent).toBe('plan');
@@ -166,6 +170,25 @@ describe('parseArgs — numeric flags', () => {
     expect(a.flags.maxTurns).toBe(3);
     expect(a.flags.maxBudgetUsd).toBe(1.25);
   });
+
+  test('empty numeric value is rejected, not coerced to 0', () => {
+    expect(() => parseArgs(['--max-turns='])).toThrow(/expects a number/);
+    expect(() => parseArgs(['--max-budget-usd='])).toThrow(/expects a number/);
+    expect(() => parseArgs(['--max-turns', ' '])).toThrow(/expects a number/);
+  });
+
+  test('hex and binary literals are rejected', () => {
+    expect(() => parseArgs(['--max-turns', '0x10'])).toThrow(/expects a number/);
+    expect(() => parseArgs(['--max-turns', '0b11'])).toThrow(/expects a number/);
+  });
+
+  test('scientific notation is accepted', () => {
+    expect(parseArgs(['--max-turns', '1e3']).flags.maxTurns).toBe(1000);
+  });
+
+  test('surrounding whitespace is trimmed', () => {
+    expect(parseArgs(['--max-turns', ' 5 ']).flags.maxTurns).toBe(5);
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -222,6 +245,10 @@ describe('parseArgs — session flags', () => {
     const a = parseArgs(['-r', 'ses_abc', '-p', 'resume']);
     expect(a.flags.resume).toBe('ses_abc');
     expect(a.prompt).toBe('resume');
+  });
+
+  test('-r=id attached form', () => {
+    expect(parseArgs(['-r=ses_abc']).flags.resume).toBe('ses_abc');
   });
 
   test('--resume=id', () => {
@@ -314,6 +341,12 @@ describe('parseArgs — settings, mcp, debug', () => {
 
   test('--debug=filters', () => {
     expect(parseArgs(['--debug=api,http']).flags.debug).toBe('api,http');
+  });
+
+  test('--debug does not swallow the following positional', () => {
+    const a = parseArgs(['-p', 'hi', '--debug', 'api']);
+    expect(a.flags.debug).toBe('');
+    expect(a.prompt).toBe('hi api');
   });
 });
 
@@ -461,5 +494,28 @@ describe('parseArgs — golden invocations', () => {
     expect(a.command).toBeUndefined();
     expect(a.prompt).toBe('run do it');
     expect(a.flags.model).toBe('fake/one');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* negative numeric values                                             */
+/* ------------------------------------------------------------------ */
+
+describe('parseArgs — negative numeric values', () => {
+  test('negative number as space-separated value is accepted', () => {
+    expect(parseArgs(['--max-budget-usd', '-1']).flags.maxBudgetUsd).toBe(-1);
+    expect(parseArgs(['--max-turns', '-3']).flags.maxTurns).toBe(-3);
+  });
+
+  test('negative decimal as value', () => {
+    expect(parseArgs(['--max-budget-usd', '-0.5']).flags.maxBudgetUsd).toBe(-0.5);
+  });
+
+  test('negative number via = form', () => {
+    expect(parseArgs(['--max-budget-usd=-2.5']).flags.maxBudgetUsd).toBe(-2.5);
+  });
+
+  test('a real flag after a value-taking flag still throws', () => {
+    expect(() => parseArgs(['--model', '--bare'])).toThrow(/requires a value/);
   });
 });
