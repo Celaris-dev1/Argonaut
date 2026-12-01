@@ -8,9 +8,10 @@
  * are renamed into place, so a concurrent or crashed writer can never leave a
  * half-written blob visible under its final name.
  *
- * `put` is idempotent: identical bytes always map to the same hash and the
- * file is never rewritten once present. `get` verifies the digest of what is
- * read from disk and throws a coded `ArgoError` on corruption or absence.
+ * `put` is idempotent: identical bytes always map to the same hash and an
+ * already-present, intact blob is never rewritten. `get` verifies the digest of
+ * what is read from disk and throws a coded `ArgoError` on corruption or
+ * absence.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -20,7 +21,6 @@ import { ArgoError } from '../core/errors';
 /** Module-local error codes (ArgoError accepts any string code). */
 const BlobCodes = {
   Write: 'blob.write',
-  Read: 'blob.read',
   NotFound: 'blob.not_found',
   Corrupt: 'blob.corrupt',
 } as const;
@@ -39,19 +39,15 @@ export class BlobStore {
   constructor(private dir: string) {}
 
   /**
-   * Store `data` and return its sha256 hex digest. Idempotent: if the blob is
-   * already present (verified by size), the digest is returned without
-   * touching disk.
+   * Store `data` and return its sha256 hex digest. Idempotent: if an intact
+   * blob is already present (same size *and* same digest), the digest is
+   * returned without touching disk. A same-sized but corrupted file is
+   * repaired by rewriting it.
    */
   async put(data: Uint8Array): Promise<string> {
     const hash = sha256Hex(data);
     const finalPath = blobPath(this.dir, hash);
-    try {
-      const existing = await stat(finalPath);
-      if (existing.isFile() && existing.size === data.byteLength) return hash;
-    } catch {
-      // not present yet — fall through to write
-    }
+    if (await isIntact(finalPath, hash, data.byteLength)) return hash;
 
     const shard = join(this.dir, hash.slice(0, 2));
     const tmp = join(shard, `.tmp-${hash.slice(0, 8)}-${randomBytes(6).toString('hex')}`);
@@ -92,5 +88,21 @@ export class BlobStore {
       );
     }
     return new Uint8Array(buf);
+  }
+}
+
+/**
+ * True when `path` holds a regular file of `size` bytes whose digest is
+ * `hash`. Size alone is not enough: a crash or external edit can leave a
+ * same-length file with different bytes, which would otherwise stay corrupt
+ * forever because `put` would skip the rewrite.
+ */
+async function isIntact(path: string, hash: string, size: number): Promise<boolean> {
+  try {
+    const existing = await stat(path);
+    if (!existing.isFile() || existing.size !== size) return false;
+    return sha256Hex(await readFile(path)) === hash;
+  } catch {
+    return false;
   }
 }
