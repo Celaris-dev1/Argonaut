@@ -241,9 +241,9 @@ describe('buildContext', () => {
       tools: registry([]),
     });
 
-    expect(ctx.messages.map((m) => m.id)).toEqual(['msg_result', 'msg_call'].slice(0, 0).concat(ctx.messages.map((m) => m.id)));
     expect(ctx.messages.at(-1)!.id).toBe(tail.id);
     expect(ctx.messages[0]!.role).not.toBe('tool');
+    expect(ctx.messages.map((m) => m.id)).not.toContain(call.id);
   });
 
   test('counts tokens from system and message text', async () => {
