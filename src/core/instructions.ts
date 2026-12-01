@@ -133,7 +133,15 @@ async function readDirDocs(dir: string, seen: Set<string>): Promise<string[]> {
 /** Resolve one `instructions` config entry into zero or more documents. */
 async function readConfigured(spec: string, root: string, seen: Set<string>): Promise<string[]> {
   if (isUrl(spec)) {
-    const doc = await readUrl(spec);
+    // `file://` URLs point at a local document, so route them through the same
+    // reader as files: this dedupes against documents already loaded and
+    // expands their `@path` imports like any other local source.
+    if (spec.startsWith('file://')) {
+      const path = decodeURIComponent(spec.slice('file://'.length));
+      const doc = await readDocument(path, seen);
+      return doc === null ? [] : [doc];
+    }
+    const doc = await readUrl(spec, seen);
     return doc === null ? [] : [doc];
   }
 
@@ -160,7 +168,8 @@ async function readConfigured(spec: string, root: string, seen: Set<string>): Pr
 /**
  * Read, sanitize and import-expand a single document.
  *
- * Returns `null` when the file is unreadable or already visited.
+ * Returns `null` when the file is unreadable, already visited, or yields no
+ * content after comment stripping.
  */
 async function readDocument(path: string, seen: Set<string>, hops = 0): Promise<string | null> {
   const abs = resolve(path);
@@ -183,9 +192,13 @@ async function readDocument(path: string, seen: Set<string>, hops = 0): Promise<
   return trimmed.length === 0 ? null : trimmed;
 }
 
-/** Remove `<!-- ... -->` blocks, including multi-line ones. */
+/**
+ * Remove `<!-- ... -->` blocks, including multi-line ones. An unterminated
+ * comment is stripped through to the end of the document so a stray opener
+ * never leaks markup into the prompt.
+ */
 function stripHtmlComments(text: string): string {
-  return text.replace(/<!--[\s\S]*?-->/g, '');
+  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
 }
 
 /**
@@ -217,7 +230,9 @@ async function expandImports(
     // repeating the document (also breaks import cycles).
     if (seen.has(abs)) continue;
     const nested = await readDocument(abs, seen, hops + 1);
-    out.push(nested === null ? line : nested);
+    // The file exists but contributes nothing (empty or comment-only): drop the
+    // directive rather than leaving a dangling `@path` line in the prompt.
+    if (nested !== null) out.push(nested);
   }
   return out.join('\n');
 }
@@ -239,17 +254,11 @@ function isUrl(spec: string): boolean {
   return /^https?:\/\//i.test(spec) || spec.startsWith('file://');
 }
 
-async function readUrl(spec: string): Promise<string | null> {
-  if (spec.startsWith('file://')) {
-    try {
-      const path = decodeURIComponent(spec.slice('file://'.length));
-      const raw = await readFile(path, 'utf8');
-      const trimmed = stripHtmlComments(raw).trim();
-      return trimmed.length === 0 ? null : trimmed;
-    } catch {
-      return null;
-    }
-  }
+async function readUrl(spec: string, seen: Set<string>): Promise<string | null> {
+  // Dedupe repeated URL entries within a single load.
+  const key = `url:${spec}`;
+  if (seen.has(key)) return null;
+  seen.add(key);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), URL_TIMEOUT_MS);
@@ -286,7 +295,7 @@ async function expandGlob(pattern: string, root: string): Promise<string[]> {
   const segments = abs.split(sep);
 
   let split = 0;
-  while (split < segments.length && !hasGlobMagic(segments[split])) split++;
+  while (split < segments.length && !hasGlobMagic(segments[split]!)) split++;
 
   const base = segments.slice(0, split).join(sep) || sep;
   const relPattern = segments.slice(split).join('/');
@@ -321,7 +330,7 @@ async function walk(dir: string, rel: string, matcher: RegExp, out: string[]): P
 function globToRegExp(pattern: string): RegExp {
   let out = '^';
   for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
+    const ch = pattern[i]!;
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
         i++;
