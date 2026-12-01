@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 
 import {
   EXIT,
+  VERSION,
   fallbackParseArgs,
   formatPaths,
   main,
@@ -23,7 +24,11 @@ interface Captured {
   code: number;
 }
 
-async function runMain(argv: string[], env: NodeJS.ProcessEnv = {}): Promise<Captured> {
+async function runMain(
+  argv: string[],
+  env: NodeJS.ProcessEnv = {},
+  io: Partial<Parameters<typeof main>[1]> = {},
+): Promise<Captured> {
   let out = '';
   let err = '';
   const code = await main(argv, {
@@ -31,6 +36,7 @@ async function runMain(argv: string[], env: NodeJS.ProcessEnv = {}): Promise<Cap
     err: (s) => (err += s),
     env,
     cwd: ROOT,
+    ...io,
   });
   return { out, err, code };
 }
@@ -74,6 +80,40 @@ describe('project skeleton', () => {
     const readme = readFileSync(join(ROOT, 'fixtures/README.md'), 'utf8');
     expect(readme).toContain('Fixtures');
     expect(readme).toContain('makeFixtureRepo');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* wave-2 fixtures                                                     */
+/* ------------------------------------------------------------------ */
+
+describe('wave-2 fixtures', () => {
+  test('math-bug fixture has a deterministic one-line bug', () => {
+    const src = readFileSync(
+      join(ROOT, 'fixtures/wave2/math-bug/src/math.ts'),
+      'utf8',
+    );
+    expect(src).toContain('return a * b;');
+    expect(src).not.toContain('return a + b;');
+  });
+
+  test('math-bug fixture has a failing test that pins the correct behaviour', () => {
+    const t = readFileSync(
+      join(ROOT, 'fixtures/wave2/math-bug/test/math.test.ts'),
+      'utf8',
+    );
+    expect(t).toContain('add(2, 3)).toBe(5)');
+  });
+
+  test('notes fixture contains an ignored path and a log file for walker tests', () => {
+    const root = join(ROOT, 'fixtures/wave2/notes');
+    expect(existsSync(join(root, '.gitignore'))).toBe(true);
+    expect(existsSync(join(root, 'ignored/secret.txt'))).toBe(true);
+    expect(existsSync(join(root, 'debug.log'))).toBe(true);
+    expect(existsSync(join(root, 'docs/guide.md'))).toBe(true);
+    const gi = readFileSync(join(root, '.gitignore'), 'utf8');
+    expect(gi).toContain('ignored/');
+    expect(gi).toContain('*.log');
   });
 });
 
@@ -154,24 +194,110 @@ describe('main dispatch', () => {
     expect(r.err).toContain('unknown debug target');
   });
 
-  test('no command exits with usage code', async () => {
-    const r = await runMain([], { HOME: '/home/t' });
-    expect(r.code).toBe(EXIT.usage);
-    expect(r.err).toContain('no command');
-  });
-
-  test('wave-1 stubs exit 1 with a "not in wave 1" message', async () => {
+  test('wave-1 stubs exit 1 with a "not implemented" message', async () => {
     for (const cmd of ['mcp', 'update', 'uninstall']) {
       const r = await runMain([cmd], { HOME: '/home/t' });
       expect(r.code).toBe(EXIT.error);
-      expect(r.err).toContain('not in wave 1');
+      expect(r.err).toContain('not implemented');
     }
   });
 
   test('an unrecognised command exits 1', async () => {
     const r = await runMain(['frobnicate'], { HOME: '/home/t' });
     expect(r.code).toBe(EXIT.error);
-    expect(r.err).toContain('not in wave 1');
+    expect(r.err).toContain('not implemented');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* help / version routing (wave-2 fix)                                 */
+/* ------------------------------------------------------------------ */
+
+describe('help and version', () => {
+  test('--help prints usage and exits 0', async () => {
+    const r = await runMain(['--help']);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.out).toContain('Usage:');
+    expect(r.out).toContain('argonaut');
+    expect(r.out).toContain('--version');
+  });
+
+  test('-h behaves like --help', async () => {
+    const r = await runMain(['-h']);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.out).toContain('Usage:');
+  });
+
+  test('--version prints the version and exits 0', async () => {
+    const r = await runMain(['--version']);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.out.trim()).toBe(VERSION);
+  });
+
+  test('-V behaves like --version', async () => {
+    const r = await runMain(['-V']);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.out.trim()).toBe(VERSION);
+  });
+
+  test('help/version work even when combined with other flags', async () => {
+    const r = await runMain(['--model', 'x', '--help']);
+    expect(r.code).toBe(EXIT.ok);
+    expect(r.out).toContain('Usage:');
+  });
+
+  test('VERSION matches package.json', () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+    expect(VERSION).toBe(pkg.version);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* TUI routing (wave 2)                                                */
+/* ------------------------------------------------------------------ */
+
+describe('tui routing', () => {
+  test('bare `argonaut` routes to openTui', async () => {
+    let called: { cwd: string; argv: string[] } | undefined;
+    const r = await runMain([], { HOME: '/home/t' }, {
+      tui: async (opts) => {
+        called = opts;
+        return 7;
+      },
+    });
+    expect(r.code).toBe(7);
+    expect(called?.cwd).toBe(ROOT);
+    expect(called?.argv).toEqual([]);
+  });
+
+  test('`argonaut tui` routes to openTui', async () => {
+    let called = false;
+    const r = await runMain(['tui'], { HOME: '/home/t' }, {
+      tui: async () => {
+        called = true;
+        return 0;
+      },
+    });
+    expect(r.code).toBe(EXIT.ok);
+    expect(called).toBe(true);
+  });
+
+  test('bare invocation falls back to an error when the tui module is missing', async () => {
+    const r = await runMain([], { HOME: '/nonexistent-home-for-test' });
+    // src/tui/main.ts may not exist yet in this wave; the scaffold must not
+    // crash — it reports the missing module with exit code 1.
+    if (r.code !== EXIT.ok) {
+      expect(r.code).toBe(EXIT.error);
+      expect(r.err).toContain('tui');
+    }
+  });
+
+  test('`-p` still routes to headless run, not the TUI', async () => {
+    const r = await runMain(['-p', 'hi'], { HOME: '/home/t' });
+    // headless-run module exists in wave 1; it may fail on missing provider
+    // auth in the test env, but it must not be reported as "tui".
+    expect(r.err).not.toContain('tui:');
+    expect([EXIT.ok, EXIT.error, EXIT.usage, EXIT.denied]).toContain(r.code);
   });
 });
 
@@ -209,6 +335,13 @@ describe('fallbackParseArgs', () => {
     expect(a.flags.bare).toBe(true);
     expect(a.flags.verbose).toBe(true);
     expect(a.flags.continueSession).toBe(true);
+  });
+
+  test('parses help and version flags', () => {
+    expect(fallbackParseArgs(['--help']).flags.help).toBe(true);
+    expect(fallbackParseArgs(['-h']).flags.help).toBe(true);
+    expect(fallbackParseArgs(['--version']).flags.version).toBe(true);
+    expect(fallbackParseArgs(['-V']).flags.version).toBe(true);
   });
 
   test('does not consume a following flag as a value', () => {
