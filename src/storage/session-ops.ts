@@ -1,4 +1,4 @@
-import type { Message, Part, SessionMeta, Usage } from '../core/types.ts';
+import type { FilePart, ImagePart, Message, Part, SessionMeta, Usage } from '../core/types.ts';
 import { ArgoError } from '../core/errors.ts';
 import { newId } from '../lib/id.ts';
 
@@ -41,6 +41,37 @@ interface ExportEnvelope {
 
 function opsError(code: string, message: string, cause?: unknown): ArgoError {
   return new ArgoError(code, message, cause);
+}
+
+/* ------------------------------------------------------------------ */
+/* binary payload encoding                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * JSON has no byte type. `Uint8Array` payloads (file/image `data`) are tagged
+ * with a single `$u8` key holding base64 so they survive export → import
+ * unchanged instead of degrading into `{"0":1,"1":2,...}` objects.
+ */
+function encodeBinary(value: unknown): unknown {
+  return JSON.stringify(value, (_key, v) => {
+    if (v instanceof Uint8Array) return { $u8: Buffer.from(v).toString('base64') };
+    return v;
+  });
+}
+
+function decodeBinary<T>(text: string): T {
+  return JSON.parse(text, (_key, v) => {
+    if (
+      v !== null &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      typeof (v as Record<string, unknown>).$u8 === 'string' &&
+      Object.keys(v as Record<string, unknown>).length === 1
+    ) {
+      return new Uint8Array(Buffer.from((v as { $u8: string }).$u8, 'base64'));
+    }
+    return v;
+  }) as T;
 }
 
 /* ------------------------------------------------------------------ */
@@ -149,6 +180,13 @@ function fence(text: string, lang = ''): string {
   return `${ticks}${lang}\n${text}\n${ticks}`;
 }
 
+function attachmentToMarkdown(part: FilePart | ImagePart): string {
+  if (part.type === 'file') {
+    return `**file** \`${part.path}\` (${part.mime})${part.blobHash ? ` — blob ${part.blobHash}` : ''}`;
+  }
+  return `**image** (${part.mime})${part.blobHash ? ` — blob ${part.blobHash}` : ''}`;
+}
+
 function partToMarkdown(part: Part): string {
   switch (part.type) {
     case 'text':
@@ -167,12 +205,13 @@ function partToMarkdown(part: Part): string {
       const body = part.output.spilledToFile
         ? `${part.output.text}\n\n_spilled to: ${part.output.spilledToFile}_`
         : part.output.text;
-      return `${head}\n\n${fence(body)}`;
+      const attachments = (part.output.attachments ?? []).map(attachmentToMarkdown);
+      return [head, '', fence(body), ...attachments].join('\n');
     }
     case 'file':
-      return `**file** \`${part.path}\` (${part.mime})${part.blobHash ? ` — blob ${part.blobHash}` : ''}`;
+      return attachmentToMarkdown(part);
     case 'image':
-      return `**image** (${part.mime})${part.blobHash ? ` — blob ${part.blobHash}` : ''}`;
+      return attachmentToMarkdown(part);
     case 'patch':
       return `**patch**\n\n${fence(part.patchText, 'diff')}`;
     default:
@@ -235,7 +274,7 @@ function toJson(meta: SessionMeta, messages: Message[]): string {
     session: meta,
     messages,
   };
-  return `${JSON.stringify(envelope, null, 2)}\n`;
+  return `${encodeBinary(envelope)}\n`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -302,6 +341,36 @@ const PART_TYPES = new Set(['text', 'reasoning', 'tool_call', 'tool_result', 'fi
 const ROLES = new Set(['user', 'assistant', 'system', 'tool']);
 const EFFORTS = new Set(['low', 'medium', 'high', 'max']);
 
+function normalizeBytes(v: unknown): Uint8Array | undefined {
+  if (v instanceof Uint8Array) return v;
+  if (Array.isArray(v) && v.every((n) => typeof n === 'number')) return new Uint8Array(v);
+  return undefined;
+}
+
+function normalizeAttachment(raw: unknown, index: number): FilePart | ImagePart {
+  if (!isRecord(raw)) throw opsError(ERR_IMPORT_INVALID, `attachment ${index} is not an object`);
+  const type = str(raw.type, `attachments[${index}].type`);
+  if (type === 'file') {
+    const part: FilePart = {
+      type: 'file',
+      path: str(raw.path, `attachments[${index}].path`),
+      mime: str(raw.mime, `attachments[${index}].mime`),
+    };
+    if (typeof raw.blobHash === 'string') part.blobHash = raw.blobHash;
+    const data = normalizeBytes(raw.data);
+    if (data) part.data = data;
+    return part;
+  }
+  if (type === 'image') {
+    const part: ImagePart = { type: 'image', mime: str(raw.mime, `attachments[${index}].mime`) };
+    if (typeof raw.blobHash === 'string') part.blobHash = raw.blobHash;
+    const data = normalizeBytes(raw.data);
+    if (data) part.data = data;
+    return part;
+  }
+  throw opsError(ERR_IMPORT_INVALID, `attachment ${index} has unknown type: ${type}`);
+}
+
 function normalizePart(raw: unknown, index: number): Part {
   if (!isRecord(raw)) throw opsError(ERR_IMPORT_INVALID, `part ${index} is not an object`);
   const type = str(raw.type, `parts[${index}].type`);
@@ -326,7 +395,7 @@ function normalizePart(raw: unknown, index: number): Part {
       };
     case 'tool_result': {
       const output = isRecord(raw.output) ? raw.output : {};
-      const part: Part = {
+      const normalized: Part = {
         type: 'tool_result',
         callId: str(raw.callId, `parts[${index}].callId`),
         output: {
@@ -335,22 +404,32 @@ function normalizePart(raw: unknown, index: number): Part {
           ...(typeof output.truncated === 'boolean' ? { truncated: output.truncated } : {}),
         },
       };
-      if (typeof raw.isError === 'boolean') part.isError = raw.isError;
-      return part;
+      if (Array.isArray(output.attachments) && output.attachments.length > 0) {
+        normalized.output.attachments = output.attachments.map((a, i) =>
+          normalizeAttachment(a, i),
+        );
+      }
+      if (typeof raw.isError === 'boolean') normalized.isError = raw.isError;
+      return normalized;
     }
-    case 'file':
-      return {
+    case 'file': {
+      const part: FilePart = {
         type: 'file',
         path: str(raw.path, `parts[${index}].path`),
         mime: str(raw.mime, `parts[${index}].mime`),
-        ...(typeof raw.blobHash === 'string' ? { blobHash: raw.blobHash } : {}),
       };
-    case 'image':
-      return {
-        type: 'image',
-        mime: str(raw.mime, `parts[${index}].mime`),
-        ...(typeof raw.blobHash === 'string' ? { blobHash: raw.blobHash } : {}),
-      };
+      if (typeof raw.blobHash === 'string') part.blobHash = raw.blobHash;
+      const data = normalizeBytes(raw.data);
+      if (data) part.data = data;
+      return part;
+    }
+    case 'image': {
+      const part: ImagePart = { type: 'image', mime: str(raw.mime, `parts[${index}].mime`) };
+      if (typeof raw.blobHash === 'string') part.blobHash = raw.blobHash;
+      const data = normalizeBytes(raw.data);
+      if (data) part.data = data;
+      return part;
+    }
     case 'patch':
       return { type: 'patch', patchText: str(raw.patchText, `parts[${index}].patchText`) };
     default:
@@ -358,6 +437,11 @@ function normalizePart(raw: unknown, index: number): Part {
   }
 }
 
+/**
+ * Normalize a message, keeping its original id (when present) so that
+ * `parentMessageId` links can be remapped onto the freshly minted ids during
+ * import. Missing ids fall back to a fresh `msg_*`.
+ */
 function normalizeMessage(raw: unknown, index: number, sessionId: string): Message {
   if (!isRecord(raw)) throw opsError(ERR_IMPORT_INVALID, `message ${index} is not an object`);
   const role = str(raw.role, `messages[${index}].role`);
@@ -366,7 +450,7 @@ function normalizeMessage(raw: unknown, index: number, sessionId: string): Messa
   }
   const partsRaw = Array.isArray(raw.parts) ? raw.parts : [];
   const message: Message = {
-    id: newId('msg'),
+    id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : newId('msg'),
     sessionId,
     role: role as Message['role'],
     parts: partsRaw.map((p, i) => normalizePart(p, i)),
@@ -380,13 +464,15 @@ function normalizeMessage(raw: unknown, index: number, sessionId: string): Messa
   if (model) message.model = model;
   const agent = optStr(raw.agent, `messages[${index}].agent`);
   if (agent) message.agent = agent;
+  const parentMessageId = optStr(raw.parentMessageId, `messages[${index}].parentMessageId`);
+  if (parentMessageId) message.parentMessageId = parentMessageId;
   return message;
 }
 
 function parseEnvelope(data: string): ExportEnvelope {
   let raw: unknown;
   try {
-    raw = JSON.parse(data);
+    raw = decodeBinary<unknown>(data);
   } catch (err) {
     throw opsError(ERR_IMPORT_INVALID, 'import payload is not valid JSON', err);
   }
@@ -429,7 +515,8 @@ function parseEnvelope(data: string): ExportEnvelope {
  * Import a session from an export payload.
  *
  * The session always receives a fresh id (and fresh message ids) so importing
- * the same payload twice never collides with the original.
+ * the same payload twice never collides with the original. `parentMessageId`
+ * links are remapped onto the new ids.
  */
 export async function importSession(store: SessionOpsStore, data: string): Promise<SessionMeta> {
   const envelope = parseEnvelope(data);
@@ -444,8 +531,22 @@ export async function importSession(store: SessionOpsStore, data: string): Promi
     ...(envelope.session.forkOf ? { forkOf: envelope.session.forkOf } : {}),
   });
 
+  // Fresh ids per message, with a map so parent links follow the copies.
+  const idMap = new Map<string, string>();
+  for (const message of envelope.messages) idMap.set(message.id, newId('msg'));
+
   for (const message of envelope.messages) {
-    await store.appendMessage({ ...message, sessionId: created.id });
+    const copy: Message = {
+      ...message,
+      id: idMap.get(message.id)!,
+      sessionId: created.id,
+    };
+    if (message.parentMessageId !== undefined) {
+      const mapped = idMap.get(message.parentMessageId);
+      if (mapped !== undefined) copy.parentMessageId = mapped;
+      else delete copy.parentMessageId;
+    }
+    await store.appendMessage(copy);
   }
 
   return {
