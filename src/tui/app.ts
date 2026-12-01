@@ -87,9 +87,16 @@ export class App {
       this.dirty = true
     })
     this.frameTimer = setInterval(() => this.tick(), 16)
-    await new Promise<void>((res) => {
-      this.quitResolve = res
-    })
+    if (this.quitResolve) {
+      // quit() was called before run(); resolve immediately
+      const res = this.quitResolve
+      this.quitResolve = null
+      res()
+    } else {
+      await new Promise<void>((res) => {
+        this.quitResolve = res
+      })
+    }
     if (this.frameTimer) clearInterval(this.frameTimer)
     this.dataOff?.()
     this.resizeOff?.()
@@ -100,8 +107,9 @@ export class App {
 
   quit(code = 0): void {
     this.exitCode = code
-    this.quitResolve?.()
+    const res = this.quitResolve
     this.quitResolve = null
+    res?.()
   }
 
   tick(): void {
@@ -180,7 +188,7 @@ export class App {
       if (c.visible === false) continue
       const consumed = c.onKey ? c.onKey(e) : false
       if (consumed === true) {
-        this.pendingSeq = []
+        this.clearPending()
         this.dirty = true
         return
       }
@@ -287,14 +295,12 @@ export class App {
 
 /** Lazily load the real wave-2 runtime modules (used when deps are not injected). */
 export async function loadDefaultDeps(): Promise<AppDeps> {
-  const [{ CellBuffer }, { Renderer }, { KeyParser }, { KeybindMap }, { BUILTIN_THEMES }] =
-    await Promise.all([
-      import('./term/buffer'),
-      import('./term/renderer'),
-      import('./term/keys'),
-      import('./keybinds'),
-      import('./theme'),
-    ])
+  const [{ CellBuffer }, { KeyParser }, { KeybindMap }, { BUILTIN_THEMES }] = await Promise.all([
+    import('./term/buffer'),
+    import('./term/keys'),
+    import('./keybinds'),
+    import('./theme'),
+  ])
   const parser = new KeyParser()
   const binds = new KeybindMap()
   const theme = BUILTIN_THEMES[0]
