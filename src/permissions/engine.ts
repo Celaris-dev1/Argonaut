@@ -4,6 +4,7 @@
  * Rule patterns use gitignore-like syntax for file targets:
  *   `~/`      home-relative
  *   `//`      filesystem-absolute
+ *   `/`       filesystem-absolute (single-slash form, as emitted by buildPattern)
  *   `./`      project-relative (cwd)
  *   `!`       negation (re-includes a target; the rule's own effect applies)
  *   `*`       within a path segment; `**` across segments; trailing `/` = directory prefix
@@ -129,8 +130,9 @@ function wildcardMatch(pattern: string, target: string): boolean {
 
 /**
  * Match a gitignore-style pattern against an absolute path.
- * Supports `~/`, `//`, `./` anchors, `**`, `*`, `?`, trailing `/` (dir prefix).
- * `base` is the project dir used to resolve `./` and bare relative patterns.
+ * Supports `~/`, `//`, `/` (absolute), `./` anchors, `**`, `*`, `?`,
+ * trailing `/` (dir prefix). `base` is the project dir used to resolve `./`
+ * and bare relative patterns.
  */
 export function matchGlobPattern(pattern: string, absPath: string, base: string): boolean {
   let pat = pattern;
@@ -148,7 +150,9 @@ export function matchGlobPattern(pattern: string, absPath: string, base: string)
   } else if (pat.startsWith('./')) {
     anchored = joinPath(base, pat.slice(2));
   } else if (pat.startsWith('/')) {
-    anchored = joinPath(base, pat.slice(1));
+    // Single leading slash: filesystem-absolute (buildPattern emits this form
+    // for targets outside the project). `./` is the project-relative anchor.
+    anchored = pat;
   } else {
     // Bare relative pattern: matches at any depth (gitignore semantics),
     // but also match directly against the project-relative path.
@@ -253,7 +257,9 @@ export class PermissionEngine {
     // Copy so `recordAlways` never mutates the caller's config object.
     this.rules = [...(cfg.config.permissions?.rules ?? [])];
     this.managedDenies = [...(cfg.config.permissions?.managed_denies ?? [])];
-    this.projectConfigPath = joinPath(this.cwd, '.argonaut/settings.local.json');
+    // The loader reads `.argonaut/settings.local.jsonc` (§15), so persist there
+    // to make `always` rules survive across sessions.
+    this.projectConfigPath = joinPath(this.cwd, '.argonaut/settings.local.jsonc');
     this.externalDir = cfg.config.permissions?.external_directory ?? null;
   }
 
@@ -343,6 +349,10 @@ export class PermissionEngine {
       const base = abs.split('/').pop() ?? '';
       if (base.startsWith('.env')) return { effect: 'ask' };
 
+      // Plan mode is authoritative for writes: it denies them even when an
+      // external-directory policy would otherwise allow the path.
+      if (ctx.mode === 'plan' && WRITE_ACTIONS.has(action)) return { effect: 'deny' };
+
       // External directory handling.
       if (this.externalDir && isExternalPath(abs, this.cwd, this.addDirs)) {
         return { effect: this.externalDir };
@@ -379,7 +389,7 @@ export class PermissionEngine {
 
   /**
    * Persist a proposed rule to the project config file
-   * (`.argonaut/settings.local.json`) under `permissions.rules`.
+   * (`.argonaut/settings.local.jsonc`) under `permissions.rules`.
    */
   async recordAlways(rule: PermissionRule): Promise<void> {
     if (rule.effect !== 'allow' && rule.effect !== 'ask' && rule.effect !== 'deny') {
@@ -388,7 +398,7 @@ export class PermissionEngine {
     let doc: { permissions?: { rules?: PermissionRule[] } } = {};
     try {
       const text = await Bun.file(this.projectConfigPath).text();
-      doc = JSON.parse(text);
+      doc = parseJsoncLoose(text);
     } catch {
       doc = {};
     }
@@ -404,6 +414,99 @@ export class PermissionEngine {
     // keep in-memory view consistent for the rest of the session
     if (!this.rules.some((r) => key(r) === key(rule))) this.rules.push(rule);
   }
+}
+
+/** Tolerant JSONC parse: strips comments and trailing commas; `{}` on failure. */
+function parseJsoncLoose(text: string): any {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  if (body.trim().length === 0) return {};
+  const cleaned = stripTrailingCommas(stripComments(body));
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    return {};
+  }
+}
+
+function stripComments(text: string): string {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  let inString = false;
+  while (i < n) {
+    const ch = text[i]!;
+    const next = i + 1 < n ? text[i + 1]! : '';
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) {
+        out += text[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < n && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function stripTrailingCommas(text: string): string {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  let inString = false;
+  while (i < n) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) {
+        out += text[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < n && (text[j] === ' ' || text[j] === '\t' || text[j] === '\n' || text[j] === '\r')) {
+        j += 1;
+      }
+      if (j < n && (text[j] === '}' || text[j] === ']')) {
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 // ---- buildPattern: propose a rule pattern for an action/target ----
