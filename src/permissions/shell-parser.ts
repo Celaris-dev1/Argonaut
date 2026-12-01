@@ -15,6 +15,8 @@
  *
  * Quoting is honoured: separators and parentheses inside single or double
  * quotes never split, while `$( ... )` inside double quotes is still parsed.
+ * Arithmetic expansion `$(( ... ))`, parameter expansion `${ ... }`, heredoc
+ * bodies and redirections are treated as literal text, never as sub-commands.
  */
 
 export interface ParsedCommand {
@@ -25,6 +27,63 @@ export interface ParsedCommand {
 type Item = { t: 'w'; v: string } | { t: 'op'; v: string } | { t: 'lp' } | { t: 'rp' };
 
 type QuoteMode = "'" | '"' | null;
+
+interface Heredoc {
+  delim: string;
+  stripTabs: boolean;
+}
+
+/** Read a heredoc delimiter starting at `i`; returns the delimiter and next index. */
+function readHeredocDelim(s: string, i: number): { delim: string; next: number } {
+  while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i += 1;
+  if (s[i] === "'" || s[i] === '"') {
+    const q = s[i];
+    let j = i + 1;
+    let d = '';
+    while (j < s.length && s[j] !== q) {
+      d += s[j];
+      j += 1;
+    }
+    return { delim: d, next: j + 1 };
+  }
+  let j = i;
+  let d = '';
+  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) {
+    d += s[j];
+    j += 1;
+  }
+  return { delim: d, next: j };
+}
+
+/** Skip heredoc bodies after a newline; returns the index after them. */
+function consumeHeredocs(s: string, i: number, queue: Heredoc[]): number {
+  for (const hd of queue) {
+    while (i < s.length) {
+      const nl = s.indexOf('\n', i);
+      const line = nl === -1 ? s.slice(i) : s.slice(i, nl);
+      i = nl === -1 ? s.length : nl + 1;
+      const cmp = hd.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (cmp === hd.delim) break;
+    }
+  }
+  queue.length = 0;
+  return i;
+}
+
+/** Find the index just past the `))` matching an arithmetic `$((` at `start`. */
+function skipArithmetic(s: string, start: number): number {
+  let depth = 0;
+  let j = start;
+  while (j < s.length) {
+    if (s[j] === '(') depth += 1;
+    else if (s[j] === ')') {
+      depth -= 1;
+      if (depth === 0) return j + 1;
+    }
+    j += 1;
+  }
+  return s.length;
+}
 
 /** Tokenize a command line into words, operators and parenthesis groups. */
 function tokenize(s: string): Item[] {
@@ -40,6 +99,7 @@ function tokenize(s: string): Item[] {
   // Quote mode to resume once the current `$( ... )` group closes.
   const resume: QuoteMode[] = [];
   let mode: QuoteMode = null;
+  const heredocs: Heredoc[] = [];
 
   let i = 0;
   while (i < s.length) {
@@ -67,12 +127,26 @@ function tokenize(s: string): Item[] {
         i += 1;
         continue;
       }
+      if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
+        const end = skipArithmetic(s, i + 1);
+        word += s.slice(i, end);
+        i = end;
+        continue;
+      }
       if (c === '$' && s[i + 1] === '(') {
-        flush();
         items.push({ t: 'lp' });
         resume.push('"');
         mode = null;
         i += 2;
+        continue;
+      }
+      if (c === '`') {
+        const end = s.indexOf('`', i + 1);
+        const inner = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
+        items.push({ t: 'lp' });
+        items.push(...tokenize(inner));
+        items.push({ t: 'rp' });
+        i = end === -1 ? s.length : end + 1;
         continue;
       }
       word += c;
@@ -100,22 +174,25 @@ function tokenize(s: string): Item[] {
       // Backtick substitution: tokenize the inner text as a nested group.
       const end = s.indexOf('`', i + 1);
       const inner = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
-      flush();
       items.push({ t: 'lp' });
       items.push(...tokenize(inner));
       items.push({ t: 'rp' });
       i = end === -1 ? s.length : end + 1;
       continue;
     }
+    if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
+      const end = skipArithmetic(s, i + 1);
+      word += s.slice(i, end);
+      i = end;
+      continue;
+    }
     if (c === '$' && s[i + 1] === '(') {
-      flush();
       items.push({ t: 'lp' });
       resume.push(null);
       i += 2;
       continue;
     }
     if (c === '(') {
-      flush();
       items.push({ t: 'lp' });
       resume.push(null);
       i += 1;
@@ -127,6 +204,16 @@ function tokenize(s: string): Item[] {
       i += 1;
       const r = resume.pop();
       if (r !== undefined) mode = r;
+      continue;
+    }
+    if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') {
+      // Heredoc: `<<DELIM` or `<<-DELIM`.
+      const stripTabs = s[i + 2] === '-';
+      const after = i + (stripTabs ? 3 : 2);
+      const { delim, next } = readHeredocDelim(s, after);
+      word += s.slice(i, next);
+      heredocs.push({ delim, stripTabs });
+      i = next;
       continue;
     }
     if (c === ';') {
@@ -170,7 +257,7 @@ function tokenize(s: string): Item[] {
       continue;
     }
     if (c === '>' || c === '<') {
-      // Redirection operators (`>`, `>>`, `<`, `<<`, `>&`, `<&`, `2>&1`).
+      // Redirection operators (`>`, `>>`, `<`, `<<<`, `>&`, `<&`, `2>&1`).
       let j = i;
       while (j < s.length && (s[j] === '>' || s[j] === '<' || s[j] === '&')) j += 1;
       word += s.slice(i, j);
@@ -181,6 +268,7 @@ function tokenize(s: string): Item[] {
       flush();
       items.push({ t: 'op', v: ';' });
       i += 1;
+      if (heredocs.length > 0) i = consumeHeredocs(s, i, heredocs);
       continue;
     }
     if (c === ' ' || c === '\t') {
@@ -211,10 +299,15 @@ function matchingParen(items: Item[], start: number): number {
 function collectCommands(items: Item[]): string[][] {
   const out: string[][] = [];
   let buf: string[] = [];
+  let pending: string[][] = [];
   const flush = (): void => {
     if (buf.length > 0) {
       out.push(buf);
       buf = [];
+    }
+    if (pending.length > 0) {
+      out.push(...pending);
+      pending = [];
     }
   };
 
@@ -227,11 +320,10 @@ function collectCommands(items: Item[]): string[][] {
       continue;
     }
     if (it.t === 'lp') {
-      // The words gathered so far form a complete command; emit it first so
-      // sub-commands appear in textual order.
-      flush();
+      // Nested commands are emitted after the enclosing command completes so
+      // that `echo $(date)` yields `echo` then `date`, not a stray fragment.
       const end = matchingParen(items, i);
-      out.push(...collectCommands(items.slice(i + 1, end - 1)));
+      pending.push(...collectCommands(items.slice(i + 1, end - 1)));
       i = end;
       continue;
     }
