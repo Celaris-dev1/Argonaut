@@ -164,6 +164,16 @@ describe('google request shaping', () => {
     expect(http.streams[0]!.headers['x-trace']).toBe('abc');
   });
 
+  test('sends req.system blocks as systemInstruction', async () => {
+    const http = new StubHttp([sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] })]);
+    const provider = factory.create({ apiKey: 'k' }, ctx(http));
+    await collect(provider.stream(request({ system: ['be terse', 'stay safe'] })));
+
+    const body = http.streams[0]!.body as any;
+    expect(body.systemInstruction.parts).toEqual([{ text: 'be terse' }, { text: 'stay safe' }]);
+    expect(body.contents).toHaveLength(1);
+  });
+
   test('maps system parts to systemInstruction and merges consecutive roles', async () => {
     const http = new StubHttp([sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] })]);
     const provider = factory.create({ apiKey: 'k' }, ctx(http));
@@ -182,7 +192,7 @@ describe('google request shaping', () => {
     );
 
     const body = http.streams[0]!.body as any;
-    expect(body.systemInstruction.parts).toEqual([{ text: 'sys part' }]);
+    expect(body.systemInstruction.parts).toEqual([{ text: 'be terse' }, { text: 'sys part' }]);
     expect(body.contents).toHaveLength(2);
     expect(body.contents[0].role).toBe('user');
     expect(body.contents[0].parts).toEqual([{ text: 'one' }, { text: 'two' }]);
@@ -208,6 +218,26 @@ describe('google request shaping', () => {
     expect(body.contents[1].parts[0]).toEqual({
       functionResponse: { name: 'read', response: { result: 'contents' } },
     });
+  });
+
+  test('inlines image parts as base64 inlineData', async () => {
+    const http = new StubHttp([sse({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] })]);
+    const provider = factory.create({ apiKey: 'k' }, ctx(http));
+    await collect(
+      provider.stream(
+        request({
+          messages: [
+            msg('user', [
+              { type: 'text', text: 'look' },
+              { type: 'image', mime: 'image/png', data: new Uint8Array([1, 2, 3]) },
+            ]),
+          ],
+        }),
+      ),
+    );
+
+    const parts = (http.streams[0]!.body as any).contents[0].parts;
+    expect(parts[1]).toEqual({ inlineData: { mimeType: 'image/png', data: 'AQID' } });
   });
 
   test('sanitizes unsupported JSON-schema keywords out of tool declarations', async () => {
@@ -293,7 +323,7 @@ describe('google streaming', () => {
     expect(deltas[1]).toEqual({ type: 'text', text: 'answer' });
   });
 
-  test('expands function calls into start/delta/end and finishes with tool_calls', async () => {
+  test('expands function calls into start/delta/end with tool_* ids and finishes with tool_calls', async () => {
     const http = new StubHttp([
       sse({
         candidates: [
@@ -314,6 +344,9 @@ describe('google streaming', () => {
       'done',
     ]);
     expect(deltas[0]!.name).toBe('read');
+    expect(deltas[0]!.callId).toMatch(/^tool_/);
+    expect(deltas[1]!.callId).toBe(deltas[0]!.callId);
+    expect(deltas[2]!.callId).toBe(deltas[0]!.callId);
     expect(JSON.parse(deltas[1]!.inputDelta!)).toEqual({ path: 'a.ts' });
     expect(deltas[3]!.finishReason).toBe('tool_calls');
   });
@@ -353,6 +386,18 @@ describe('google streaming', () => {
     const deltas = await collect(provider.stream(request()));
     expect(deltas).toEqual([
       { type: 'text', text: 'split' },
+      { type: 'done', finishReason: 'stop' },
+    ]);
+  });
+
+  test('tolerates CRLF line endings in SSE frames', async () => {
+    const http = new StubHttp([
+      'data: {"candidates":[{"content":{"parts":[{"text":"crlf"}]},"finishReason":"STOP"}]}\r\n\r\n',
+    ]);
+    const provider = factory.create({ apiKey: 'k' }, ctx(http));
+    const deltas = await collect(provider.stream(request()));
+    expect(deltas).toEqual([
+      { type: 'text', text: 'crlf' },
       { type: 'done', finishReason: 'stop' },
     ]);
   });
