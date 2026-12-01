@@ -117,7 +117,10 @@ function assembleSystem(args: {
     blocks.push(`## Project instructions\n\n${instructions.join('\n\n---\n\n')}`);
   }
 
+  // Managed denies cannot be overridden, so surface them first; then the
+  // layered config rules; then agent-scoped rules (most specific last).
   const rules: PermissionRule[] = [
+    ...(args.cfg.config.permissions?.managed_denies ?? []),
     ...(args.cfg.config.permissions?.rules ?? []),
     ...(args.agent.permissions ?? []),
   ];
@@ -166,13 +169,27 @@ function isOrphaned(message: Message): boolean {
   return message.parts.every((p) => p.type === 'tool_result');
 }
 
-function matchesAllowed(name: string, allowed: string[]): boolean {
-  for (const pattern of allowed) {
-    if (pattern === name) return true;
-    if (pattern === '*') return true;
-    if (pattern.endsWith('*') && name.startsWith(pattern.slice(0, -1))) return true;
-  }
-  return false;
+/**
+ * Match a tool name against a filter entry. Entries are exact names or glob
+ * patterns (`*`, `mcp_*`, `task_*`), mirroring the tool registry's semantics so
+ * allow and deny lists behave identically.
+ */
+function matchesPattern(name: string, pattern: string): boolean {
+  if (pattern === name) return true;
+  if (!pattern.includes('*')) return false;
+  const re = new RegExp(
+    '^' +
+      pattern
+        .split('*')
+        .map((chunk) => chunk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('.*') +
+      '$',
+  );
+  return re.test(name);
+}
+
+function matchesAny(name: string, patterns: string[]): boolean {
+  return patterns.some((pattern) => matchesPattern(name, pattern));
 }
 
 async function loadBuiltinRegistry(): Promise<ToolRegistry | undefined> {
@@ -197,8 +214,8 @@ async function resolveTools(args: {
   const selected = registry
     .list()
     .filter((tool) => {
-      if (allowed && allowed.length > 0 && !matchesAllowed(tool.name, allowed)) return false;
-      if (disallowed.includes(tool.name)) return false;
+      if (allowed && allowed.length > 0 && !matchesAny(tool.name, allowed)) return false;
+      if (disallowed.length > 0 && matchesAny(tool.name, disallowed)) return false;
       return true;
     })
     .map((tool) => ({
@@ -240,6 +257,9 @@ export async function buildContext(args: {
   let chars = 0;
   for (const block of system) chars += block.length;
   for (const message of messages) chars += messageText(message).length;
+  for (const schema of tools) {
+    chars += schema.name.length + schema.description.length + safeJson(schema.parameters).length;
+  }
 
   return {
     system,
