@@ -4,12 +4,11 @@ import type { RawTerm } from './raw.ts';
 import type { TermCaps } from './caps.ts';
 
 const RESET = '\x1b[0m';
-const DEFAULT_STYLE: Style = {};
 
 interface EmittedCell {
   ch: string;
   sgr: string;
-  skip: boolean; // wide-char continuation half
+  skip: boolean; // wide-char continuation half (cursor advances, nothing drawn)
 }
 
 function hexToRgb(hex: string): [number, number, number] | null {
@@ -24,12 +23,11 @@ function hexToRgb(hex: string): [number, number, number] | null {
   ];
 }
 
-// 256-color palette corners used for cheap hex -> 256 approximation.
 const CUBE = [0, 95, 135, 175, 215, 255];
 function hexTo256(hex: string): number {
   const rgb = hexToRgb(hex);
   if (!rgb) return 7;
-  const idx = (v: number) => {
+  const nearest = (v: number) => {
     let best = 0;
     let bestD = Infinity;
     for (let i = 0; i < 6; i++) {
@@ -41,7 +39,7 @@ function hexTo256(hex: string): number {
     }
     return best;
   };
-  return 16 + idx(rgb[0]) * 36 + idx(rgb[1]) * 6 + idx(rgb[2]);
+  return 16 + nearest(rgb[0]) * 36 + nearest(rgb[1]) * 6 + nearest(rgb[2]);
 }
 
 function colorCode(color: string, fg: boolean, caps: TermCaps): string | null {
@@ -49,27 +47,23 @@ function colorCode(color: string, fg: boolean, caps: TermCaps): string | null {
   const ansi = /^ansi(\d{1,2})$/.exec(color);
   if (ansi) {
     const n = parseInt(ansi[1]!, 10);
-    if (n >= 0 && n <= 15) return String(base + n);
-    return null;
+    return n >= 0 && n <= 15 ? String(base + n) : null;
   }
   if (color.startsWith('#')) {
+    const prefix = fg ? '38' : '48';
     if (caps.trueColor) {
       const rgb = hexToRgb(color);
       if (!rgb) return null;
-      const prefix = fg ? '38' : '48';
       return `${prefix};2;${rgb[0]};${rgb[1]};${rgb[2]}`;
     }
-    if (caps.color256) {
-      const prefix = fg ? '38' : '48';
-      return `${prefix};5;${hexTo256(color)}`;
-    }
+    if (caps.color256) return `${prefix};5;${hexTo256(color)}`;
     return null;
   }
   return null;
 }
 
 export function styleToSgr(style: Style | undefined, caps: TermCaps): string {
-  const s = style ?? DEFAULT_STYLE;
+  const s = style ?? {};
   const parts: string[] = [];
   if (s.bold) parts.push('1');
   if (s.dim) parts.push('2');
@@ -88,25 +82,23 @@ export function styleToSgr(style: Style | undefined, caps: TermCaps): string {
 }
 
 function styleKey(style: Style | undefined): string {
-  const s = style ?? DEFAULT_STYLE;
+  const s = style ?? {};
   return `${s.fg ?? ''}|${s.bg ?? ''}|${s.bold ? 1 : 0}${s.dim ? 1 : 0}${s.italic ? 1 : 0}${s.underline ? 1 : 0}${s.inverse ? 1 : 0}|${s.link ?? ''}`;
-}
-
-function sameStyle(a: Style | undefined, b: Style | undefined): boolean {
-  return styleKey(a) === styleKey(b);
 }
 
 function moveCursor(x: number, y: number): string {
   return `\x1b[${y + 1};${x + 1}H`;
 }
 
-function linkWrap(s: string, link: string | undefined, open: boolean): string {
-  if (!link) return s;
-  return open ? `\x1b]8;;${link}\x1b\\${s}` : `${s}\x1b]8;;\x1b\\`;
+interface Grid {
+  cols: number;
+  rows: number;
+  cells: EmittedCell[];
+  links: (string | undefined)[];
 }
 
-/** Extract a flat grid of emitted cells from a CellBuffer (structural, no coupling). */
-function snapshot(buf: CellBuffer): { cols: number; rows: number; cells: EmittedCell[] } {
+/** Read a CellBuffer structurally (works with the real buffer or a test double). */
+function snapshot(buf: CellBuffer, caps: TermCaps): Grid {
   const anyBuf = buf as unknown as {
     cols: number;
     rows: number;
@@ -115,36 +107,30 @@ function snapshot(buf: CellBuffer): { cols: number; rows: number; cells: Emitted
   };
   const cols = anyBuf.cols;
   const rows = anyBuf.rows;
-  const cells: EmittedCell[] = [];
   const at = (x: number, y: number) => {
     if (anyBuf.get) return anyBuf.get(x, y);
     return anyBuf.cells?.[y * cols + x];
   };
+  const cells: EmittedCell[] = [];
+  const links: (string | undefined)[] = [];
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       const c = at(x, y);
       if (!c) {
         cells.push({ ch: ' ', sgr: '', skip: false });
+        links.push(undefined);
         continue;
       }
-      // continuation half of a wide char: emit nothing, cursor skips it
-      if (x > 0) {
-        const prev = at(x - 1, y);
-        if (prev?.wide) {
-          cells.push({ ch: '', sgr: '', skip: true });
-          continue;
-        }
+      if (x > 0 && at(x - 1, y)?.wide) {
+        cells.push({ ch: '', sgr: '', skip: true });
+        links.push(undefined);
+        continue;
       }
-      cells.push({ ch: c.ch === '' ? ' ' : c.ch, sgr: styleToSgr(c.style, capsOf(buf)), skip: false });
+      cells.push({ ch: c.ch === '' ? ' ' : c.ch, sgr: styleToSgr(c.style, caps), skip: false });
+      links.push(c.style?.link);
     }
   }
-  return { cols, rows, cells };
-}
-
-// caps are carried on the renderer, not the buffer; recover via a side-channel set at construction.
-let activeCaps: TermCaps = { trueColor: true, color256: true, images: 'none', osc8: true, mouse: false, screenReader: false };
-function capsOf(_buf: CellBuffer): TermCaps {
-  return activeCaps;
+  return { cols, rows, cells, links };
 }
 
 export interface RendererOptions {
@@ -171,66 +157,50 @@ export class Renderer {
     this.caps = caps;
     this.now = opts.now ?? (() => Date.now());
     this.schedule = opts.schedule ?? ((fn, ms) => setTimeout(fn, ms));
-    activeCaps = caps;
   }
 
   /** Full-frame ANSI (used by virtual terminal tests / initial paint). */
   toAnsi(buf: CellBuffer): string {
-    activeCaps = this.caps;
-    const snap = snapshot(buf);
+    const snap = snapshot(buf, this.caps);
     let out = '';
-    let curSgr: string | null = null;
     for (let y = 0; y < snap.rows; y++) {
       out += moveCursor(0, y);
-      curSgr = null;
-      let run = '';
-      let runSgr: string | null = null;
-      let runLink: string | undefined;
-      const flushRun = () => {
-        if (run.length) {
-          out += linkWrap(runSgr ?? '', runLink, true) + run + (runLink ? '\x1b]8;;\x1b\\' : '');
-          run = '';
+      let curSgr: string | null = null;
+      let curLink: string | undefined;
+      let text = '';
+      const flushText = () => {
+        if (text) {
+          out += text;
+          text = '';
         }
       };
       for (let x = 0; x < snap.cols; x++) {
-        const c = snap.cells[y * snap.cols + x]!;
+        const idx = y * snap.cols + x;
+        const c = snap.cells[idx]!;
         if (c.skip) continue;
-        const link = (buf as unknown as { cells?: { link?: string }[] }).cells?.[y * snap.cols + x]?.link;
-        const linkOf = this.linkAt(buf, x, y);
-        if (runSgr !== null && (c.sgr !== runSgr || linkOf !== runLink)) {
-          flushRun();
-          curSgr = null;
-        }
-        if (runSgr === null || c.sgr !== runSgr || linkOf !== runLink) {
-          runSgr = c.sgr;
-          runLink = linkOf;
-        }
-        if (run.length === 0) {
-          // starting a new run: emit SGR if it differs from currently active
+        const link = snap.links[idx];
+        if (c.sgr !== curSgr || link !== curLink) {
+          flushText();
+          if (curLink) out += '\x1b]8;;\x1b\\';
           if (c.sgr !== curSgr) {
             out += c.sgr ? c.sgr : RESET;
             curSgr = c.sgr;
           }
-          if (runLink) out += `\x1b]8;;${runLink}\x1b\\`;
+          if (link) out += `\x1b]8;;${link}\x1b\\`;
+          curLink = link;
         }
-        run += c.ch;
+        text += c.ch;
       }
-      flushRun();
-      if (curSgr && curSgr !== '') out += RESET;
+      flushText();
+      if (curLink) out += '\x1b]8;;\x1b\\';
+      if (curSgr) out += RESET;
     }
     return out;
   }
 
-  private linkAt(buf: CellBuffer, x: number, y: number): string | undefined {
-    const anyBuf = buf as unknown as { cells?: { style?: Style }[]; cols?: number };
-    const c = anyBuf.cells?.[y * (anyBuf.cols ?? 0) + x];
-    return c?.style?.link;
-  }
-
   /** Diff buf against the previously drawn frame; write minimal ANSI. Coalesced to 60fps. */
   frame(buf: CellBuffer): void {
-    const t = this.now();
-    const elapsed = t - this.lastFrameAt;
+    const elapsed = this.now() - this.lastFrameAt;
     if (elapsed < FRAME_INTERVAL_MS) {
       this.pending = buf;
       if (this.timer === null) {
@@ -258,16 +228,14 @@ export class Renderer {
 
   private emitDiff(buf: CellBuffer): void {
     this.lastFrameAt = this.now();
-    const snap = snapshot(buf);
+    const snap = snapshot(buf, this.caps);
     const cols = snap.cols;
     const rows = snap.rows;
     let out = '';
-    let curSgr: string | null = null;
 
     if (cols !== this.prevCols || rows !== this.prevRows) {
-      // resize: repaint everything (cheapest correct path)
-      out += `\x1b[2J`;
-      this.prev = new Array(cols * rows).fill(null).map(() => ({ ch: '\x00', sgr: '', skip: false }));
+      out += '\x1b[2J';
+      this.prev = Array.from({ length: cols * rows }, () => ({ ch: '\x00', sgr: '', skip: false }));
       this.prevCols = cols;
       this.prevRows = rows;
     }
@@ -282,7 +250,7 @@ export class Renderer {
           x++;
           continue;
         }
-        // find run end: contiguous changed cells in this row
+        // extend the changed run to the end of this contiguous block
         let end = x;
         while (end < cols) {
           const ci = y * cols + end;
@@ -292,43 +260,33 @@ export class Renderer {
           end++;
         }
         out += moveCursor(x, y);
-        curSgr = null;
-        let runStart = x;
-        while (runStart < end) {
-          const ci = y * cols + runStart;
-          const cc = snap.cells[ci]!;
+        let curSgr: string | null = null;
+        let k = x;
+        while (k < end) {
+          const cc = snap.cells[y * cols + k]!;
           if (cc.skip) {
-            runStart++;
+            k++;
             continue;
           }
-          // group cells with identical sgr
-          let runEnd = runStart;
-          while (runEnd < end) {
-            const cj = y * cols + runEnd;
-            const cj2 = snap.cells[cj]!;
-            if (cj2.sgr !== cc.sgr) break;
-            runEnd++;
-          }
+          let runEnd = k;
+          while (runEnd < end && snap.cells[y * cols + runEnd]!.sgr === cc.sgr) runEnd++;
           if (cc.sgr !== curSgr) {
             out += cc.sgr ? cc.sgr : RESET;
             curSgr = cc.sgr;
           }
           let text = '';
-          for (let k = runStart; k < runEnd; k++) {
-            const cell = snap.cells[y * cols + k]!;
+          for (let j = k; j < runEnd; j++) {
+            const cell = snap.cells[y * cols + j]!;
             if (!cell.skip) text += cell.ch;
           }
           out += text;
-          runStart = runEnd;
+          k = runEnd;
         }
-        // commit to prev
-        for (let k = x; k < end; k++) {
-          this.prev[y * cols + k] = snap.cells[y * cols + k]!;
-        }
+        if (curSgr) out += RESET;
+        for (let j = x; j < end; j++) this.prev[y * cols + j] = snap.cells[y * cols + j]!;
         x = end;
       }
     }
-    if (curSgr && curSgr !== '') out += RESET;
     if (out) this.term.write(out);
   }
 }
