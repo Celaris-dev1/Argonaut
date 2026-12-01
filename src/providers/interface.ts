@@ -7,6 +7,11 @@
  * Spec parsing: `provider/model#variant`. The model id may itself contain
  * slashes (e.g. `openrouter/meta-llama/llama-3.1-70b`), so the split happens on
  * the FIRST slash only. A trailing `#variant` is stripped from the model id.
+ *
+ * A provider id is not necessarily a factory type: `providers.<id>.type` lets a
+ * user alias an adapter (e.g. `providers.proxy.type = 'openai'`). Model
+ * descriptors are derived from the bundled catalog and then patched with
+ * `providers.<id>.models.<model>` overrides from the loaded config.
  */
 
 import type {
@@ -20,7 +25,7 @@ import type { LoadedConfig } from '../config/loader.ts';
 import type { HttpClient } from '../lib/http.ts';
 import type { Keychain } from '../core/keychain.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
-import { lookup } from './models.ts';
+import { BUNDLED_MODELS, lookup, mergeCustom } from './models.ts';
 
 // ---------------------------------------------------------------------------
 // Streaming protocol
@@ -104,10 +109,12 @@ interface ParsedSpec {
   variant?: string;
 }
 
+function invalidSpec(spec: unknown): ArgoError {
+  return new ArgoError(Codes.ConfigInvalid, `invalid model spec: ${JSON.stringify(spec)}`);
+}
+
 function parseSpec(spec: string): ParsedSpec {
-  if (typeof spec !== 'string' || spec.trim() === '') {
-    throw new ArgoError(Codes.ConfigInvalid, `invalid model spec: ${JSON.stringify(spec)}`);
-  }
+  if (typeof spec !== 'string' || spec.trim() === '') throw invalidSpec(spec);
   const trimmed = spec.trim();
 
   // Split off the variant first: `provider/model#variant`.
@@ -120,30 +127,36 @@ function parseSpec(spec: string): ParsedSpec {
     if (variant === '') variant = undefined;
   }
 
+  if (body === '') throw invalidSpec(spec);
+
   const slash = body.indexOf('/');
   if (slash === -1) {
-    // Bare model id: provider is inferred later from the catalog.
+    // Bare model id: provider is inferred later from the catalog/config.
     return { providerId: '', modelId: body, variant };
   }
 
   const providerId = body.slice(0, slash);
   const modelId = body.slice(slash + 1);
-  if (providerId === '' || modelId === '') {
-    throw new ArgoError(Codes.ConfigInvalid, `invalid model spec: ${JSON.stringify(spec)}`);
-  }
+  if (providerId === '' || modelId === '') throw invalidSpec(spec);
   return { providerId, modelId, variant };
 }
 
-function inferProvider(modelId: string): string | undefined {
-  const hit = lookup('', modelId);
-  return hit?.provider;
+/** Case-insensitive lookup of a custom model patch by id. */
+function pickPatch(
+  custom: Record<string, Partial<ModelInfo>> | undefined,
+  modelId: string,
+): Partial<ModelInfo> | undefined {
+  if (!custom) return undefined;
+  if (Object.prototype.hasOwnProperty.call(custom, modelId)) return custom[modelId];
+  const lower = modelId.toLowerCase();
+  for (const [key, patch] of Object.entries(custom)) {
+    if (key.toLowerCase() === lower) return patch;
+  }
+  return undefined;
 }
 
-function makeModelInfo(providerId: string, modelId: string): ModelInfo {
-  const found = lookup(providerId, modelId);
-  if (found) return found;
-  // Unknown model: synthesize a conservative descriptor so callers can still
-  // stream; adapters may override via listModels().
+/** Conservative descriptor for a model absent from the catalog. */
+function synthesizeModel(providerId: string, modelId: string): ModelInfo {
   return {
     id: modelId,
     provider: providerId,
@@ -190,18 +203,32 @@ export class ProviderRegistry {
   }
 
   has(type: string): boolean {
-    return this.factories.has(type) || this.instances.has(type);
+    if (this.factories.has(type) || this.instances.has(type)) return true;
+    // A configured alias resolves when its factory type is registered.
+    const cfg = this.providerConfig(type);
+    return cfg?.type !== undefined && this.factories.has(cfg.type);
   }
 
   types(): string[] {
     return [...new Set([...this.factories.keys(), ...this.instances.keys()])].sort();
   }
 
+  private providerConfig(providerId: string): ProviderConfig | undefined {
+    return this.ctx?.config.config.providers?.[providerId];
+  }
+
+  /** The factory type for a provider id: `providers.<id>.type` wins, else the id. */
+  private factoryTypeFor(providerId: string): string {
+    const declared = this.providerConfig(providerId)?.type;
+    return typeof declared === 'string' && declared !== '' ? declared : providerId;
+  }
+
   private instantiate(providerId: string): Provider {
     const cached = this.instances.get(providerId);
     if (cached) return cached;
 
-    const factory = this.factories.get(providerId);
+    const factoryType = this.factoryTypeFor(providerId);
+    const factory = this.factories.get(factoryType);
     if (!factory) {
       throw new ArgoError(
         Codes.ConfigInvalid,
@@ -215,10 +242,36 @@ export class ProviderRegistry {
       );
     }
 
-    const providerCfg: ProviderConfig = this.ctx.config.config.providers?.[providerId] ?? {};
+    const providerCfg: ProviderConfig = this.providerConfig(providerId) ?? {};
     const provider = factory.create(providerCfg, this.ctx);
     this.instances.set(providerId, provider);
     return provider;
+  }
+
+  /** Infer a provider id for a bare model id from the catalog, then config. */
+  private inferProvider(modelId: string): string | undefined {
+    const id = modelId.trim().toLowerCase();
+    const hit = BUNDLED_MODELS.find((m) => m.id.toLowerCase() === id);
+    if (hit) return hit.provider;
+
+    const providers = this.ctx?.config.config.providers;
+    if (providers) {
+      for (const [providerId, cfg] of Object.entries(providers)) {
+        const models = cfg?.models;
+        if (!models) continue;
+        if (Object.keys(models).some((key) => key.toLowerCase() === id)) return providerId;
+      }
+    }
+    return undefined;
+  }
+
+  /** Build a model descriptor, applying `providers.<id>.models` overrides. */
+  private modelFor(providerId: string, modelId: string): ModelInfo {
+    const patch = pickPatch(this.providerConfig(providerId)?.models, modelId);
+    const base = lookup(providerId, modelId);
+    const seed = base ?? synthesizeModel(providerId, modelId);
+    // `mergeCustom` clones the base and applies the patch without mutating it.
+    return patch ? mergeCustom([seed], { [modelId]: patch })[0]! : mergeCustom([seed])[0]!;
   }
 
   /** Resolve `provider/model#variant` into a live provider + model descriptor. */
@@ -227,7 +280,7 @@ export class ProviderRegistry {
 
     let providerId = parsed.providerId;
     if (providerId === '') {
-      const inferred = inferProvider(parsed.modelId);
+      const inferred = this.inferProvider(parsed.modelId);
       if (!inferred) {
         throw new ArgoError(
           Codes.ConfigInvalid,
@@ -238,7 +291,7 @@ export class ProviderRegistry {
     }
 
     const provider = this.instantiate(providerId);
-    const model = makeModelInfo(providerId, parsed.modelId);
+    const model = this.modelFor(providerId, parsed.modelId);
     const out: { provider: Provider; model: ModelInfo; variant?: string } = { provider, model };
     if (parsed.variant !== undefined) out.variant = parsed.variant;
     return out;
@@ -246,22 +299,29 @@ export class ProviderRegistry {
 
   /**
    * Build a deduplicated fallback chain: primary first, then each fallback in
-   * order. Unresolvable entries are skipped (the primary must resolve).
+   * order. Entries that resolve to the same provider/model/variant collapse.
+   * Unresolvable fallbacks are skipped; the primary must resolve.
    */
   fallbackChain(primary: string, fallbacks: string[]): ResolvedModel[] {
     const chain: ResolvedModel[] = [];
     const seen = new Set<string>();
 
+    const identity = (r: { model: ModelInfo; variant?: string }): string =>
+      `${r.model.provider}\u0000${r.model.id}\u0000${r.variant ?? ''}`;
+
     const push = (spec: string): void => {
       const key = spec.trim();
-      if (key === '' || seen.has(key)) return;
-      seen.add(key);
+      if (key === '') return;
       const r = this.resolve(key);
+      const id = identity(r);
+      if (seen.has(id)) return;
+      seen.add(id);
       const entry: ResolvedModel = { provider: r.provider, model: r.model, spec: key };
       if (r.variant !== undefined) entry.variant = r.variant;
       chain.push(entry);
     };
 
+    if (typeof primary !== 'string' || primary.trim() === '') throw invalidSpec(primary);
     push(primary);
     for (const f of fallbacks ?? []) {
       try {
