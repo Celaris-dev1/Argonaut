@@ -35,6 +35,9 @@ const HOOK_PARENTS = new Set<string>(['.git', '.argonaut', '.claude', '.opencode
 /** Names that only count as hook parents when nested under `.config/`. */
 const CONFIG_HOOK_PARENTS = new Set<string>(['argonaut', 'claude', 'opencode']);
 
+/** Agent config directories whose `settings*` files are protected. */
+const SETTINGS_DIRS = new Set<string>(['.argonaut', '.claude', '.opencode']);
+
 /** `/etc` files that configure the login shell. */
 const ETC_SHELL_FILES = new Set<string>([
   'profile',
@@ -76,6 +79,7 @@ function isHooksPath(segs: string[]): boolean {
   for (let i = 1; i < segs.length; i++) {
     if (segs[i] !== 'hooks') continue;
     const parent = segs[i - 1];
+    if (parent === undefined) continue;
     if (HOOK_PARENTS.has(parent)) return true;
     if (CONFIG_HOOK_PARENTS.has(parent) && segs[i - 2] === '.config') return true;
   }
@@ -84,17 +88,21 @@ function isHooksPath(segs: string[]): boolean {
 
 function isSettingsPath(segs: string[]): boolean {
   for (let i = 0; i < segs.length - 1; i++) {
+    const dir = segs[i];
     const next = segs[i + 1];
-    if (segs[i] === '.argonaut' && next.startsWith('settings')) return true;
-    if (segs[i] === 'argonaut' && segs[i - 1] === '.config' && next.startsWith('settings')) {
-      return true;
-    }
+    if (dir === undefined || next === undefined) continue;
+    if (!next.startsWith('settings')) continue;
+    // `.argonaut/settings*`, `.claude/settings*`, `.opencode/settings*`
+    if (SETTINGS_DIRS.has(dir)) return true;
+    // `~/.config/argonaut/settings*` and the managed `/etc/argonaut/settings*`
+    if (dir === 'argonaut' && (segs[i - 1] === '.config' || segs[i - 1] === 'etc')) return true;
   }
   return false;
 }
 
 function isShellRc(segs: string[]): boolean {
   const base = segs[segs.length - 1];
+  if (base === undefined) return false;
   if (SHELL_RC_BASENAMES.has(base)) return true;
 
   // Fish: ~/.config/fish/config.fish and ~/.config/fish/conf.d/*.fish
@@ -128,6 +136,7 @@ export function isProtectedPath(absPath: string): boolean {
   if (segs.length === 0) return false;
 
   const base = segs[segs.length - 1];
+  if (base === undefined) return false;
 
   // Anything inside a `.git` directory (including the directory itself).
   if (segs.includes('.git')) return true;
@@ -161,6 +170,14 @@ function isInside(target: string, root: string): boolean {
   return rel !== '..' && !rel.startsWith('..' + path.sep);
 }
 
+/** Expand a leading `~` so `--add-dir ~/shared` behaves like the shell would. */
+function expandTilde(p: string): string {
+  if (p !== '~' && !p.startsWith('~/') && !p.startsWith('~\\')) return p;
+  const home = process.env.HOME || process.env.USERPROFILE;
+  if (!home) return p;
+  return p === '~' ? home : path.join(home, p.slice(2));
+}
+
 /**
  * True when `absPath` lies outside both the project directory and every
  * explicitly allowed extra directory (`--add-dir`).
@@ -168,13 +185,13 @@ function isInside(target: string, root: string): boolean {
 export function isExternalPath(absPath: string, projectDir: string, addDirs: string[]): boolean {
   if (typeof absPath !== 'string' || absPath.length === 0) return false;
 
-  const target = path.resolve(absPath);
+  const target = path.resolve(expandTilde(absPath));
   const roots: string[] = [];
   if (typeof projectDir === 'string' && projectDir.length > 0) {
-    roots.push(path.resolve(projectDir));
+    roots.push(path.resolve(expandTilde(projectDir)));
   }
   for (const dir of addDirs ?? []) {
-    if (typeof dir === 'string' && dir.length > 0) roots.push(path.resolve(dir));
+    if (typeof dir === 'string' && dir.length > 0) roots.push(path.resolve(expandTilde(dir)));
   }
 
   for (const root of roots) {
