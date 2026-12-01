@@ -1,88 +1,36 @@
-import { test, expect, describe, mock, beforeEach } from 'bun:test';
+import { test, expect, describe } from 'bun:test';
+
+import { ProviderRegistry, registry } from '../src/providers/interface.ts';
+import type {
+  Provider,
+  PromptRequest,
+  StreamDelta,
+  ProviderFactory,
+  ProviderCtx,
+} from '../src/providers/interface.ts';
+import { ArgoError } from '../src/core/errors.ts';
 
 // ---------------------------------------------------------------------------
-// Stubs for modules owned by other bots (may not exist yet).
-// ---------------------------------------------------------------------------
-
-mock.module('../src/core/errors.ts', () => {
-  class ArgoError extends Error {
-    constructor(
-      public code: string,
-      message: string,
-      public cause?: unknown,
-    ) {
-      super(message);
-      this.name = 'ArgoError';
-    }
-  }
-  const Codes = {
-    ConfigInvalid: 'config.invalid',
-    ProviderHttp: 'provider.http',
-    ProviderStreamCut: 'provider.stream_cut',
-    ProviderAuth: 'provider.auth',
-    PermissionDenied: 'permission.denied',
-    BudgetExceeded: 'budget.exceeded',
-    TurnLimit: 'turn_limit.exceeded',
-    ToolFailed: 'tool.failed',
-    StaleFile: 'tool.stale_file',
-    Abort: 'abort',
-  } as const;
-  return { ArgoError, Codes };
-});
-
-// A tiny catalog: `anthropic/claude-x` and a slash-containing openrouter id.
-const CATALOG: Record<string, any> = {
-  'anthropic/claude-x': {
-    id: 'claude-x',
-    provider: 'anthropic',
-    context: 200000,
-    maxOutput: 8192,
-    inputCost: 3,
-    outputCost: 15,
-    capabilities: { tools: true, vision: true, reasoning: true, attachments: true },
-  },
-  'openrouter/meta-llama/llama-3.1-70b': {
-    id: 'meta-llama/llama-3.1-70b',
-    provider: 'openrouter',
-    context: 128000,
-    maxOutput: 4096,
-    inputCost: 0.5,
-    outputCost: 1,
-    capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
-  },
-};
-
-mock.module('../src/providers/models.ts', () => ({
-  lookup: (provider: string, modelId: string) => {
-    if (provider === '') {
-      // Bare-id inference: search by model id suffix.
-      for (const m of Object.values(CATALOG)) {
-        if (m.id === modelId) return m;
-      }
-      return undefined;
-    }
-    return CATALOG[`${provider}/${modelId}`];
-  },
-}));
-
-const { ProviderRegistry, registry } = await import('../src/providers/interface.ts');
-type Provider = import('../src/providers/interface.ts').Provider;
-type StreamDelta = import('../src/providers/interface.ts').StreamDelta;
-type PromptRequest = import('../src/providers/interface.ts').PromptRequest;
-
-// ---------------------------------------------------------------------------
-// Fake provider
+// Fake provider — offline, deterministic, no network.
 // ---------------------------------------------------------------------------
 
 class FakeProvider implements Provider {
+  recordedRequests: PromptRequest[] = [];
+
   constructor(
     public id: string,
-    private script: StreamDelta[][] = [[{ type: 'text', text: 'hi' }, { type: 'done', finishReason: 'stop' }]],
+    private script: StreamDelta[][] = [
+      [
+        { type: 'text', text: 'hi' },
+        { type: 'done', finishReason: 'stop' },
+      ],
+    ],
   ) {}
-  recordedRequests: PromptRequest[] = [];
+
   async listModels() {
-    return Object.values(CATALOG).filter((m) => m.provider === this.id);
+    return [];
   }
+
   async *stream(req: PromptRequest): AsyncIterable<StreamDelta> {
     this.recordedRequests.push(req);
     const steps = this.script[this.recordedRequests.length - 1] ?? this.script[0]!;
@@ -90,34 +38,46 @@ class FakeProvider implements Provider {
   }
 }
 
-function makeFactory(type: string, provider: Provider) {
+function makeFactory(type: string, provider: Provider): ProviderFactory {
   return { type, create: () => provider };
 }
 
-function makeCtx(providers: Record<string, any> = {}) {
+function makeCtx(providers: Record<string, unknown> = {}): ProviderCtx {
   return {
-    http: {} as any,
-    keychain: {} as any,
-    config: { config: { providers }, layers: [], invalidKeys: [] } as any,
+    http: {} as ProviderCtx['http'],
+    keychain: {} as ProviderCtx['keychain'],
+    config: { config: { providers }, layers: [], invalidKeys: [] } as unknown as ProviderCtx['config'],
+  };
+}
+
+function req(overrides: Partial<PromptRequest> = {}): PromptRequest {
+  return {
+    model: 'claude-sonnet-4-5',
+    messages: [],
+    system: [],
+    tools: [],
+    signal: new AbortController().signal,
+    ...overrides,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Tests
+// resolve()
 // ---------------------------------------------------------------------------
 
 describe('ProviderRegistry.resolve', () => {
-  test('parses provider/model', () => {
+  test('parses provider/model against the bundled catalog', () => {
     const r = new ProviderRegistry();
     const p = new FakeProvider('anthropic');
     r.register(makeFactory('anthropic', p));
     r.setContext(makeCtx());
 
-    const out = r.resolve('anthropic/claude-x');
+    const out = r.resolve('anthropic/claude-sonnet-4-5');
     expect(out.provider).toBe(p);
-    expect(out.model.id).toBe('claude-x');
+    expect(out.model.id).toBe('claude-sonnet-4-5');
     expect(out.model.provider).toBe('anthropic');
-    expect(out.model.context).toBe(200000);
+    expect(out.model.context).toBe(200_000);
+    expect(out.model.capabilities.tools).toBe(true);
     expect(out.variant).toBeUndefined();
   });
 
@@ -126,9 +86,9 @@ describe('ProviderRegistry.resolve', () => {
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
 
-    const out = r.resolve('anthropic/claude-x#thinking');
+    const out = r.resolve('anthropic/claude-sonnet-4-5#thinking');
     expect(out.variant).toBe('thinking');
-    expect(out.model.id).toBe('claude-x');
+    expect(out.model.id).toBe('claude-sonnet-4-5');
   });
 
   test('splits on the first slash so model ids may contain slashes', () => {
@@ -136,27 +96,28 @@ describe('ProviderRegistry.resolve', () => {
     r.register(makeFactory('openrouter', new FakeProvider('openrouter')));
     r.setContext(makeCtx());
 
-    const out = r.resolve('openrouter/meta-llama/llama-3.1-70b');
-    expect(out.model.id).toBe('meta-llama/llama-3.1-70b');
+    const out = r.resolve('openrouter/meta-llama/llama-3.3-70b-instruct');
+    expect(out.model.id).toBe('meta-llama/llama-3.3-70b-instruct');
     expect(out.model.provider).toBe('openrouter');
+    expect(out.model.context).toBe(131_072);
   });
 
-  test('handles variant on a slash-containing model id', () => {
+  test('handles a variant on a slash-containing model id', () => {
     const r = new ProviderRegistry();
     r.register(makeFactory('openrouter', new FakeProvider('openrouter')));
     r.setContext(makeCtx());
 
-    const out = r.resolve('openrouter/meta-llama/llama-3.1-70b#free');
-    expect(out.model.id).toBe('meta-llama/llama-3.1-70b');
+    const out = r.resolve('openrouter/meta-llama/llama-3.3-70b-instruct#free');
+    expect(out.model.id).toBe('meta-llama/llama-3.3-70b-instruct');
     expect(out.variant).toBe('free');
   });
 
-  test('empty variant is treated as absent', () => {
+  test('an empty variant is treated as absent', () => {
     const r = new ProviderRegistry();
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
 
-    expect(r.resolve('anthropic/claude-x#').variant).toBeUndefined();
+    expect(r.resolve('anthropic/claude-sonnet-4-5#').variant).toBeUndefined();
   });
 
   test('infers the provider for a bare model id', () => {
@@ -164,19 +125,31 @@ describe('ProviderRegistry.resolve', () => {
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
 
-    const out = r.resolve('claude-x');
+    const out = r.resolve('claude-sonnet-4-5');
     expect(out.model.provider).toBe('anthropic');
-    expect(out.model.id).toBe('claude-x');
+    expect(out.model.id).toBe('claude-sonnet-4-5');
+  });
+
+  test('trims surrounding whitespace from the spec', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
+    r.setContext(makeCtx());
+
+    const out = r.resolve('  anthropic/claude-sonnet-4-5  ');
+    expect(out.model.id).toBe('claude-sonnet-4-5');
   });
 
   test('throws ConfigInvalid for an unknown provider', () => {
     const r = new ProviderRegistry();
     r.setContext(makeCtx());
+
     expect(() => r.resolve('nope/model')).toThrow(/unknown provider: nope/);
     try {
       r.resolve('nope/model');
-    } catch (e: any) {
-      expect(e.code).toBe('config.invalid');
+      throw new Error('should have thrown');
+    } catch (e) {
+      expect(e).toBeInstanceOf(ArgoError);
+      expect((e as ArgoError).code).toBe('config.invalid');
     }
   });
 
@@ -204,6 +177,7 @@ describe('ProviderRegistry.resolve', () => {
     expect(out.model.id).toBe('brand-new-model');
     expect(out.model.provider).toBe('anthropic');
     expect(out.model.capabilities.tools).toBe(true);
+    expect(out.model.context).toBe(0);
   });
 
   test('caches provider instances per type', () => {
@@ -218,15 +192,15 @@ describe('ProviderRegistry.resolve', () => {
     });
     r.setContext(makeCtx());
 
-    const a = r.resolve('anthropic/claude-x');
-    const b = r.resolve('anthropic/claude-x');
+    const a = r.resolve('anthropic/claude-sonnet-4-5');
+    const b = r.resolve('anthropic/claude-opus-4-1');
     expect(a.provider).toBe(b.provider);
     expect(created).toBe(1);
   });
 
   test('passes the provider config slice to the factory', () => {
     const r = new ProviderRegistry();
-    let seen: any;
+    let seen: unknown;
     r.register({
       type: 'anthropic',
       create: (cfg) => {
@@ -236,20 +210,37 @@ describe('ProviderRegistry.resolve', () => {
     });
     r.setContext(makeCtx({ anthropic: { baseURL: 'https://example.test', apiKey: 'k' } }));
 
-    r.resolve('anthropic/claude-x');
+    r.resolve('anthropic/claude-sonnet-4-5');
     expect(seen).toEqual({ baseURL: 'https://example.test', apiKey: 'k' });
+  });
+
+  test('passes an empty config object when the provider has no config', () => {
+    const r = new ProviderRegistry();
+    let seen: unknown = 'unset';
+    r.register({
+      type: 'anthropic',
+      create: (cfg) => {
+        seen = cfg;
+        return new FakeProvider('anthropic');
+      },
+    });
+    r.setContext(makeCtx());
+
+    r.resolve('anthropic/claude-sonnet-4-5');
+    expect(seen).toEqual({});
   });
 
   test('requires a context before instantiating a factory', () => {
     const r = new ProviderRegistry();
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
-    expect(() => r.resolve('anthropic/claude-x')).toThrow(/context not set/);
+    expect(() => r.resolve('anthropic/claude-sonnet-4-5')).toThrow(/context not set/);
   });
 
   test('registerInstance bypasses the factory and the context', () => {
     const r = new ProviderRegistry();
     const p = new FakeProvider('local');
     r.registerInstance(p);
+
     const out = r.resolve('local/llama3');
     expect(out.provider).toBe(p);
     expect(out.model.id).toBe('llama3');
@@ -262,18 +253,27 @@ describe('ProviderRegistry.resolve', () => {
     );
   });
 
+  test('rejects instances without an id', () => {
+    const r = new ProviderRegistry();
+    expect(() => r.registerInstance({ id: '' } as Provider)).toThrow(/non-empty id/);
+  });
+
   test('re-registering a factory invalidates the cached instance', () => {
     const r = new ProviderRegistry();
     const first = new FakeProvider('anthropic');
     const second = new FakeProvider('anthropic');
     r.register(makeFactory('anthropic', first));
     r.setContext(makeCtx());
-    expect(r.resolve('anthropic/claude-x').provider).toBe(first);
+    expect(r.resolve('anthropic/claude-sonnet-4-5').provider).toBe(first);
 
     r.register(makeFactory('anthropic', second));
-    expect(r.resolve('anthropic/claude-x').provider).toBe(second);
+    expect(r.resolve('anthropic/claude-sonnet-4-5').provider).toBe(second);
   });
 });
+
+// ---------------------------------------------------------------------------
+// fallbackChain()
+// ---------------------------------------------------------------------------
 
 describe('ProviderRegistry.fallbackChain', () => {
   test('returns primary first, then fallbacks in order', () => {
@@ -282,10 +282,11 @@ describe('ProviderRegistry.fallbackChain', () => {
     r.register(makeFactory('openai', new FakeProvider('openai')));
     r.setContext(makeCtx());
 
-    const chain = r.fallbackChain('anthropic/claude-x', ['openai/gpt-x']);
-    expect(chain.map((c) => c.spec)).toEqual(['anthropic/claude-x', 'openai/gpt-x']);
+    const chain = r.fallbackChain('anthropic/claude-sonnet-4-5', ['openai/gpt-5']);
+    expect(chain.map((c) => c.spec)).toEqual(['anthropic/claude-sonnet-4-5', 'openai/gpt-5']);
     expect(chain[0]!.model.provider).toBe('anthropic');
     expect(chain[1]!.model.provider).toBe('openai');
+    expect(chain[0]!.provider).toBeInstanceOf(FakeProvider);
   });
 
   test('preserves variants in the chain', () => {
@@ -293,8 +294,9 @@ describe('ProviderRegistry.fallbackChain', () => {
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
 
-    const chain = r.fallbackChain('anthropic/claude-x#fast', []);
+    const chain = r.fallbackChain('anthropic/claude-sonnet-4-5#fast', []);
     expect(chain[0]!.variant).toBe('fast');
+    expect(chain[0]!.spec).toBe('anthropic/claude-sonnet-4-5#fast');
   });
 
   test('deduplicates repeated specs', () => {
@@ -302,9 +304,9 @@ describe('ProviderRegistry.fallbackChain', () => {
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
 
-    const chain = r.fallbackChain('anthropic/claude-x', [
-      'anthropic/claude-x',
-      'anthropic/claude-x',
+    const chain = r.fallbackChain('anthropic/claude-sonnet-4-5', [
+      'anthropic/claude-sonnet-4-5',
+      'anthropic/claude-sonnet-4-5',
     ]);
     expect(chain).toHaveLength(1);
   });
@@ -314,8 +316,8 @@ describe('ProviderRegistry.fallbackChain', () => {
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
 
-    const chain = r.fallbackChain('anthropic/claude-x', ['ghost/model', '']);
-    expect(chain.map((c) => c.spec)).toEqual(['anthropic/claude-x']);
+    const chain = r.fallbackChain('anthropic/claude-sonnet-4-5', ['ghost/model', '']);
+    expect(chain.map((c) => c.spec)).toEqual(['anthropic/claude-sonnet-4-5']);
   });
 
   test('throws when the primary cannot resolve', () => {
@@ -328,23 +330,34 @@ describe('ProviderRegistry.fallbackChain', () => {
     const r = new ProviderRegistry();
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.setContext(makeCtx());
-    expect(r.fallbackChain('anthropic/claude-x', undefined as any)).toHaveLength(1);
+    expect(r.fallbackChain('anthropic/claude-sonnet-4-5', undefined as unknown as string[])).toHaveLength(1);
+  });
+
+  test('builds a three-deep chain across distinct providers', () => {
+    const r = new ProviderRegistry();
+    for (const id of ['anthropic', 'openai', 'google']) {
+      r.register(makeFactory(id, new FakeProvider(id)));
+    }
+    r.setContext(makeCtx());
+
+    const chain = r.fallbackChain('anthropic/claude-sonnet-4-5', [
+      'openai/gpt-5',
+      'google/gemini-2.5-pro',
+    ]);
+    expect(chain.map((c) => c.model.provider)).toEqual(['anthropic', 'openai', 'google']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Provider.stream contract
+// ---------------------------------------------------------------------------
 
 describe('Provider.stream contract', () => {
   test('a provider emits a terminal done delta last', async () => {
     const p = new FakeProvider('anthropic');
     const deltas: StreamDelta[] = [];
-    for await (const d of p.stream({
-      model: 'claude-x',
-      messages: [],
-      system: [],
-      tools: [],
-      signal: new AbortController().signal,
-    })) {
-      deltas.push(d);
-    }
+    for await (const d of p.stream(req())) deltas.push(d);
+
     expect(deltas.at(-1)!.type).toBe('done');
     expect(deltas.filter((d) => d.type === 'done')).toHaveLength(1);
   });
@@ -352,44 +365,63 @@ describe('Provider.stream contract', () => {
   test('a provider can emit a terminal error delta', async () => {
     const p = new FakeProvider('anthropic', [[{ type: 'error', error: 'boom' }]]);
     const deltas: StreamDelta[] = [];
-    for await (const d of p.stream({
-      model: 'claude-x',
-      messages: [],
-      system: [],
-      tools: [],
-      signal: new AbortController().signal,
-    })) {
-      deltas.push(d);
-    }
+    for await (const d of p.stream(req())) deltas.push(d);
+
     expect(deltas).toHaveLength(1);
     expect(deltas[0]!.type).toBe('error');
     expect(deltas[0]!.error).toBe('boom');
   });
 
+  test('streams tool-call deltas in order', async () => {
+    const p = new FakeProvider('anthropic', [
+      [
+        { type: 'tool_call_start', callId: 'c1', name: 'read' },
+        { type: 'tool_call_delta', callId: 'c1', inputDelta: '{"path":' },
+        { type: 'tool_call_delta', callId: 'c1', inputDelta: '"a.ts"}' },
+        { type: 'tool_call_end', callId: 'c1' },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+    ]);
+    const deltas: StreamDelta[] = [];
+    for await (const d of p.stream(req())) deltas.push(d);
+
+    expect(deltas.map((d) => d.type)).toEqual([
+      'tool_call_start',
+      'tool_call_delta',
+      'tool_call_delta',
+      'tool_call_end',
+      'done',
+    ]);
+    expect(deltas.at(-1)!.finishReason).toBe('tool_calls');
+  });
+
   test('recordedRequests captures the request for assertions', async () => {
     const p = new FakeProvider('anthropic');
-    const req: PromptRequest = {
-      model: 'claude-x',
-      messages: [],
+    const r = req({
       system: ['be nice'],
       tools: [{ name: 'read', description: 'read a file', parameters: { type: 'object' } }],
       effort: 'high',
       maxTokens: 1024,
-      signal: new AbortController().signal,
       cacheHints: true,
-    };
-    for await (const _ of p.stream(req)) {
+    });
+    for await (const _ of p.stream(r)) {
       /* drain */
     }
+
     expect(p.recordedRequests).toHaveLength(1);
     expect(p.recordedRequests[0]!.system).toEqual(['be nice']);
     expect(p.recordedRequests[0]!.effort).toBe('high');
     expect(p.recordedRequests[0]!.cacheHints).toBe(true);
+    expect(p.recordedRequests[0]!.maxTokens).toBe(1024);
   });
 });
 
-describe('shared registry singleton', () => {
-  test('is a ProviderRegistry instance', () => {
+// ---------------------------------------------------------------------------
+// Introspection + shared singleton
+// ---------------------------------------------------------------------------
+
+describe('registry introspection', () => {
+  test('the shared registry is a ProviderRegistry instance', () => {
     expect(registry).toBeInstanceOf(ProviderRegistry);
   });
 
@@ -398,8 +430,16 @@ describe('shared registry singleton', () => {
     r.register(makeFactory('openai', new FakeProvider('openai')));
     r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
     r.registerInstance(new FakeProvider('local'));
+
     expect(r.types()).toEqual(['anthropic', 'local', 'openai']);
     expect(r.has('openai')).toBe(true);
     expect(r.has('nope')).toBe(false);
+  });
+
+  test('a factory and an instance with the same id collapse to one type', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
+    r.registerInstance(new FakeProvider('anthropic'));
+    expect(r.types()).toEqual(['anthropic']);
   });
 });
