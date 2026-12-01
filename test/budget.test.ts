@@ -148,8 +148,9 @@ describe('TurnBudget — budget accounting', () => {
   test('beforeTurn re-checks the budget when usage was fed to the tracker directly', () => {
     const b = new TurnBudget({ maxBudgetUsd: 0.001 });
     b.beforeTurn();
-    // 1M input tokens at $3/1M = $3, well past the limit.
-    b.cost.add(usage(1_000_000, 0), model);
+    // 1M input tokens at $3/1M = $3, well past the limit. The tracker throws on add.
+    expect(codeOf(() => b.cost.add(usage(1_000_000, 0), model))).toBe(Codes.BudgetExceeded);
+    // The spend is still recorded, so the next turn boundary also trips.
     expect(codeOf(() => b.beforeTurn())).toBe(Codes.BudgetExceeded);
   });
 
