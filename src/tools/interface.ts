@@ -17,8 +17,18 @@ import type { ToolSchema } from '../providers/interface';
 import type { LoadedConfig } from '../config/loader';
 import type { EventBus } from '../core/event-bus';
 import type { PermissionEngine } from '../permissions/engine';
-import type { SnapshotStore } from '../core/snapshot';
 import type { SessionStore } from '../storage/sessions';
+
+/**
+ * Structural slice of the snapshot store. Declared locally (instead of
+ * importing `../core/snapshot`) so this module has no dependency on a file
+ * owned by another wave module; any real SnapshotStore satisfies it.
+ */
+export interface SnapshotLike {
+  create(sessionId: string, messageId: string): Promise<{ id: string; sessionId: string; createdAt: number; messageId: string }>;
+  restore(snapshotId: string, opts: { code: boolean }): Promise<string[]>;
+  list(sessionId: string): Promise<Array<{ id: string; sessionId: string; createdAt: number; messageId: string }>>;
+}
 
 /** A single question shown to the user by the `question` tool. */
 export interface QuestionOption {
@@ -51,7 +61,7 @@ export interface ToolCtx {
   bus: EventBus;
   /** Headless: answers the first option / free-text default. */
   askUser?(q: QuestionRequest): Promise<QuestionAnswer>;
-  snapshot: SnapshotStore;
+  snapshot: SnapshotLike;
   sessions: SessionStore;
   emitProgress?(text: string): void;
 }
