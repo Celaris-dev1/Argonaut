@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
-import { ArgoError, Codes } from '../core/errors';
-import type { Tool, ToolCtx } from './interface';
-import type { ToolOutput } from '../core/types';
+import { ArgoError, Codes } from '../core/errors.ts';
+import type { Tool, ToolCtx } from './interface.ts';
+import type { ToolOutput } from '../core/types.ts';
 
 /**
  * `write` tool (contract §2).
@@ -27,8 +27,21 @@ const MAX_DIFF_BODY_LINES = 60;
 /** Number of unchanged context lines shown around a change. */
 const CONTEXT_LINES = 2;
 
-function sha256(data: string): string {
-  return createHash('sha256').update(data, 'utf8').digest('hex');
+/**
+ * Hash raw bytes, matching how the `read` tool records the read set. Hashing a
+ * decoded string instead would disagree with `read` for files that are not
+ * valid UTF-8 (or carry a BOM) and produce spurious stale-file errors.
+ */
+function sha256Bytes(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function encodeUtf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function decodeUtf8(data: Uint8Array): string {
+  return new TextDecoder('utf-8').decode(data);
 }
 
 function errorMessage(err: unknown): string {
@@ -123,15 +136,21 @@ function diffLines(before: string[], after: string[]): LineDiff {
   return { added: addedLines.length, removed: removedLines.length, body: capped };
 }
 
-function buildSummary(relPath: string, before: string[] | null, after: string[]): string {
+function buildSummary(relPath: string, before: string | null, after: string): string {
   if (before === null) {
-    const count = after.length;
+    const count = splitLines(after).length;
     return `Created ${relPath} (${count} line${count === 1 ? '' : 's'})`;
   }
 
-  const diff = diffLines(before, after);
-  if (diff.added === 0 && diff.removed === 0) {
+  // Compare the full text, not just the line arrays: a trailing-newline or
+  // line-ending change is a real change even when the line lists match.
+  if (before === after) {
     return `Updated ${relPath} (no changes)`;
+  }
+
+  const diff = diffLines(splitLines(before), splitLines(after));
+  if (diff.added === 0 && diff.removed === 0) {
+    return `Updated ${relPath} (line endings changed)`;
   }
 
   const header = `Updated ${relPath} (+${diff.added} -${diff.removed})`;
@@ -156,24 +175,25 @@ async function execute(input: WriteInput, ctx: ToolCtx): Promise<ToolOutput> {
   const absPath = resolveTarget(ctx.cwd, rawPath);
   const relPath = displayPath(ctx.cwd, absPath);
 
-  // Inspect the existing target (if any).
-  let existing: string | null = null;
+  // Inspect the existing target (if any). Read raw bytes so the hash matches
+  // the read tool's byte-level hashing; decode only for the diff summary.
+  let existingBytes: Uint8Array | null = null;
   try {
     const info = await stat(absPath);
     if (info.isDirectory()) {
       throw new ArgoError(Codes.ToolFailed, `write: ${relPath} is a directory, not a file`);
     }
-    existing = await readFile(absPath, 'utf8');
+    existingBytes = new Uint8Array(await readFile(absPath));
   } catch (err) {
     if (err instanceof ArgoError) throw err;
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT') {
       throw new ArgoError(Codes.ToolFailed, `write: cannot inspect ${relPath}: ${errorMessage(err)}`, err);
     }
-    existing = null;
+    existingBytes = null;
   }
 
-  if (existing !== null) {
+  if (existingBytes !== null) {
     const recordedHash = await lookupReadHash(ctx, absPath, rawPath);
     if (recordedHash === null) {
       throw new ArgoError(
@@ -181,7 +201,7 @@ async function execute(input: WriteInput, ctx: ToolCtx): Promise<ToolOutput> {
         `write: ${relPath} already exists and has not been read in this session; read it first (or use edit)`,
       );
     }
-    const currentHash = sha256(existing);
+    const currentHash = sha256Bytes(existingBytes);
     if (recordedHash !== currentHash) {
       throw new ArgoError(
         Codes.StaleFile,
@@ -200,23 +220,27 @@ async function execute(input: WriteInput, ctx: ToolCtx): Promise<ToolOutput> {
     );
   }
 
+  const contentBytes = encodeUtf8(content);
   try {
-    await writeFile(absPath, content, 'utf8');
+    await writeFile(absPath, contentBytes);
   } catch (err) {
     throw new ArgoError(Codes.ToolFailed, `write: failed to write ${relPath}: ${errorMessage(err)}`, err);
   }
 
   // Record the fresh hash so later writes/edits in this session see a clean state.
-  try {
-    await ctx.sessions.markRead(ctx.sessionId, absPath, sha256(content));
-  } catch {
-    // The file is already on disk; a read-set bookkeeping failure must not fail the write.
+  // Both the absolute and the cwd-relative key are stored, matching how the read
+  // tool and the other write tools address the same file.
+  const freshHash = sha256Bytes(contentBytes);
+  for (const key of new Set([absPath, relPath])) {
+    try {
+      await ctx.sessions.markRead(ctx.sessionId, key, freshHash);
+    } catch {
+      // The file is already on disk; read-set bookkeeping must not fail the write.
+    }
   }
 
-  const before = existing === null ? null : splitLines(existing);
-  const after = splitLines(content);
-
-  return { text: buildSummary(relPath, before, after) };
+  const before = existingBytes === null ? null : decodeUtf8(existingBytes);
+  return { text: buildSummary(relPath, before, content) };
 }
 
 export const writeTool: Tool<WriteInput> = {
