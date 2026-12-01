@@ -79,6 +79,9 @@ const BUILTINS: ResolvedAgent[] = [
 const MD_EXT = '.md';
 const JSON_EXT = '.json';
 
+/** Guard against symlink cycles when walking `.argonaut/agents`. */
+const MAX_WALK_DEPTH = 16;
+
 // ---------------------------------------------------------------------------
 // Frontmatter parsing
 // ---------------------------------------------------------------------------
@@ -120,7 +123,7 @@ function parseFrontmatter(raw: string): Frontmatter {
   const lines = text.split(/\r?\n/);
   let end = -1;
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
+    if (lines[i]!.trim() === '---') {
       end = i;
       break;
     }
@@ -146,7 +149,7 @@ function parseFrontmatter(raw: string): Frontmatter {
   const indentOf = (s: string): number => s.length - s.trimStart().length;
 
   for (let i = 1; i < end; i++) {
-    const line = lines[i];
+    const line = lines[i]!;
     if (!line.trim() || line.trim().startsWith('#')) continue;
     const indent = indentOf(line);
     const trimmed = line.trim();
@@ -168,9 +171,10 @@ function parseFrontmatter(raw: string): Frontmatter {
       // Empty value: decide from the next meaningful line whether this is a
       // block list, a nested map, or just an empty value.
       let j = i + 1;
-      while (j < end && !lines[j].trim()) j++;
-      if (j < end && indentOf(lines[j]) > 0 && lines[j].trim().startsWith('-')) list = [];
-      else if (j < end && indentOf(lines[j]) > 0) map = {};
+      while (j < end && !lines[j]!.trim()) j++;
+      const next = j < end ? lines[j]! : undefined;
+      if (next !== undefined && indentOf(next) > 0 && next.trim().startsWith('-')) list = [];
+      else if (next !== undefined && indentOf(next) > 0) map = {};
       else {
         data[key] = undefined;
         key = null;
@@ -216,10 +220,17 @@ function parseFrontmatter(raw: string): Frontmatter {
 // Coercion helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Normalise a tool list. An explicit empty array is preserved (it means "no
+ * tools", as used by the hidden helper agents); only absent/invalid values
+ * yield `undefined`.
+ */
 function asStringArray(v: unknown): string[] | undefined {
   if (Array.isArray(v)) {
     const out = v.filter((x): x is string => typeof x === 'string');
-    return out.length ? out : undefined;
+    // Preserve an explicitly empty list; drop arrays with no usable entries.
+    if (out.length === 0 && v.length > 0) return undefined;
+    return out;
   }
   if (typeof v === 'string') {
     const parts = v
@@ -294,16 +305,22 @@ interface AgentFile {
 /**
  * Recursively walk `.argonaut/agents` collecting `*.md` / `*.json` files.
  * Nested directories become part of the agent name: `team/reviewer`.
+ *
+ * Entries are sorted so discovery is deterministic regardless of the order the
+ * filesystem happens to return them in (this also fixes which of `x.md` /
+ * `x.json` wins when both exist: `.md` sorts last and therefore overrides).
  */
 function collectAgentFiles(root: string): AgentFile[] {
   const out: AgentFile[] = [];
-  const walk = (dir: string, prefix: string[]): void => {
+  const walk = (dir: string, prefix: string[], depth: number): void => {
+    if (depth > MAX_WALK_DEPTH) return;
     let entries: string[];
     try {
       entries = readdirSync(dir);
     } catch {
       return;
     }
+    entries.sort();
     for (const entry of entries) {
       if (entry.startsWith('.')) continue;
       const full = join(dir, entry);
@@ -314,7 +331,7 @@ function collectAgentFiles(root: string): AgentFile[] {
         continue;
       }
       if (isDir) {
-        walk(full, [...prefix, entry]);
+        walk(full, [...prefix, entry], depth + 1);
         continue;
       }
       let base: string | null = null;
@@ -330,7 +347,7 @@ function collectAgentFiles(root: string): AgentFile[] {
       out.push({ name: [...prefix, base].join('/'), path: full, kind });
     }
   };
-  walk(root, []);
+  walk(root, [], 0);
   return out;
 }
 
@@ -358,6 +375,13 @@ function mergeAgent(base: ResolvedAgent, override: AgentConfig): ResolvedAgent {
   const merged: ResolvedAgent = { ...base, ...override, name: base.name };
   if (base.builtin) merged.builtin = true;
   return merged;
+}
+
+/** Locale-independent, deterministic string ordering. */
+function compareNames(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -397,7 +421,7 @@ export class AgentRegistry {
       if (ai !== undefined && bi !== undefined) return ai - bi;
       if (ai !== undefined) return -1;
       if (bi !== undefined) return 1;
-      return a.name.localeCompare(b.name);
+      return compareNames(a.name, b.name);
     });
   }
 
