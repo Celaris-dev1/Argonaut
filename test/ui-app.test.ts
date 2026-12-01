@@ -72,38 +72,9 @@ const CLIENT = {
   }),
 } as any
 
-function makeDeps(term: FakeTerm): AppDeps & { frames: string[] } {
-  const frames: string[] = []
-  return {
-    theme: THEME,
-    frames,
-    createBuffer: (cols, rows) => new StubBuffer(cols, rows, frames),
-    parseKeys: (d) => {
-      const s = new TextDecoder().decode(d)
-      return s.split('').map((ch) =>
-        ch === '\r'
-          ? { key: 'enter', mods: [] }
-          : ch === '\x1b'
-            ? { key: 'esc', mods: [] }
-            : { key: 'char', char: ch, mods: [] },
-      )
-    },
-    matchBinds: (seq: KeyEvent[]) => {
-      const id = seq.map((e) => (e.mods.join('+') || '') + e.key).join(' ')
-      if (id === 'ctrl+x') return null
-      if (id === 'ctrl+x u') return 'undo'
-      if (id === 'ctrl+c') return 'quit'
-      return null
-    },
-    leaderDelayMs: 20,
-    toastTtlMs: 50,
-  } as any
-}
-
-/** Minimal cell buffer that renders to a plain-text frame. */
 class StubBuffer {
   grid: string[][]
-  constructor(public cols: number, public rows: number, public frames: string[]) {
+  constructor(public cols: number, public rows: number) {
     this.grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ' '))
   }
   set(x: number, y: number, ch: string) {
@@ -118,6 +89,40 @@ class StubBuffer {
   clear() {
     for (const row of this.grid) row.fill(' ')
   }
+  serialize(): string {
+    return this.grid.map((r) => r.join('').trimEnd()).join('\n')
+  }
+}
+
+function makeDeps(): AppDeps {
+  return {
+    theme: THEME,
+    createBuffer: (cols, rows) => new StubBuffer(cols, rows),
+    renderer: {
+      toAnsi: (buf) => (buf as unknown as StubBuffer).serialize(),
+    },
+    parseKeys: (d) => {
+      const s = new TextDecoder().decode(d)
+      return s.split('').map((ch) =>
+        ch === '\r'
+          ? { key: 'enter', mods: [] }
+          : ch === '\x1b'
+            ? { key: 'esc', mods: [] }
+            : { key: 'char', char: ch, mods: [] },
+      )
+    },
+    matchBinds: (seq: KeyEvent[]) => {
+      const id = seq
+        .map((e) => e.mods.map((m) => m + '+').join('') + e.key)
+        .join(' ')
+      if (id === 'ctrl+x') return null
+      if (id === 'ctrl+x u') return 'undo'
+      if (id === 'ctrl+c') return 'quit'
+      return null
+    },
+    leaderDelayMs: 20,
+    toastTtlMs: 50,
+  } as any
 }
 
 // ---- components -------------------------------------------------------------
@@ -163,9 +168,8 @@ function key(k: string, mods: string[] = [], char?: string): KeyEvent {
 describe('App orchestrator', () => {
   function boot() {
     const term = new FakeTerm()
-    const deps = makeDeps(term)
-    const app = new App(CLIENT, term as any, {} as any, {}, deps)
-    return { term, deps, app }
+    const app = new App(CLIENT, term as any, {} as any, {}, makeDeps())
+    return { term, app }
   }
 
   test('run() enters/exits term and returns quit code', async () => {
@@ -178,17 +182,25 @@ describe('App orchestrator', () => {
     expect(term.exited).toBe(1)
   })
 
+  test('quit before run still terminates run()', async () => {
+    const { app } = boot()
+    app.quit(7)
+    expect(await app.run()).toBe(7)
+  })
+
   test('dispatch order: dialog consumes before components', async () => {
     const { term, app } = boot()
     const comp = new StubComponent()
     const dlg = new StubDialog()
     app.pushComponent(comp)
     app.openDialog(dlg)
+    const p = app.run()
+    await Bun.sleep(5)
     term.emit('a')
     expect(dlg.keys.length).toBe(1)
     expect(comp.keys.length).toBe(0)
     app.quit()
-    await app.run()
+    await p
   })
 
   test('dialog closes on esc when it does not consume', async () => {
@@ -196,10 +208,12 @@ describe('App orchestrator', () => {
     const dlg = new StubDialog()
     dlg.consumeAll = false
     app.openDialog(dlg)
+    const p = app.run()
+    await Bun.sleep(5)
     term.emit('\x1b')
     expect(app.dialogs.length).toBe(0)
     app.quit()
-    await app.run()
+    await p
   })
 
   test('component consumes before keybinds; keybinds fire when unconsumed', async () => {
@@ -212,44 +226,40 @@ describe('App orchestrator', () => {
       fired = a
       return true
     }
-    term.emit('c') // plain char, not ctrl+c — but our stub parser gives key 'char'
+    const p = app.run()
+    await Bun.sleep(5)
+    term.emit('c')
     expect(comp.keys.length).toBe(1)
     expect(fired).toBe(null)
     app.quit()
-    await app.run()
+    await p
   })
 
-  test('leader sequence ctrl+x u triggers undo after delay', async () => {
-    const { term, app } = boot()
+  test('leader sequence ctrl+x u triggers undo', async () => {
+    const { app } = boot()
     const actions: string[] = []
     app.onAction = (a) => {
       actions.push(a)
       return true
     }
-    // feed ctrl+x then u within leader window
-    term.emit('x') // stub: treat as ctrl+x via direct handleKey instead
     app.handleKey(key('x', ['ctrl']))
     app.handleKey(key('u'))
     await Bun.sleep(10)
     expect(actions).toEqual(['undo'])
-    app.quit()
-    await app.run()
   })
 
   test('leader timeout flushes pending keys to editor', async () => {
-    const { term, app } = boot()
+    const { app } = boot()
     const comp = new StubComponent()
     app.setEditor(comp)
     app.handleKey(key('x', ['ctrl']))
-    expect(comp.keys.length).toBe(0) // buffered
+    expect(comp.keys.length).toBe(0) // buffered while leader window open
     await Bun.sleep(40)
     expect(comp.keys.length).toBe(1) // flushed to editor
-    app.quit()
-    await app.run()
   })
 
   test('quit action exits run loop with code 0', async () => {
-    const { term, app } = boot()
+    const { app } = boot()
     const p = app.run()
     await Bun.sleep(5)
     app.handleKey(key('c', ['ctrl']))
@@ -264,8 +274,6 @@ describe('App orchestrator', () => {
     await Bun.sleep(70)
     app.tick()
     expect(term.lastFrame()).not.toContain('hello')
-    app.quit()
-    await app.run()
   })
 
   test('frames render components and dialog stack', async () => {
@@ -281,8 +289,6 @@ describe('App orchestrator', () => {
     app.closeDialog()
     app.tick()
     expect(term.lastFrame()).not.toContain('DIALOG')
-    app.quit()
-    await app.run()
   })
 
   test('resize marks dirty and redraws', async () => {
@@ -293,7 +299,5 @@ describe('App orchestrator', () => {
     term.resize(60, 12)
     app.tick()
     expect(term.out.length).toBeGreaterThan(before)
-    app.quit()
-    await app.run()
   })
 })
