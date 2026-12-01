@@ -2,7 +2,7 @@
  * Offline tests for the OpenRouter provider adapter.
  * Uses a fake HttpClient (no network) and a stub keychain/config context.
  */
-import { describe, test, expect } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { OpenRouterProvider, factory, OPENROUTER_DEFAULT_BASE_URL } from '../src/providers/openrouter';
 import type { ModelInfo, Message, Usage } from '../src/core/types';
 import type { PromptRequest, StreamDelta } from '../src/providers/interface';
@@ -18,6 +18,7 @@ class FakeHttpClient implements HttpClient {
     private readonly modelsBody?: unknown,
     public readonly postStreamCalls: Array<{ url: string; init: { headers?: Record<string, string>; body?: unknown } }> = [],
     public readonly getCalls: Array<{ url: string; init?: { headers?: Record<string, string> } }> = [],
+    private readonly getStatus = 200,
   ) {}
 
   async *postStream(url: string, init: { headers?: Record<string, string>; body?: unknown }): AsyncIterable<Uint8Array> {
@@ -32,10 +33,8 @@ class FakeHttpClient implements HttpClient {
 
   async get(url: string, init?: { headers?: Record<string, string> }): Promise<Response> {
     this.getCalls.push({ url, init });
-    const status = (init?.headers as Record<string, string> | undefined)?.['x-fake-status'];
-    const code = status ? Number(status) : 200;
-    const body = code === 200 ? JSON.stringify(this.modelsBody ?? { data: [] }) : JSON.stringify({ error: 'nope' });
-    return new Response(body, { status: code, headers: { 'content-type': 'application/json' } });
+    const body = this.getStatus === 200 ? JSON.stringify(this.modelsBody ?? { data: [] }) : JSON.stringify({ error: 'nope' });
+    return new Response(body, { status: this.getStatus, headers: { 'content-type': 'application/json' } });
   }
 }
 
@@ -225,29 +224,40 @@ describe('openrouter streaming', () => {
 // Model listing
 // ---------------------------------------------------------------------------
 
+const liveBody = {
+  data: [
+    {
+      id: 'vendor/alpha',
+      name: 'Alpha',
+      context_length: 200000,
+      top_provider: { max_completion_tokens: 8192 },
+      pricing: { prompt: '0.000003', completion: '0.000015' },
+      architecture: { input_modalities: ['text', 'image'] },
+      supported_parameters: ['tools', 'reasoning'],
+    },
+    {
+      id: 'vendor/beta',
+      name: 'Beta',
+      context_length: 8192,
+      pricing: { prompt: '0', completion: '0' },
+      architecture: { input_modalities: ['text'] },
+      supported_parameters: [],
+    },
+    { name: 'missing id' },
+  ],
+};
+
 describe('openrouter model listing', () => {
-  const liveBody = {
-    data: [
-      {
-        id: 'vendor/alpha',
-        name: 'Alpha',
-        context_length: 200000,
-        top_provider: { max_completion_tokens: 8192 },
-        pricing: { prompt: '0.000003', completion: '0.000015' },
-        architecture: { input_modalities: ['text', 'image'] },
-        supported_parameters: ['tools', 'reasoning'],
-      },
-      {
-        id: 'vendor/beta',
-        name: 'Beta',
-        context_length: 8192,
-        pricing: { prompt: '0', completion: '0' },
-        architecture: { input_modalities: ['text'] },
-        supported_parameters: [],
-      },
-      { name: 'missing id' },
-    ],
-  };
+  const seamKey = '__ARGO_BUNDLED_OPENROUTER__' as const;
+  let orig: unknown;
+
+  beforeEach(() => {
+    orig = (globalThis as Record<string, unknown>)[seamKey];
+  });
+  afterEach(() => {
+    if (orig === undefined) delete (globalThis as Record<string, unknown>)[seamKey];
+    else (globalThis as Record<string, unknown>)[seamKey] = orig;
+  });
 
   test('maps live models into ModelInfo with capabilities', async () => {
     const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], liveBody)));
@@ -278,18 +288,12 @@ describe('openrouter model listing', () => {
         capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
       },
     ];
-    const modelsMod = await import('../src/providers/models');
-    const orig = modelsMod.BUNDLED_MODELS;
-    Object.defineProperty(modelsMod, 'BUNDLED_MODELS', { get: () => bundled, configurable: true });
-    try {
-      const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], liveBody)));
-      const models = await p.listModels();
-      const alpha = models.find((m) => m.id === 'vendor/alpha')!;
-      expect(alpha.context).toBe(200000); // live wins
-      expect(models.find((m) => m.id === 'vendor/bundled-only')).toBeDefined(); // bundled kept
-    } finally {
-      Object.defineProperty(modelsMod, 'BUNDLED_MODELS', { value: orig, writable: true, configurable: true });
-    }
+    (globalThis as Record<string, unknown>)[seamKey] = bundled;
+    const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], liveBody)));
+    const models = await p.listModels();
+    const alpha = models.find((m) => m.id === 'vendor/alpha')!;
+    expect(alpha.context).toBe(200000); // live wins
+    expect(models.find((m) => m.id === 'vendor/bundled-only')).toBeDefined(); // bundled kept
   });
 
   test('falls back to bundled catalog when listing fails (non-auth)', async () => {
@@ -300,24 +304,14 @@ describe('openrouter model listing', () => {
         capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
       },
     ];
-    const modelsMod = await import('../src/providers/models');
-    const orig = modelsMod.BUNDLED_MODELS;
-    Object.defineProperty(modelsMod, 'BUNDLED_MODELS', { get: () => bundled, configurable: true });
-    try {
-      const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], undefined)));
-      const models = await p.listModels();
-      expect(models.some((m) => m.id === 'vendor/bundled-only')).toBe(true);
-    } finally {
-      Object.defineProperty(modelsMod, 'BUNDLED_MODELS', { value: orig, writable: true, configurable: true });
-    }
+    (globalThis as Record<string, unknown>)[seamKey] = bundled;
+    const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], undefined, [], [], 500)));
+    const models = await p.listModels();
+    expect(models.some((m) => m.id === 'vendor/bundled-only')).toBe(true);
   });
 
   test('auth failure on listing throws ProviderAuth', async () => {
-    const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], undefined)));
-    // force a 401 via header marker consumed by fake
-    const http = new FakeHttpClient([], undefined);
-    (http as unknown as { get: (url: string, init?: { headers?: Record<string, string> }) => Promise<Response> }).get =
-      async () => new Response('{"error":"unauthorized"}', { status: 401 });
+    const p = new OpenRouterProvider({}, ctx(new FakeHttpClient([], undefined, [], [], 401)));
     await expect(p.listModels()).rejects.toMatchObject({ code: 'provider.auth' });
   });
 
