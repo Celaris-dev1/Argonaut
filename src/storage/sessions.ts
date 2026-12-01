@@ -1,21 +1,15 @@
-import type { Db } from './db';
-import type { Message, Part, SessionMeta, Usage } from '../core/types';
-import { newId } from '../lib/id';
-import { ArgoError } from '../core/errors';
+import type { Db } from './db.ts';
+import type { Message, Part, SessionMeta, Usage } from '../core/types.ts';
+import { newId } from '../lib/id.ts';
+import { ArgoError } from '../core/errors.ts';
 
 /**
  * SessionStore — persistence for sessions, messages, parts and the per-session
- * "read set" used by the write/edit tools to gate edits.
+ * "read set" that gates `write`/`edit` (a file must have been read in the
+ * session before it may be modified, and the recorded hash detects staleness).
  *
- * Expected schema (created idempotently by this module so the store is usable
- * standalone; the sqlite-db module may create the same tables first):
- *
- *   sessions(id, project_dir, title, parent_id, agent, model, created_at,
- *            updated_at, archived, fork_of)
- *   messages(id, session_id, role, created_at, usage, cost_usd, model, agent,
- *            parent_message_id)
- *   parts(id, message_id, session_id, idx, type, data, created_at)
- *   session_reads(session_id, path, hash, updated_at)
+ * The table shapes mirror `storage/migrations.ts` so the store works whether or
+ * not `Db.migrate()` has run; `session_reads` is store-owned and created here.
  */
 
 const ERR_NOT_FOUND = 'session.not_found';
@@ -40,7 +34,7 @@ interface MessageRow {
   session_id: string;
   role: string;
   created_at: number;
-  usage: string | null;
+  usage_json: string | null;
   cost_usd: number | null;
   model: string | null;
   agent: string | null;
@@ -49,10 +43,17 @@ interface MessageRow {
 
 interface PartRow {
   message_id: string;
-  data: string;
+  json: string;
 }
 
-/** Serialise a part, encoding binary payloads as base64 so they survive JSON. */
+/* ------------------------------------------------------------------ */
+/* serialisation                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Parts may carry binary payloads (`Uint8Array`); JSON has no byte type, so
+ * they are tagged and base64-encoded on the way in and revived on the way out.
+ */
 function encodeJson(value: unknown): string {
   return JSON.stringify(value, (_key, v) => {
     if (v instanceof Uint8Array) return { $u8: Buffer.from(v).toString('base64') };
@@ -75,7 +76,7 @@ function decodeJson<T>(text: string): T {
   }) as T;
 }
 
-/** bun:sqlite rejects `undefined`; normalise to null and booleans to integers. */
+/** bun:sqlite rejects `undefined`; booleans are stored as integers. */
 function params(values: unknown[]): unknown[] {
   return values.map((v) => {
     if (v === undefined) return null;
@@ -108,13 +109,17 @@ function toMessage(row: MessageRow, parts: Part[]): Message {
     parts,
     createdAt: row.created_at,
   };
-  if (row.usage !== null) msg.usage = decodeJson<Usage>(row.usage);
+  if (row.usage_json !== null) msg.usage = decodeJson<Usage>(row.usage_json);
   if (row.cost_usd !== null) msg.costUsd = row.cost_usd;
   if (row.model !== null) msg.model = row.model;
   if (row.agent !== null) msg.agent = row.agent;
   if (row.parent_message_id !== null) msg.parentMessageId = row.parent_message_id;
   return msg;
 }
+
+/* ------------------------------------------------------------------ */
+/* store                                                               */
+/* ------------------------------------------------------------------ */
 
 export class SessionStore {
   constructor(private db: Db) {
@@ -124,53 +129,53 @@ export class SessionStore {
   private ensureSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
-        id TEXT PRIMARY KEY,
+        id          TEXT PRIMARY KEY,
         project_dir TEXT NOT NULL,
-        title TEXT NOT NULL,
-        parent_id TEXT,
-        agent TEXT NOT NULL,
-        model TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        archived INTEGER NOT NULL DEFAULT 0,
-        fork_of TEXT
+        title       TEXT NOT NULL DEFAULT '',
+        parent_id   TEXT,
+        agent       TEXT NOT NULL DEFAULT 'build',
+        model       TEXT NOT NULL DEFAULT '',
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL,
+        archived    INTEGER NOT NULL DEFAULT 0,
+        fork_of     TEXT
       );
+      CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_dir, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sessions_parent  ON sessions(parent_id);
+
       CREATE TABLE IF NOT EXISTS messages (
-        id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        role TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        usage TEXT,
-        cost_usd REAL,
-        model TEXT,
-        agent TEXT,
+        id                TEXT PRIMARY KEY,
+        session_id        TEXT NOT NULL,
+        role              TEXT NOT NULL,
+        created_at        INTEGER NOT NULL,
+        usage_json        TEXT,
+        cost_usd          REAL,
+        model             TEXT,
+        agent             TEXT,
         parent_message_id TEXT
       );
+      CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at, id);
+
       CREATE TABLE IF NOT EXISTS parts (
-        id TEXT PRIMARY KEY,
+        rowid_seq  INTEGER PRIMARY KEY AUTOINCREMENT,
         message_id TEXT NOT NULL,
-        session_id TEXT NOT NULL,
-        idx INTEGER NOT NULL,
-        type TEXT NOT NULL,
-        data TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+        idx        INTEGER NOT NULL,
+        type       TEXT NOT NULL,
+        json       TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_parts_message ON parts(message_id, idx);
+
       CREATE TABLE IF NOT EXISTS session_reads (
         session_id TEXT NOT NULL,
-        path TEXT NOT NULL,
-        hash TEXT NOT NULL,
+        path       TEXT NOT NULL,
+        hash       TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, path)
       );
-      CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_dir, archived, updated_at);
-      CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
-      CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
-      CREATE INDEX IF NOT EXISTS idx_parts_message ON parts(message_id, idx);
-      CREATE INDEX IF NOT EXISTS idx_parts_session ON parts(session_id);
     `);
   }
 
-  // ---------------------------------------------------------------- sessions
+  /* -------------------------------------------------------------- sessions */
 
   async create(meta: Omit<SessionMeta, 'createdAt' | 'updatedAt'>): Promise<SessionMeta> {
     const existing = this.db.get<{ id: string }>('SELECT id FROM sessions WHERE id = ?', [meta.id]);
@@ -195,13 +200,7 @@ export class SessionStore {
       ]),
     );
 
-    const created: SessionMeta = {
-      ...meta,
-      createdAt: now,
-      updatedAt: now,
-      archived: meta.archived === true,
-    };
-    return created;
+    return { ...meta, createdAt: now, updatedAt: now, archived: meta.archived === true };
   }
 
   async list(projectDir: string, opts?: { archived?: boolean }): Promise<SessionMeta[]> {
@@ -227,7 +226,10 @@ export class SessionStore {
 
   async delete(id: string): Promise<void> {
     this.requireSession(id);
-    this.db.exec('DELETE FROM parts WHERE session_id = ?', [id]);
+    this.db.exec(
+      'DELETE FROM parts WHERE message_id IN (SELECT id FROM messages WHERE session_id = ?)',
+      [id],
+    );
     this.db.exec('DELETE FROM messages WHERE session_id = ?', [id]);
     this.db.exec('DELETE FROM session_reads WHERE session_id = ?', [id]);
     this.db.exec('DELETE FROM sessions WHERE id = ?', [id]);
@@ -237,25 +239,17 @@ export class SessionStore {
     const source = this.requireSession(id);
     const now = Date.now();
     const forkId = newId('ses');
+    const title = `${source.title} (fork)`;
 
     this.db.exec(
       `INSERT INTO sessions
         (id, project_dir, title, parent_id, agent, model, created_at, updated_at, archived, fork_of)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      params([
-        forkId,
-        source.projectDir,
-        `${source.title} (fork)`,
-        id,
-        source.agent,
-        source.model,
-        now,
-        now,
-        id,
-      ]),
+      params([forkId, source.projectDir, title, id, source.agent, source.model, now, now, id]),
     );
 
-    // Copy the conversation so the fork continues from the same point.
+    // Copy the conversation so the fork continues from the same point, remapping
+    // message ids (and any parentMessageId links) onto the new session.
     const messages = await this.getMessages(id);
     const idMap = new Map<string, string>();
     for (const m of messages) idMap.set(m.id, newId('msg'));
@@ -278,7 +272,7 @@ export class SessionStore {
     return {
       id: forkId,
       projectDir: source.projectDir,
-      title: `${source.title} (fork)`,
+      title,
       parentId: id,
       agent: source.agent,
       model: source.model,
@@ -297,7 +291,7 @@ export class SessionStore {
     return rows.map(toMeta);
   }
 
-  // ---------------------------------------------------------------- messages
+  /* -------------------------------------------------------------- messages */
 
   async appendMessage(m: Message): Promise<void> {
     this.insertMessage(m);
@@ -316,10 +310,12 @@ export class SessionStore {
     );
     const idx = (next?.n ?? -1) + 1;
 
-    this.db.exec(
-      'INSERT INTO parts (id, message_id, session_id, idx, type, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      params([newId('prt'), messageId, row.session_id, idx, part.type, encodeJson(part), Date.now()]),
-    );
+    this.db.exec('INSERT INTO parts (message_id, idx, type, json) VALUES (?, ?, ?, ?)', [
+      messageId,
+      idx,
+      part.type,
+      encodeJson(part),
+    ]);
     this.touch(row.session_id);
   }
 
@@ -331,18 +327,18 @@ export class SessionStore {
     if (rows.length === 0) return [];
 
     const partRows = this.db.query<PartRow>(
-      `SELECT p.message_id AS message_id, p.data AS data
+      `SELECT p.message_id AS message_id, p.json AS json
          FROM parts p
          JOIN messages m ON m.id = p.message_id
-        WHERE p.session_id = ?
-        ORDER BY m.rowid ASC, p.idx ASC`,
+        WHERE m.session_id = ?
+        ORDER BY p.rowid_seq ASC`,
       [sessionId],
     );
 
     const byMessage = new Map<string, Part[]>();
     for (const pr of partRows) {
+      const part = decodeJson<Part>(pr.json);
       const list = byMessage.get(pr.message_id);
-      const part = decodeJson<Part>(pr.data);
       if (list) list.push(part);
       else byMessage.set(pr.message_id, [part]);
     }
@@ -350,7 +346,7 @@ export class SessionStore {
     return rows.map((r) => toMessage(r, byMessage.get(r.id) ?? []));
   }
 
-  // --------------------------------------------------------------- read set
+  /* -------------------------------------------------------------- read set */
 
   async markRead(sessionId: string, path: string, hash: string): Promise<void> {
     this.db.exec(
@@ -368,12 +364,12 @@ export class SessionStore {
     return row ? row.hash : null;
   }
 
-  // ---------------------------------------------------------------- helpers
+  /* --------------------------------------------------------------- helpers */
 
   private insertMessage(m: Message): void {
     this.db.exec(
       `INSERT INTO messages
-        (id, session_id, role, created_at, usage, cost_usd, model, agent, parent_message_id)
+        (id, session_id, role, created_at, usage_json, cost_usd, model, agent, parent_message_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       params([
         m.id,
@@ -388,12 +384,13 @@ export class SessionStore {
       ]),
     );
 
-    const now = Date.now();
     m.parts.forEach((part, idx) => {
-      this.db.exec(
-        'INSERT INTO parts (id, message_id, session_id, idx, type, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        params([newId('prt'), m.id, m.sessionId, idx, part.type, encodeJson(part), now]),
-      );
+      this.db.exec('INSERT INTO parts (message_id, idx, type, json) VALUES (?, ?, ?, ?)', [
+        m.id,
+        idx,
+        part.type,
+        encodeJson(part),
+      ]);
     });
   }
 
