@@ -1,5 +1,6 @@
 import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 
 import { ArgoError, Codes } from '../core/errors.ts';
@@ -112,6 +113,22 @@ function parseInput(input: unknown): MultieditInput {
 }
 
 /* -------------------------------------------------------------------------- */
+/* paths                                                                      */
+/* -------------------------------------------------------------------------- */
+
+/** Expand a leading `~` exactly like the read/edit tools do (§21: no shell). */
+function expandHome(p: string): string {
+  if (p === '~') return homedir();
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(homedir(), p.slice(2));
+  return p;
+}
+
+function resolvePath(cwd: string, raw: string): string {
+  const expanded = expandHome(raw);
+  return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(cwd, expanded);
+}
+
+/* -------------------------------------------------------------------------- */
 /* text helpers                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -150,6 +167,39 @@ function displayPath(cwd: string, absPath: string): string {
   return rel.startsWith('..') ? absPath : rel;
 }
 
+/**
+ * The `read` tool strips trailing `\r` from displayed lines, so a model working
+ * on a CRLF file naturally emits `\n` in `old`. Mirror `edit`: accept the
+ * line-ending variant that actually matches the file, and adapt `new` the same
+ * way so a replacement never mixes CRLF and LF inside one file.
+ */
+function matchVariant(
+  text: string,
+  old: string,
+): { needle: string; replacement: string } | null {
+  if (countOccurrences(text, old) > 0) return { needle: old, replacement: old };
+
+  const fileCrlf = text.includes('\r\n');
+  const oldCrlf = old.includes('\r\n');
+
+  if (fileCrlf && !oldCrlf) {
+    const crlf = old.replace(/\n/g, '\r\n');
+    if (countOccurrences(text, crlf) > 0) return { needle: crlf, replacement: crlf };
+  }
+  if (!fileCrlf && oldCrlf) {
+    const lf = old.replace(/\r\n/g, '\n');
+    if (countOccurrences(text, lf) > 0) return { needle: lf, replacement: lf };
+  }
+  return null;
+}
+
+/** Rewrite `new` to use the same line endings as the needle we matched. */
+function adaptReplacement(needle: string, old: string, replacement: string): string {
+  if (needle === old) return replacement;
+  if (needle.includes('\r\n')) return replacement.replace(/\r?\n/g, '\r\n');
+  return replacement.replace(/\r\n/g, '\n');
+}
+
 /* -------------------------------------------------------------------------- */
 /* edit application (pure, in memory)                                         */
 /* -------------------------------------------------------------------------- */
@@ -165,11 +215,16 @@ function applyEdits(
   for (let i = 0; i < edits.length; i += 1) {
     const edit = edits[i]!;
     const index = i + 1;
-    const count = countOccurrences(text, edit.old);
 
-    if (count === 0) {
+    const variant = matchVariant(text, edit.old);
+    if (variant === null) {
       fail(`edit ${index} of ${edits.length}: text to replace was not found in ${shown}`);
     }
+
+    const needle = variant.needle;
+    const replacement = adaptReplacement(needle, edit.old, edit.new);
+    const count = countOccurrences(text, needle);
+
     if (!edit.replace_all && count > 1) {
       fail(
         `edit ${index} of ${edits.length}: text to replace is not unique in ${shown} ` +
@@ -177,11 +232,11 @@ function applyEdits(
       );
     }
 
-    const at = text.indexOf(edit.old);
+    const at = text.indexOf(needle);
     const line = lineAt(text, at);
     text = edit.replace_all
-      ? text.split(edit.old).join(edit.new)
-      : text.slice(0, at) + edit.new + text.slice(at + edit.old.length);
+      ? text.split(needle).join(replacement)
+      : text.slice(0, at) + replacement + text.slice(at + needle.length);
 
     applied.push({ index, line, count: edit.replace_all ? count : 1 });
   }
@@ -280,7 +335,7 @@ export const multieditTool: Tool<MultieditInput> = {
       throw new ArgoError(Codes.Abort, `${NAME}: aborted before applying edits`);
     }
 
-    const absPath = path.resolve(ctx.cwd, parsed.path);
+    const absPath = resolvePath(ctx.cwd, parsed.path);
     const relPath = displayPath(ctx.cwd, absPath);
 
     const recorded = await lookupReadHash(ctx, absPath, relPath, parsed.path);
