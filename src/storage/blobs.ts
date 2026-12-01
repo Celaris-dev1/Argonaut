@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { ArgoError } from '../core/errors';
 
 /** Module-local error codes (ArgoError accepts any string code). */
-export const BlobCodes = {
+const BlobCodes = {
   Write: 'blob.write',
   Read: 'blob.read',
   NotFound: 'blob.not_found',
@@ -26,7 +26,7 @@ export const BlobCodes = {
 } as const;
 
 /** sha256 hex digest of `data`. */
-export function sha256Hex(data: Uint8Array): string {
+function sha256Hex(data: Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
@@ -92,14 +92,5 @@ export class BlobStore {
       );
     }
     return new Uint8Array(buf);
-  }
-
-  /** True when a blob with this digest exists on disk. */
-  async has(hash: string): Promise<boolean> {
-    try {
-      return (await stat(blobPath(this.dir, hash))).isFile();
-    } catch {
-      return false;
-    }
   }
 }
