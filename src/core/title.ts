@@ -1,6 +1,7 @@
 import type { Message } from './types';
 import type { PromptRequest, ResolvedModel, StreamDelta } from '../providers/interface';
 import type { SessionStore } from '../storage/sessions';
+import { newId } from '../lib/id';
 
 /**
  * Title / summary generation.
@@ -12,13 +13,14 @@ import type { SessionStore } from '../storage/sessions';
  */
 
 const TITLE_MAX_CHARS = 60;
-const FALLBACK_TITLE_MAX_CHARS = 50;
+const FALLBACK_TITLE_MAX_CHARS = 60;
 const TITLE_MAX_TOKENS = 64;
 const SUMMARY_MAX_TOKENS = 512;
 const TITLE_TIMEOUT_MS = 30_000;
 const SUMMARY_TIMEOUT_MS = 60_000;
 const TRANSCRIPT_LIMIT = 6_000;
 const TOOL_RESULT_PREVIEW = 200;
+const SUMMARY_FALLBACK_MAX_CHARS = 800;
 
 const TITLE_SYSTEM = [
   'You name coding sessions.',
@@ -35,11 +37,6 @@ const SUMMARY_SYSTEM = [
 /* ------------------------------------------------------------------ */
 /* internal helpers                                                    */
 /* ------------------------------------------------------------------ */
-
-function ephemeralId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${Date.now().toString(36)}${rand}`;
-}
 
 function partText(part: Message['parts'][number]): string {
   switch (part.type) {
@@ -134,10 +131,14 @@ function sanitizeTitle(raw: string): string {
   if (!firstLine) return '';
 
   let title = firstLine;
-  title = title.replace(/^[#>*\-–—\s]+/, '');
-  title = title.replace(/^(?:session\s+)?title\s*[:=-]\s*/i, '');
-  title = title.replace(/^["'`“”‘’«»]+/, '');
-  title = title.replace(/["'`“”‘’«»]+$/, '');
+  let previous = '';
+  while (previous !== title) {
+    previous = title;
+    title = title.replace(/^[\s#>*_\-–—]+/, '');
+    title = title.replace(/^(?:session\s+)?title\s*[:=-]\s*/i, '');
+    title = title.replace(/^["'`“”‘’«»]+/, '');
+  }
+  title = title.replace(/["'`“”‘’«»*_]+$/, '');
   title = title.replace(/[.,;:!?]+$/, '');
   title = collapse(title);
   return clip(title, TITLE_MAX_CHARS);
@@ -151,11 +152,63 @@ function fallbackTitle(messages: Message[]): string {
 
 function userMessage(sessionId: string, text: string): Message {
   return {
-    id: ephemeralId('msg'),
+    id: newId('msg'),
     sessionId,
     role: 'user',
     parts: [{ type: 'text', text }],
     createdAt: Date.now(),
+  };
+}
+
+/**
+ * Drain a provider stream into a single string.
+ *
+ * A terminal `done` ends the stream; an `error` delta (or a `done` carrying
+ * `finishReason: 'error'`) rejects so the caller can fall through to the next
+ * model in the chain.
+ */
+async function collectText(stream: AsyncIterable<StreamDelta>): Promise<string> {
+  let text = '';
+  for await (const delta of stream) {
+    switch (delta.type) {
+      case 'text':
+        if (delta.text) text += delta.text;
+        break;
+      case 'error':
+        throw new Error(delta.error ?? 'provider error');
+      case 'done':
+        if (delta.finishReason === 'error') throw new Error('provider reported an error finish reason');
+        return text;
+      default:
+        break;
+    }
+  }
+  return text;
+}
+
+/**
+ * A promise that rejects as soon as `signal` aborts. Racing the provider
+ * stream against it means the per-model deadline is honoured even when a
+ * provider ignores the abort signal and never settles.
+ */
+function abortRejection(signal: AbortSignal): { promise: Promise<never>; dispose: () => void } {
+  let listener: (() => void) | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    const fail = (): void => reject(new Error('aborted'));
+    if (signal.aborted) {
+      fail();
+      return;
+    }
+    listener = fail;
+    signal.addEventListener('abort', fail, { once: true });
+  });
+  // The stream may win the race, leaving this rejection unobserved.
+  promise.catch(() => {});
+  return {
+    promise,
+    dispose: () => {
+      if (listener) signal.removeEventListener('abort', listener);
+    },
   };
 }
 
@@ -176,6 +229,7 @@ async function streamText(
   for (const resolved of chain) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const aborted = abortRejection(controller.signal);
     try {
       const request: PromptRequest = {
         model: resolved.model.id,
@@ -188,22 +242,17 @@ async function streamText(
         cacheHints: false,
       };
 
-      let text = '';
-      for await (const delta of resolved.provider.stream(request) as AsyncIterable<StreamDelta>) {
-        if (delta.type === 'text' && delta.text) {
-          text += delta.text;
-        } else if (delta.type === 'error') {
-          throw new Error(delta.error ?? 'provider error');
-        } else if (delta.type === 'done') {
-          break;
-        }
-      }
+      const text = await Promise.race([
+        collectText(resolved.provider.stream(request) as AsyncIterable<StreamDelta>),
+        aborted.promise,
+      ]);
 
       if (text.trim().length > 0) return text;
       lastError = new Error('empty completion');
     } catch (error) {
       lastError = error;
     } finally {
+      aborted.dispose();
       clearTimeout(timer);
     }
   }
@@ -215,6 +264,12 @@ async function streamText(
 /* public API                                                          */
 /* ------------------------------------------------------------------ */
 
+/** Optional knobs; both helpers keep working with the 3-arg contract form. */
+interface TitleOptions {
+  /** Per-model deadline in ms before falling through to the next model. */
+  timeoutMs?: number;
+}
+
 /**
  * Generate a short human-readable title for a session and persist it via
  * `store.rename`. Never throws for model failures — it degrades to a title
@@ -224,6 +279,7 @@ export async function generateTitle(
   sessionId: string,
   smallChain: ResolvedModel[],
   store: SessionStore,
+  opts: TitleOptions = {},
 ): Promise<string> {
   const messages = await store.getMessages(sessionId);
   const transcript = buildTranscript(messages);
@@ -233,10 +289,10 @@ export async function generateTitle(
     try {
       const raw = await streamText(
         smallChain,
-        [userMessage(sessionId, `Conversation:\n\n${transcript}\n\nTitle:`)] ,
+        [userMessage(sessionId, `Conversation:\n\n${transcript}\n\nTitle:`)],
         [TITLE_SYSTEM],
         TITLE_MAX_TOKENS,
-        TITLE_TIMEOUT_MS,
+        opts.timeoutMs ?? TITLE_TIMEOUT_MS,
       );
       title = sanitizeTitle(raw);
     } catch {
@@ -259,6 +315,7 @@ export async function generateSummary(
   sessionId: string,
   smallChain: ResolvedModel[],
   store: SessionStore,
+  opts: TitleOptions = {},
 ): Promise<string> {
   const messages = await store.getMessages(sessionId);
   const transcript = buildTranscript(messages);
@@ -270,7 +327,7 @@ export async function generateSummary(
       [userMessage(sessionId, `Conversation:\n\n${transcript}\n\nSummary:`)],
       [SUMMARY_SYSTEM],
       SUMMARY_MAX_TOKENS,
-      SUMMARY_TIMEOUT_MS,
+      opts.timeoutMs ?? SUMMARY_TIMEOUT_MS,
     );
     const summary = raw.trim();
     if (summary.length > 0) return summary;
@@ -278,5 +335,5 @@ export async function generateSummary(
     /* fall through to excerpt */
   }
 
-  return clip(collapse(transcript), 800);
+  return clip(collapse(transcript), SUMMARY_FALLBACK_MAX_CHARS);
 }
