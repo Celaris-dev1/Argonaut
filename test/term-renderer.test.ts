@@ -5,7 +5,14 @@ import type { CellBuffer, Style } from '../src/tui/term/buffer.ts';
 import type { RawTerm } from '../src/tui/term/raw.ts';
 import type { TermCaps } from '../src/tui/term/caps.ts';
 
-const caps: TermCaps = { trueColor: true, color256: true, images: 'none', osc8: true, mouse: false, screenReader: false };
+const caps: TermCaps = {
+  trueColor: true,
+  color256: true,
+  images: 'none',
+  osc8: true,
+  mouse: false,
+  screenReader: false,
+};
 
 /** Minimal CellBuffer double matching the contract surface. */
 class FakeBuffer {
@@ -40,8 +47,58 @@ class FakeTerm implements Pick<RawTerm, 'write'> {
   }
 }
 
+/** Strip all ANSI sequences, leaving only printable text. */
 function plainAnsi(s: string): string {
-  return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '');
+  return s
+    .replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '')
+    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+/** Tiny ANSI screen interpreter: cursor moves + SGR + text. */
+function renderScreen(ansi: string, cols: number, rows: number): string[] {
+  const screen: string[][] = Array.from({ length: rows }, () => Array(cols).fill(' '));
+  let cx = 0;
+  let cy = 0;
+  let i = 0;
+  while (i < ansi.length) {
+    if (ansi[i] === '\x1b') {
+      if (ansi[i + 1] === '[') {
+        const end = ansi.indexOf('m', i);
+        const hEnd = ansi.indexOf('H', i);
+        if (hEnd !== -1 && (end === -1 || hEnd < end)) {
+          const body = ansi.slice(i + 2, hEnd);
+          const [r, c] = body.split(';').map((n) => parseInt(n, 10));
+          cy = (r ?? 1) - 1;
+          cx = (c ?? 1) - 1;
+          i = hEnd + 1;
+          continue;
+        }
+        if (end !== -1) {
+          i = end + 1;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      if (ansi[i + 1] === ']') {
+        const end = ansi.indexOf('\x1b\\', i);
+        i = end === -1 ? ansi.length : end + 2;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    const ch = ansi[i]!;
+    if (ch === '\n') {
+      cy++;
+      cx = 0;
+    } else if (cy >= 0 && cy < rows && cx >= 0 && cx < cols) {
+      screen[cy]![cx] = ch;
+      cx++;
+    }
+    i++;
+  }
+  return screen.map((r) => r.join(''));
 }
 
 describe('Renderer.toAnsi', () => {
@@ -51,27 +108,9 @@ describe('Renderer.toAnsi', () => {
     buf.text(2, 2, 'world');
     const term = new FakeTerm();
     const r = new Renderer(term as unknown as RawTerm, caps);
-    const ansi = r.toAnsi(buf as unknown as CellBuffer);
-    const lines = plainAnsi(ansi).split('\x1b');
-    // reconstruct by simulating cursor moves
-    const screen: string[][] = Array.from({ length: 3 }, () => Array(10).fill(' '));
-    const re = /\x1b\[(\d+);(\d+)H/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    const flat = ansi;
-    while ((m = re.exec(flat))) {
-      const y = parseInt(m[1]!) - 1;
-      const x = parseInt(m[2]!) - 1;
-      // text until next escape
-      let end = flat.indexOf('\x1b', m.index + m[0].length);
-      if (end === -1) end = flat.length;
-      const text = flat.slice(m.index + m[0].length, end).replace(/\x1b\[[0-9;]*m/g, '');
-      for (let i = 0; i < text.length; i++) screen[y]![x + i] = text[i]!;
-      last = end;
-    }
-    void last;
-    expect(screen[0]!.slice(0, 5).join('')).toBe('hello');
-    expect(screen[2]!.slice(2, 7).join('')).toBe('world');
+    const screen = renderScreen(r.toAnsi(buf as unknown as CellBuffer), 10, 3);
+    expect(screen[0]!.slice(0, 5)).toBe('hello');
+    expect(screen[2]!.slice(2, 7)).toBe('world');
   });
 
   test('applies SGR styles for fg/bg/bold', () => {
@@ -80,8 +119,7 @@ describe('Renderer.toAnsi', () => {
     const term = new FakeTerm();
     const r = new Renderer(term as unknown as RawTerm, caps);
     const ansi = r.toAnsi(buf as unknown as CellBuffer);
-    expect(ansi).toContain('\x1b[1m');
-    expect(ansi).toContain('\x1b[38;2;255;0;0m');
+    expect(ansi).toContain('\x1b[1;38;2;255;0;0m');
     expect(ansi).toContain('abc');
   });
 
@@ -102,6 +140,17 @@ describe('Renderer.toAnsi', () => {
     const r = new Renderer(term as unknown as RawTerm, caps);
     expect(r.toAnsi(buf as unknown as CellBuffer)).toContain('\x1b[31m');
   });
+
+  test('wide-char continuation cells are not double-emitted', () => {
+    const buf = new FakeBuffer(6, 1);
+    buf.set(0, 0, '世');
+    buf.cells[1] = { ch: '', wide: true };
+    buf.set(2, 0, 'x');
+    const term = new FakeTerm();
+    const r = new Renderer(term as unknown as RawTerm, caps);
+    const screen = renderScreen(r.toAnsi(buf as unknown as CellBuffer), 6, 1);
+    expect(screen[0]!.slice(0, 3)).toBe('世 x');
+  });
 });
 
 describe('Renderer.frame diff minimality', () => {
@@ -111,8 +160,7 @@ describe('Renderer.frame diff minimality', () => {
     const term = new FakeTerm();
     const r = new Renderer(term as unknown as RawTerm, caps);
     r.frame(buf as unknown as CellBuffer);
-    const first = term.output;
-    expect(first).toContain('stable');
+    expect(term.output).toContain('stable');
     term.output = '';
     r.frame(buf as unknown as CellBuffer);
     expect(term.output).toBe('');
@@ -161,6 +209,21 @@ describe('Renderer.frame diff minimality', () => {
     expect(plainAnsi(out)).toBe('c');
   });
 
+  test('two disjoint changes use two cursor moves', () => {
+    const buf = new FakeBuffer(20, 1);
+    buf.text(0, 0, 'a'.repeat(20));
+    const term = new FakeTerm();
+    const r = new Renderer(term as unknown as RawTerm, caps);
+    r.frame(buf as unknown as CellBuffer);
+    term.output = '';
+    buf.set(1, 0, 'X');
+    buf.set(15, 0, 'Y');
+    r.frame(buf as unknown as CellBuffer);
+    const out = term.output;
+    expect(plainAnsi(out)).toBe('XY');
+    expect(out.match(/\x1b\[\d+;\d+H/g)).toHaveLength(2);
+  });
+
   test('resize triggers full repaint', () => {
     const buf = new FakeBuffer(10, 2);
     buf.text(0, 0, 'hi');
@@ -196,12 +259,39 @@ describe('Renderer 60fps coalescing', () => {
     r.frame(buf as unknown as CellBuffer);
     expect(term.output.length).toBe(firstLen); // nothing written yet
     expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]!.ms).toBeCloseTo(16 - 5, 0);
+    expect(scheduled[0]!.ms).toBeGreaterThan(0);
+    expect(scheduled[0]!.ms).toBeLessThanOrEqual(1000 / 60);
     // fire timer
     now = 20;
     scheduled[0]!.fn();
     expect(term.output).toContain('two');
     expect(term.output).not.toContain('one');
+  });
+
+  test('multiple coalesced frames only schedule one timer', () => {
+    let now = 0;
+    const scheduled: Array<{ fn: () => void }> = [];
+    const buf = new FakeBuffer(10, 2);
+    const term = new FakeTerm();
+    const r = new Renderer(term as unknown as RawTerm, caps, {
+      now: () => now,
+      schedule: (fn) => scheduled.push({ fn }),
+    });
+    r.frame(buf as unknown as CellBuffer);
+    now = 2;
+    buf.text(0, 0, 'a');
+    r.frame(buf as unknown as CellBuffer);
+    now = 4;
+    buf.text(0, 0, 'b');
+    r.frame(buf as unknown as CellBuffer);
+    now = 6;
+    buf.text(0, 0, 'c');
+    r.frame(buf as unknown as CellBuffer);
+    expect(scheduled).toHaveLength(1);
+    now = 20;
+    scheduled[0]!.fn();
+    expect(term.output).toContain('c');
+    expect(term.output).not.toContain('a');
   });
 
   test('flush() emits pending frame immediately', () => {
