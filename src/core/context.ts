@@ -145,7 +145,8 @@ function windowBudget(cfg: LoadedConfig): number {
 /**
  * Keeps the newest messages that fit the budget, always keeping at least the
  * final message. Leading orphaned tool results (whose call fell out of the
- * window) are trimmed so the transcript stays provider-valid.
+ * window) are trimmed so the transcript stays provider-valid — but never down
+ * to an empty window: the final message always survives.
  */
 function windowMessages(messages: Message[], budgetTokens: number): Message[] {
   const kept: Message[] = [];
@@ -159,7 +160,7 @@ function windowMessages(messages: Message[], budgetTokens: number): Message[] {
   }
   kept.reverse();
 
-  while (kept.length > 0 && isOrphaned(kept[0]!)) kept.shift();
+  while (kept.length > 1 && isOrphaned(kept[0]!)) kept.shift();
   return kept;
 }
 
