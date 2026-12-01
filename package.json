@@ -1,0 +1,28 @@
+{
+  "name": "argonaut",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Argonaut — a terminal coding agent.",
+  "type": "module",
+  "module": "src/cli.ts",
+  "bin": {
+    "argonaut": "./src/cli.ts"
+  },
+  "files": [
+    "src",
+    "vendor"
+  ],
+  "scripts": {
+    "start": "bun run src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/bun": "^1.1.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  }
+}
