@@ -1,7 +1,8 @@
 // term-keys: incremental terminal key input parser.
 // Turns raw bytes from the tty into structured KeyEvents, handling
-// control chars, CSI/SS3 escape sequences, alt-prefixed keys, and
-// Esc-vs-escape-sequence disambiguation (Esc alone flushes after 25ms).
+// control chars, CSI/SS3 escape sequences, alt-prefixed keys, UTF-8 text,
+// bracketed paste, and Esc-vs-escape-sequence disambiguation (a lone Esc
+// is emitted after an idle delay via flush()).
 
 export type KeyMod = 'ctrl' | 'alt' | 'shift'
 
@@ -15,6 +16,8 @@ export interface KeyEvent {
 }
 
 const ESC = 0x1b
+const BRACKET = 0x5b // '['
+const TILDE = 0x7e // '~'
 
 // C0 control chars that map to named keys
 const CTRL_NAMES: Record<string, string> = {
@@ -81,6 +84,15 @@ const CSI_TILDE: Record<number, string> = {
   24: 'f12',
 }
 
+// control codepoints reported by the kitty/fixterms `u` form
+const U_NAMED: Record<number, string> = {
+  9: 'tab',
+  13: 'enter',
+  27: 'esc',
+  32: 'space',
+  127: 'backspace',
+}
+
 // modifier bit encoding used by CSI params (xterm style): mod = 1 + bits
 function modsFromParam(p: number | undefined): KeyMod[] {
   const mods: KeyMod[] = []
@@ -92,8 +104,26 @@ function modsFromParam(p: number | undefined): KeyMod[] {
   return mods
 }
 
-function isPrintable(b: number): boolean {
-  return b >= 0x20 && b !== 0x7f
+/** Decode one UTF-8 codepoint starting at buf[i]. Returns null if incomplete. */
+function decodeUtf8(buf: number[], i: number): { ch: string; len: number } | null {
+  const b = buf[i]
+  if (b < 0x80) return { ch: String.fromCharCode(b), len: 1 }
+  let len: number
+  if (b >= 0xc0 && b < 0xe0) len = 2
+  else if (b >= 0xe0 && b < 0xf0) len = 3
+  else if (b >= 0xf0 && b < 0xf8) len = 4
+  else return { ch: String.fromCharCode(b), len: 1 } // invalid lead; treat as latin1
+  if (i + len > buf.length) return null
+  const bytes = buf.slice(i, i + len)
+  for (let k = 1; k < len; k++) {
+    if ((bytes[k] & 0xc0) !== 0x80) return { ch: String.fromCharCode(b), len: 1 }
+  }
+  try {
+    const ch = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes))
+    return { ch, len }
+  } catch {
+    return { ch: String.fromCharCode(b), len: 1 }
+  }
 }
 
 export class KeyParser {
@@ -102,6 +132,7 @@ export class KeyParser {
   /** idle timer for lone-Esc disambiguation; owned by caller per contract */
   private timer: ReturnType<typeof setTimeout> | null = null
   private escPending = false
+  private pasteMode = false
   /** ms to wait before treating a lone ESC as the esc key */
   escDelay = 25
 
@@ -120,20 +151,19 @@ export class KeyParser {
   /** Feed raw bytes; returns all complete KeyEvents parsed from them. */
   push(data: Uint8Array): KeyEvent[] {
     const out: KeyEvent[] = []
-    for (let i = 0; i < data.length; i++) {
-      this.buf.push(data[i])
-    }
+    for (let i = 0; i < data.length; i++) this.buf.push(data[i])
     for (;;) {
       const e = this.step()
       if (!e) break
       out.push(e)
+      this.emit(e)
     }
     return out
   }
 
   /**
-   * Flush pending state: if a lone ESC has been sitting for escDelay ms
-   * with no following bytes, emit the 'esc' key. Call from an idle timer.
+   * Flush pending state: if a lone ESC has been sitting with no following
+   * bytes, emit the 'esc' key. Call from an idle timer.
    */
   flush(): KeyEvent[] {
     const out: KeyEvent[] = []
@@ -163,10 +193,14 @@ export class KeyParser {
   /** Try to parse one event from the head of the buffer. */
   private step(): KeyEvent | null {
     if (this.buf.length === 0) return null
+
+    // bracketed paste: swallow everything up to the closing marker
+    if (this.pasteMode) return this.consumePaste()
+
     const b = this.buf[0]
 
-    // pending lone ESC followed by more bytes -> it was an escape sequence
-    if (this.escPending && this.buf.length > 0) {
+    // a pending lone ESC now has following bytes -> it was a sequence
+    if (this.escPending && this.buf.length > 1) {
       this.escPending = false
       if (this.timer) {
         clearTimeout(this.timer)
@@ -175,6 +209,13 @@ export class KeyParser {
     }
 
     if (b !== ESC) {
+      // UTF-8 text
+      if (b >= 0x80) {
+        const dec = decodeUtf8(this.buf, 0)
+        if (!dec) return null
+        this.buf.splice(0, dec.len)
+        return { key: 'char', char: dec.ch, mods: [], raw: dec.ch }
+      }
       this.buf.shift()
       return this.parseSimple(b)
     }
@@ -187,12 +228,10 @@ export class KeyParser {
     }
 
     const b1 = this.buf[1]
-    // CSI: ESC [
-    if (b1 === 0x5b /* [ */) return this.parseCsi()
-    // SS3: ESC O
+    if (b1 === BRACKET) return this.parseCsi()
     if (b1 === 0x4f /* O */) return this.parseSs3()
-    // ESC ESC -> esc esc (two escapes)
     if (b1 === ESC) {
+      // ESC ESC -> a single esc (the second may start another sequence)
       this.buf.shift()
       this.buf.shift()
       return { key: 'esc', mods: [], raw: '\x1b\x1b' }
@@ -202,6 +241,28 @@ export class KeyParser {
     this.buf.shift()
     const inner = this.parseSimple(b1)
     return { ...inner, mods: ['alt', ...inner.mods], raw: '\x1b' + String.fromCharCode(b1) }
+  }
+
+  private consumePaste(): KeyEvent | null {
+    const marker = [ESC, BRACKET, 0x32, 0x30, 0x31, TILDE] // ESC [ 2 0 1 ~
+    for (let i = 0; i + marker.length <= this.buf.length; i++) {
+      let hit = true
+      for (let k = 0; k < marker.length; k++) {
+        if (this.buf[i + k] !== marker[k]) {
+          hit = false
+          break
+        }
+      }
+      if (hit) {
+        this.buf.splice(0, i + marker.length)
+        this.pasteMode = false
+        return this.step() ?? null
+      }
+    }
+    // keep a tail that could be a partial marker, drop the rest
+    const keep = marker.length - 1
+    if (this.buf.length > keep) this.buf.splice(0, this.buf.length - keep)
+    return null
   }
 
   private parseSimple(b: number): KeyEvent {
@@ -223,7 +284,6 @@ export class KeyParser {
   }
 
   private parseCsi(): KeyEvent | null {
-    // need at least ESC [ final
     // scan for final byte in range 0x40-0x7e
     let end = -1
     for (let i = 2; i < this.buf.length; i++) {
@@ -240,7 +300,17 @@ export class KeyParser {
     const raw = ascii(this.buf, 0, end + 1)
     this.buf.splice(0, end + 1)
 
-    // private-mode / mouse / paste sequences we don't claim: skip silently
+    // bracketed paste start
+    if (final === '~' && paramsStr === '200') {
+      this.pasteMode = true
+      return this.step() ?? null
+    }
+    // bracketed paste end (stray)
+    if (final === '~' && paramsStr === '201') {
+      return this.step() ?? null
+    }
+
+    // private-mode / mouse / device-attribute replies we don't claim: skip
     if (paramsStr.startsWith('?') || paramsStr.startsWith('<') || paramsStr.startsWith('>')) {
       return this.step() ?? null
     }
@@ -252,9 +322,7 @@ export class KeyParser {
       const name = CSI_TILDE[n]
       if (!name) return this.step() ?? null
       const mods = modsFromParam(parts[1] ? parseInt(parts[1], 10) : undefined)
-      const e: KeyEvent = { key: name, mods, raw }
-      if (name === 'tab' && mods.includes('shift')) e.key = 'tab'
-      return e
+      return { key: name, mods, raw }
     }
 
     // u form (kitty/fixterms): ESC [ codepoint ; mods u
@@ -263,10 +331,10 @@ export class KeyParser {
       const cp = parseInt(parts[0] || '0', 10)
       if (!cp) return this.step() ?? null
       const mods = modsFromParam(parts[1] ? parseInt(parts[1], 10) : undefined)
+      const named = U_NAMED[cp]
+      if (named) return { key: named, mods, raw }
       const ch = String.fromCodePoint(cp)
-      const e: KeyEvent = { key: 'char', char: ch, mods, raw }
-      if (ch === ' ') e.key = 'space'
-      return e
+      return { key: 'char', char: ch, mods, raw }
     }
 
     // simple / modified cursor & function keys: ESC [ 1 ; m A
@@ -274,7 +342,6 @@ export class KeyParser {
     if (named) {
       const parts = paramsStr.split(';')
       let mods: KeyMod[] = []
-      // xterm sends "1;mods" for modified arrows; also accept bare mods param
       if (parts.length >= 2) {
         mods = modsFromParam(parseInt(parts[1], 10))
       } else if (final === 'Z') {
