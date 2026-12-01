@@ -26,7 +26,9 @@
  */
 
 import { resolvePaths, ensureDirs, type ArgoPaths } from './lib/paths.ts';
-import { VERSION } from './version.ts';
+
+/** Single source of truth for the Argonaut version (matches package.json). */
+export const VERSION = '0.1.0';
 
 /** Exit codes per contract §8. */
 export const EXIT = {
