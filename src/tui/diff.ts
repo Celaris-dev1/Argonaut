@@ -122,9 +122,7 @@ function wordDiff(a: string, b: string): { oldWords: DiffWord[]; newWords: DiffW
 // ---------------------------------------------------------------------------
 
 function hunkHeader(aStart: number, aLen: number, bStart: number, bLen: number): string {
-  const a = aLen === 1 ? `${aStart}` : `${aStart},${aLen}`;
-  const b = bLen === 1 ? `${bStart}` : `${bStart},${bLen}`;
-  return `@@ -${a} +${b} @@`;
+  return `@@ -${aStart},${aLen} +${bStart},${bLen} @@`;
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +139,8 @@ function hunkHeader(aStart: number, aLen: number, bStart: number, bLen: number):
  * Split mode (split=true): paired del/add rows are emitted adjacently so a
  * renderer can place old on the left and new on the right; context rows carry
  * both line numbers.
+ *
+ * Identical inputs yield only context rows (no hunk headers).
  */
 export function computeDiff(oldText: string, newText: string, opts: DiffOptions): DiffLine[] {
   const splitLines = (t: string): string[] => {
@@ -153,7 +153,15 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
   const newLines = splitLines(newText);
 
   const ops = lcsDiff(oldLines, newLines);
-  if (!ops.some((o) => o.type !== 'equal')) return [];
+  const hasChange = ops.some((o) => o.type !== 'equal');
+  if (!hasChange) {
+    return ops.map((op) => ({
+      kind: 'ctx' as const,
+      text: oldLines[op.aIdx!],
+      oldNo: op.aIdx! + 1,
+      newNo: op.bIdx! + 1,
+    }));
+  }
 
   // Group ops into hunks; keep up to CONTEXT equal lines between changes.
   const CONTEXT = 3;
