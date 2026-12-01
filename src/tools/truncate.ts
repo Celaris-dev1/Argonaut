@@ -25,10 +25,14 @@ const DEFAULT_MAX_BYTES = 50 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8');
 
-/** Coerce a config value into a usable positive integer, falling back on garbage. */
+/**
+ * Coerce a config value into a usable positive integer, falling back on garbage.
+ * Fractional values are floored but never collapse to 0 (a limit of `0.5` still
+ * means "keep at least one line / byte" rather than "keep nothing").
+ */
 function positiveInt(value: unknown, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return fallback;
-  return Math.floor(value);
+  return Math.max(1, Math.floor(value));
 }
 
 function byteLength(text: string): number {
@@ -54,9 +58,15 @@ function cutToBytes(text: string, maxBytes: number): string {
   return out;
 }
 
+/**
+ * Count logical lines. A single trailing newline terminates the last line
+ * rather than starting a new empty one, so a 2000-line file that ends with
+ * `\n` is 2000 lines — not 2001 — and is not spuriously truncated.
+ */
 function countLines(text: string): number {
   if (text.length === 0) return 0;
-  return text.split('\n').length;
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+  return body.split('\n').length;
 }
 
 function spillName(): string {
