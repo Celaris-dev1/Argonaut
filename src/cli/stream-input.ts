@@ -73,6 +73,7 @@ async function* iterateChunks(
 interface StreamState {
   readableEnded?: boolean;
   destroyed?: boolean;
+  errored?: unknown;
 }
 
 /** Fallback for stream-like objects that only expose `data`/`end`/`error`. */
@@ -120,8 +121,16 @@ async function* eventChunks(
     // never fire again. Give the stream one turn to flush anything it still
     // holds to our `data` handler, then treat it as complete.
     const state = readable as unknown as StreamState;
-    if (state.readableEnded === true || state.destroyed === true) {
+    if (state.errored) {
+      failure = state.errored;
+      ended = true;
+    } else if (state.readableEnded === true || state.destroyed === true) {
+      // A destroyed stream keeps its unread bytes in the internal buffer but
+      // never emits them as `data`, so pull them out directly before giving
+      // the event loop a turn to deliver anything still in flight.
+      drainBuffered(readable, queue);
       await new Promise<void>((resolve) => setImmediate(resolve));
+      drainBuffered(readable, queue);
       ended = true;
     }
 
@@ -142,6 +151,26 @@ async function* eventChunks(
     readable.removeListener('end', onEnd);
     readable.removeListener('close', onClose);
     readable.removeListener('error', onError);
+  }
+}
+
+/**
+ * Pull any bytes still sitting in the stream's internal buffer. Used only for
+ * sources that already finished (ended or destroyed) before iteration, where
+ * `data` events will never be emitted for the leftovers.
+ */
+function drainBuffered(readable: NodeJS.ReadableStream, queue: Array<string | Uint8Array>): void {
+  const reader = readable as unknown as {
+    read?: (size?: number) => string | Uint8Array | null | undefined;
+  };
+  if (typeof reader.read !== 'function') return;
+
+  while (true) {
+    const chunk = reader.read();
+    if (chunk === null || chunk === undefined) return;
+    if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
+      queue.push(chunk);
+    }
   }
 }
 
