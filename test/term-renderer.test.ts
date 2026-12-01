@@ -63,9 +63,9 @@ function renderScreen(ansi: string, cols: number, rows: number): string[] {
   while (i < ansi.length) {
     if (ansi[i] === '\x1b') {
       if (ansi[i + 1] === '[') {
-        const end = ansi.indexOf('m', i);
         const hEnd = ansi.indexOf('H', i);
-        if (hEnd !== -1 && (end === -1 || hEnd < end)) {
+        const mEnd = ansi.indexOf('m', i);
+        if (hEnd !== -1 && (mEnd === -1 || hEnd < mEnd)) {
           const body = ansi.slice(i + 2, hEnd);
           const [r, c] = body.split(';').map((n) => parseInt(n, 10));
           cy = (r ?? 1) - 1;
@@ -73,8 +73,8 @@ function renderScreen(ansi: string, cols: number, rows: number): string[] {
           i = hEnd + 1;
           continue;
         }
-        if (end !== -1) {
-          i = end + 1;
+        if (mEnd !== -1) {
+          i = mEnd + 1;
           continue;
         }
         i += 2;
@@ -99,6 +99,29 @@ function renderScreen(ansi: string, cols: number, rows: number): string[] {
     i++;
   }
   return screen.map((r) => r.join(''));
+}
+
+/** Renderer with a controllable clock that always allows immediate frames. */
+function makeRenderer(term: FakeTerm) {
+  let now = 0;
+  const scheduled: Array<{ fn: () => void; ms: number }> = [];
+  const r = new Renderer(term as unknown as RawTerm, caps, {
+    now: () => now,
+    schedule: (fn, ms) => scheduled.push({ fn, ms }),
+  });
+  return {
+    r,
+    scheduled,
+    advance(ms: number) {
+      now += ms;
+    },
+    setNow(v: number) {
+      now = v;
+    },
+    get now() {
+      return now;
+    },
+  };
 }
 
 describe('Renderer.toAnsi', () => {
@@ -151,6 +174,16 @@ describe('Renderer.toAnsi', () => {
     const screen = renderScreen(r.toAnsi(buf as unknown as CellBuffer), 6, 1);
     expect(screen[0]!.slice(0, 3)).toBe('世 x');
   });
+
+  test('OSC8 links wrap linked text', () => {
+    const buf = new FakeBuffer(10, 1);
+    buf.text(0, 0, 'link', { link: 'https://example.com' });
+    const term = new FakeTerm();
+    const r = new Renderer(term as unknown as RawTerm, caps);
+    const ansi = r.toAnsi(buf as unknown as CellBuffer);
+    expect(ansi).toContain('\x1b]8;;https://example.com\x1b\\');
+    expect(ansi).toContain('link');
+  });
 });
 
 describe('Renderer.frame diff minimality', () => {
@@ -158,11 +191,12 @@ describe('Renderer.frame diff minimality', () => {
     const buf = new FakeBuffer(20, 5);
     buf.text(0, 0, 'stable');
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps);
-    r.frame(buf as unknown as CellBuffer);
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
     expect(term.output).toContain('stable');
     term.output = '';
-    r.frame(buf as unknown as CellBuffer);
+    h.advance(100);
+    h.r.frame(buf as unknown as CellBuffer);
     expect(term.output).toBe('');
   });
 
@@ -170,11 +204,12 @@ describe('Renderer.frame diff minimality', () => {
     const buf = new FakeBuffer(20, 5);
     buf.text(0, 0, 'stable');
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps);
-    r.frame(buf as unknown as CellBuffer);
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
     term.output = '';
+    h.advance(100);
     buf.set(3, 2, 'Z');
-    r.frame(buf as unknown as CellBuffer);
+    h.r.frame(buf as unknown as CellBuffer);
     const out = term.output;
     expect(plainAnsi(out)).toBe('Z');
     expect(out).toContain('\x1b[3;4H'); // row 3, col 4 (1-based)
@@ -185,11 +220,12 @@ describe('Renderer.frame diff minimality', () => {
     const buf = new FakeBuffer(20, 5);
     buf.text(0, 0, 'aaaaaaaaaaaaaaaaaaaa');
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps);
-    r.frame(buf as unknown as CellBuffer);
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
     term.output = '';
+    h.advance(100);
     buf.text(5, 0, 'bbbbb');
-    r.frame(buf as unknown as CellBuffer);
+    h.r.frame(buf as unknown as CellBuffer);
     const out = term.output;
     expect(plainAnsi(out)).toBe('bbbbb');
     expect(out.match(/\x1b\[\d+;\d+H/g)).toHaveLength(1);
@@ -199,11 +235,12 @@ describe('Renderer.frame diff minimality', () => {
     const buf = new FakeBuffer(10, 1);
     buf.text(0, 0, 'abcde');
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps);
-    r.frame(buf as unknown as CellBuffer);
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
     term.output = '';
+    h.advance(100);
     buf.set(2, 0, 'c', { bold: true });
-    r.frame(buf as unknown as CellBuffer);
+    h.r.frame(buf as unknown as CellBuffer);
     const out = term.output;
     expect(out).toContain('\x1b[1m');
     expect(plainAnsi(out)).toBe('c');
@@ -213,12 +250,13 @@ describe('Renderer.frame diff minimality', () => {
     const buf = new FakeBuffer(20, 1);
     buf.text(0, 0, 'a'.repeat(20));
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps);
-    r.frame(buf as unknown as CellBuffer);
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
     term.output = '';
+    h.advance(100);
     buf.set(1, 0, 'X');
     buf.set(15, 0, 'Y');
-    r.frame(buf as unknown as CellBuffer);
+    h.r.frame(buf as unknown as CellBuffer);
     const out = term.output;
     expect(plainAnsi(out)).toBe('XY');
     expect(out.match(/\x1b\[\d+;\d+H/g)).toHaveLength(2);
@@ -228,12 +266,13 @@ describe('Renderer.frame diff minimality', () => {
     const buf = new FakeBuffer(10, 2);
     buf.text(0, 0, 'hi');
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps);
-    r.frame(buf as unknown as CellBuffer);
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
     term.output = '';
+    h.advance(100);
     const buf2 = new FakeBuffer(8, 2);
     buf2.text(0, 0, 'hi');
-    r.frame(buf2 as unknown as CellBuffer);
+    h.r.frame(buf2 as unknown as CellBuffer);
     expect(term.output).toContain('\x1b[2J');
     expect(term.output).toContain('hi');
   });
@@ -241,73 +280,75 @@ describe('Renderer.frame diff minimality', () => {
 
 describe('Renderer 60fps coalescing', () => {
   test('frames within 16ms are coalesced into one write', () => {
-    let now = 0;
-    const scheduled: Array<{ fn: () => void; ms: number }> = [];
     const buf = new FakeBuffer(10, 2);
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps, {
-      now: () => now,
-      schedule: (fn, ms) => scheduled.push({ fn, ms }),
-    });
+    const h = makeRenderer(term);
     buf.text(0, 0, 'one');
-    r.frame(buf as unknown as CellBuffer);
+    h.r.frame(buf as unknown as CellBuffer);
     const firstLen = term.output.length;
     expect(firstLen).toBeGreaterThan(0);
     // second frame 5ms later -> coalesced
-    now = 5;
+    h.advance(5);
     buf.text(0, 0, 'two');
-    r.frame(buf as unknown as CellBuffer);
+    h.r.frame(buf as unknown as CellBuffer);
     expect(term.output.length).toBe(firstLen); // nothing written yet
-    expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]!.ms).toBeGreaterThan(0);
-    expect(scheduled[0]!.ms).toBeLessThanOrEqual(1000 / 60);
+    expect(h.scheduled).toHaveLength(1);
+    expect(h.scheduled[0]!.ms).toBeGreaterThan(0);
+    expect(h.scheduled[0]!.ms).toBeLessThanOrEqual(1000 / 60);
     // fire timer
-    now = 20;
-    scheduled[0]!.fn();
-    expect(term.output).toContain('two');
-    expect(term.output).not.toContain('one');
+    h.advance(20);
+    h.scheduled[0]!.fn();
+    const diff = term.output.slice(firstLen);
+    expect(diff).toContain('two');
+    expect(diff).not.toContain('one');
   });
 
   test('multiple coalesced frames only schedule one timer', () => {
-    let now = 0;
-    const scheduled: Array<{ fn: () => void }> = [];
     const buf = new FakeBuffer(10, 2);
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps, {
-      now: () => now,
-      schedule: (fn) => scheduled.push({ fn }),
-    });
-    r.frame(buf as unknown as CellBuffer);
-    now = 2;
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
+    const firstLen = term.output.length;
+    h.advance(2);
     buf.text(0, 0, 'a');
-    r.frame(buf as unknown as CellBuffer);
-    now = 4;
+    h.r.frame(buf as unknown as CellBuffer);
+    h.advance(2);
     buf.text(0, 0, 'b');
-    r.frame(buf as unknown as CellBuffer);
-    now = 6;
+    h.r.frame(buf as unknown as CellBuffer);
+    h.advance(2);
     buf.text(0, 0, 'c');
-    r.frame(buf as unknown as CellBuffer);
-    expect(scheduled).toHaveLength(1);
-    now = 20;
-    scheduled[0]!.fn();
-    expect(term.output).toContain('c');
-    expect(term.output).not.toContain('a');
+    h.r.frame(buf as unknown as CellBuffer);
+    expect(h.scheduled).toHaveLength(1);
+    h.advance(20);
+    h.scheduled[0]!.fn();
+    const diff = term.output.slice(firstLen);
+    expect(diff).toContain('c');
+    expect(diff).not.toContain('a');
   });
 
   test('flush() emits pending frame immediately', () => {
-    let now = 0;
-    const scheduled: Array<{ fn: () => void }> = [];
     const buf = new FakeBuffer(10, 2);
     const term = new FakeTerm();
-    const r = new Renderer(term as unknown as RawTerm, caps, {
-      now: () => now,
-      schedule: (fn) => scheduled.push({ fn }),
-    });
-    r.frame(buf as unknown as CellBuffer);
-    now = 1;
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
+    h.advance(1);
     buf.text(0, 0, 'later');
-    r.frame(buf as unknown as CellBuffer);
-    r.flush();
+    h.r.frame(buf as unknown as CellBuffer);
+    h.r.flush();
     expect(term.output).toContain('later');
+  });
+
+  test('frame after interval elapses is emitted immediately', () => {
+    const buf = new FakeBuffer(10, 2);
+    const term = new FakeTerm();
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
+    const firstLen = term.output.length;
+    h.advance(20);
+    buf.text(0, 0, 'now');
+    h.r.frame(buf as unknown as CellBuffer);
+    expect(term.output.length).toBeGreaterThan(firstLen);
+    expect(term.output).toContain('now');
+    expect(h.scheduled).toHaveLength(0);
   });
 });
