@@ -1,11 +1,25 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ArgoError, Codes } from './errors';
 import type { AgentConfig, PermissionRule } from '../config/schema';
 import type { LoadedConfig } from '../config/loader';
 
-export interface ResolvedAgent extends AgentConfig {
+/** Where an agent definition came from. Precedence: builtin < user < project. */
+export type AgentSource = 'builtin' | 'project' | 'user';
+
+/**
+ * Wave-2 agent shape: a full `AgentConfig` plus provenance and, for markdown
+ * definitions, the markdown body (used as the agent's system prompt).
+ */
+export interface LoadedAgent extends AgentConfig {
   name: string;
+  body?: string;
+  source: AgentSource;
+}
+
+/** Wave-1 alias kept for backwards compatibility with existing call sites. */
+export interface ResolvedAgent extends LoadedAgent {
   builtin?: boolean;
 }
 
@@ -18,6 +32,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: ['*'],
     steps: 50,
     color: 'blue',
+    source: 'builtin',
     builtin: true,
   },
   {
@@ -27,6 +42,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: ['read', 'glob', 'grep', 'webfetch', 'websearch', 'todo', 'question'],
     steps: 30,
     color: 'magenta',
+    source: 'builtin',
     builtin: true,
   },
   {
@@ -36,6 +52,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: ['*'],
     steps: 40,
     color: 'green',
+    source: 'builtin',
     builtin: true,
   },
   {
@@ -45,6 +62,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: ['read', 'glob', 'grep'],
     steps: 20,
     color: 'cyan',
+    source: 'builtin',
     builtin: true,
   },
   {
@@ -54,6 +72,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: [],
     steps: 1,
     hidden: true,
+    source: 'builtin',
     builtin: true,
   },
   {
@@ -63,6 +82,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: [],
     steps: 1,
     hidden: true,
+    source: 'builtin',
     builtin: true,
   },
   {
@@ -72,6 +92,7 @@ const BUILTINS: ResolvedAgent[] = [
     tools: [],
     steps: 1,
     hidden: true,
+    source: 'builtin',
     builtin: true,
   },
 ];
@@ -79,7 +100,7 @@ const BUILTINS: ResolvedAgent[] = [
 const MD_EXT = '.md';
 const JSON_EXT = '.json';
 
-/** Guard against symlink cycles when walking `.argonaut/agents`. */
+/** Guard against symlink cycles when walking agent directories. */
 const MAX_WALK_DEPTH = 16;
 
 // ---------------------------------------------------------------------------
@@ -302,8 +323,14 @@ interface AgentFile {
   kind: 'md' | 'json';
 }
 
+interface ParsedAgentFile {
+  name: string;
+  config: AgentConfig;
+  body?: string;
+}
+
 /**
- * Recursively walk `.argonaut/agents` collecting `*.md` / `*.json` files.
+ * Recursively walk an agent directory collecting `*.md` / `*.json` files.
  * Nested directories become part of the agent name: `team/reviewer`.
  *
  * Entries are sorted so discovery is deterministic regardless of the order the
@@ -351,7 +378,7 @@ function collectAgentFiles(root: string): AgentFile[] {
   return out;
 }
 
-function readAgentFile(file: AgentFile): AgentConfig | null {
+function readAgentFile(file: AgentFile): ParsedAgentFile | null {
   let raw: string;
   try {
     raw = readFileSync(file.path, 'utf8');
@@ -362,18 +389,20 @@ function readAgentFile(file: AgentFile): AgentConfig | null {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      return toAgentConfig(parsed as Record<string, unknown>);
+      return { name: file.name, config: toAgentConfig(parsed as Record<string, unknown>) };
     } catch {
       return null;
     }
   }
-  const { data } = parseFrontmatter(raw);
-  return toAgentConfig(data);
+  const { data, body } = parseFrontmatter(raw);
+  return { name: file.name, config: toAgentConfig(data), body };
 }
 
-function mergeAgent(base: ResolvedAgent, override: AgentConfig): ResolvedAgent {
+function mergeAgent(base: ResolvedAgent, override: LoadedAgent): ResolvedAgent {
   const merged: ResolvedAgent = { ...base, ...override, name: base.name };
   if (base.builtin) merged.builtin = true;
+  // An overriding definition without a body must not erase the base body.
+  if (override.body === undefined && base.body !== undefined) merged.body = base.body;
   return merged;
 }
 
@@ -382,6 +411,29 @@ function compareNames(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;
+}
+
+// ---------------------------------------------------------------------------
+// User directory resolution
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolve the user-level agent directory: `$ARGO_CONFIG_HOME/agents`,
+ * `$XDG_CONFIG_HOME/argonaut/agents` or `~/.config/argonaut/agents`.
+ * Kept dependency-free (no import of `lib/paths`) so the module stays cheap to
+ * load from any entry point.
+ */
+export function userAgentsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.ARGO_CONFIG_HOME?.trim();
+  const xdg = env.XDG_CONFIG_HOME?.trim();
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  const base =
+    override && override.length > 0
+      ? override
+      : xdg && xdg.length > 0
+        ? join(xdg, 'argonaut')
+        : join(home, '.config', 'argonaut');
+  return join(base, 'agents');
 }
 
 // ---------------------------------------------------------------------------
@@ -430,31 +482,59 @@ export class AgentRegistry {
     const map = new Map<string, ResolvedAgent>();
     for (const b of BUILTINS) map.set(b.name, { ...b });
 
-    // 1. Config-declared agents (lowest custom precedence).
+    // 1. Config-declared agents (lowest custom precedence, tagged `user`).
     const configured = this.cfg?.config?.agents;
     if (configured && typeof configured === 'object') {
       for (const [name, raw] of Object.entries(configured)) {
         if (!raw || typeof raw !== 'object') continue;
         const cfg = toAgentConfig(raw as Record<string, unknown>);
         const existing = map.get(name);
-        if (existing) map.set(name, mergeAgent(existing, cfg));
-        else map.set(name, { ...cfg, name });
+        if (existing) map.set(name, mergeAgent(existing, { ...cfg, name, source: 'user' }));
+        else map.set(name, { ...cfg, name, source: 'user' });
       }
     }
 
-    // 2. File-declared agents (`.argonaut/agents/**`), which win over config.
-    const root = join(this.cwd, '.argonaut', 'agents');
-    if (existsSync(root)) {
-      for (const file of collectAgentFiles(root)) {
-        const cfg = readAgentFile(file);
-        if (!cfg) continue;
-        const existing = map.get(file.name);
-        if (existing) map.set(file.name, mergeAgent(existing, cfg));
-        else map.set(file.name, { ...cfg, name: file.name });
-      }
-    }
+    // 2. User-directory agents (`~/.config/argonaut/agents/**`).
+    this.loadDir(userAgentsDir(), 'user', map);
+
+    // 3. Project agents (`.argonaut/agents/**`), which win over everything.
+    this.loadDir(join(this.cwd, '.argonaut', 'agents'), 'project', map);
 
     this.agents = map;
     return map;
   }
+
+  /** Load agent files from `root`, merging over `map` with the given source. */
+  private loadDir(root: string, source: AgentSource, map: Map<string, ResolvedAgent>): void {
+    if (!existsSync(root)) return;
+    for (const file of collectAgentFiles(root)) {
+      const parsed = readAgentFile(file);
+      if (!parsed) continue;
+      const loaded: LoadedAgent = { ...parsed.config, name: file.name, source };
+      if (parsed.body !== undefined) loaded.body = parsed.body;
+      const existing = map.get(file.name);
+      if (existing) map.set(file.name, mergeAgent(existing, loaded));
+      else map.set(file.name, { ...loaded, builtin: undefined } as ResolvedAgent);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wave-2 functional API
+// ---------------------------------------------------------------------------
+
+/**
+ * Load every agent visible from `cwd`: built-ins, config-declared agents,
+ * user-directory agents and project `.argonaut/agents` — in ascending
+ * precedence order, so later entries override earlier ones with the same name.
+ *
+ * Async per the wave-2 contract; the underlying discovery is synchronous and
+ * cheap, so the promise resolves immediately.
+ */
+export async function loadAgents(cwd: string, config: LoadedConfig): Promise<LoadedAgent[]> {
+  const registry = new AgentRegistry(config, cwd);
+  return registry.list().map((a) => {
+    const { builtin: _builtin, ...rest } = a;
+    return rest as LoadedAgent;
+  });
 }
