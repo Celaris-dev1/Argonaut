@@ -124,12 +124,93 @@ describe('Db', () => {
   test('errors are ArgoError with db.error code', () => {
     const db = new Db(':memory:');
     expect(() => db.exec('SELECT * FROM missing_table')).toThrow(ArgoError);
+    let caught: unknown;
     try {
       db.query('SELECT nope FROM nothing');
-      expect.unreachable();
     } catch (e) {
-      expect((e as ArgoError).code).toBe('db.error');
+      caught = e;
     }
+    expect(caught).toBeInstanceOf(ArgoError);
+    expect((caught as ArgoError).code).toBe('db.error');
+    db.close();
+  });
+
+  test('schema columns match the contract shape', () => {
+    const db = new Db(':memory:');
+    db.migrate();
+    const cols = (t: string) =>
+      db.query<{ name: string }>(`PRAGMA table_info(${t})`).map((r) => r.name);
+    expect(cols('sessions')).toEqual(
+      expect.arrayContaining([
+        'id','project_dir','title','parent_id','agent','model',
+        'created_at','updated_at','archived','fork_of',
+      ]),
+    );
+    expect(cols('messages')).toEqual(
+      expect.arrayContaining([
+        'id','session_id','role','created_at','usage_json','cost_usd',
+        'model','agent','parent_message_id',
+      ]),
+    );
+    expect(cols('parts')).toEqual(
+      expect.arrayContaining(['message_id','idx','type','json']),
+    );
+    expect(cols('permissions')).toEqual(
+      expect.arrayContaining(['id','session_id','action','pattern','effect','created_at']),
+    );
+    expect(cols('todos')).toEqual(
+      expect.arrayContaining(['session_id','idx','todo_id','json']),
+    );
+    expect(cols('snapshots_index')).toEqual(
+      expect.arrayContaining(['id','session_id','created_at','message_id']),
+    );
+    db.close();
+  });
+
+  test('message role is constrained', () => {
+    const db = new Db(':memory:');
+    db.migrate();
+    db.exec(
+      `INSERT INTO sessions (id, project_dir, title, agent, model, created_at, updated_at)
+       VALUES ('s','/p','','build','',1,1)`,
+    );
+    expect(() =>
+      db.exec(
+        `INSERT INTO messages (id, session_id, role, created_at) VALUES ('m','s','bogus',1)`,
+      ),
+    ).toThrow(ArgoError);
+    db.close();
+  });
+
+  test('parts keep insertion order per message', () => {
+    const db = new Db(':memory:');
+    db.migrate();
+    db.exec(
+      `INSERT INTO sessions (id, project_dir, title, agent, model, created_at, updated_at)
+       VALUES ('s','/p','','build','',1,1)`,
+    );
+    db.exec(`INSERT INTO messages (id, session_id, role, created_at) VALUES ('m','s','user',1)`);
+    for (const i of [2, 0, 1]) {
+      db.exec(`INSERT INTO parts (message_id, idx, type, json) VALUES ('m', ?, 'text', '{}')`, [i]);
+    }
+    const order = db
+      .query<{ idx: number }>('SELECT idx FROM parts WHERE message_id=? ORDER BY idx', ['m'])
+      .map((r) => r.idx);
+    expect(order).toEqual([0, 1, 2]);
+    db.close();
+  });
+
+  test('version is 0 before migrate and does not throw', () => {
+    const db = new Db(':memory:');
+    expect(db.version()).toBe(0);
+    db.close();
+  });
+
+  test('exec accepts an empty params array', () => {
+    const db = new Db(':memory:');
+    db.migrate();
+    db.exec('SELECT 1', []);
+    expect(db.get<{ '1': number }>('SELECT 1 AS "1"')?.['1']).toBe(1);
     db.close();
   });
 

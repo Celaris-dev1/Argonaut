@@ -63,7 +63,7 @@ describe('thumbGeometry', () => {
 
   test('offset clamped to max', () => {
     const g = thumbGeometry(metrics(50, 10, 999), 10);
-    expect(g.thumbStart).toBe(9);
+    expect(g.thumbStart).toBe(8); // trackLen - thumbLen
   });
 });
 
@@ -102,11 +102,10 @@ describe('ScrollBar render', () => {
     expect(buf.at(5, 0)).toBe('▲');
     expect(buf.at(5, 9)).toBe('▼');
     // track cells between arrows
-    expect(buf.at(5, 1)).toBe('│');
-    // thumb at top (offset 0)
-    expect(buf.at(5, 1 + 0)).toBe('█');
-    expect(buf.at(5, 1 + 1)).toBe('█');
+    // thumb is 1 cell (track 8, ratio 0.1) at top (offset 0)
+    expect(buf.at(5, 1)).toBe('█');
     // further down is track
+    expect(buf.at(5, 2)).toBe('│');
     expect(buf.at(5, 8)).toBe('│');
   });
 
@@ -128,7 +127,8 @@ describe('ScrollBar render', () => {
     sb.render(buf);
     expect(buf.at(0, 3)).toBe('◀');
     expect(buf.at(9, 3)).toBe('▶');
-    expect(buf.at(1, 3)).toBe('█');
+    expect(buf.at(1, 3)).toBe('━'); // thumb is 1 cell (track 8, ratio 0.1)
+    expect(buf.at(2, 3)).toBe('─');
     expect(buf.at(5, 3)).toBe('─');
   });
 
@@ -175,7 +175,7 @@ describe('ScrollBar interaction', () => {
     expect(sb.onMouse({ kind: 'down', x: 0, y: 0, button: 0 })).toBe(true); // ▲
     expect(seen).toEqual([4]);
     sb.onMouse({ kind: 'down', x: 0, y: 9, button: 0 }); // ▼
-    expect(seen).toEqual([4, 6]);
+    expect(seen).toEqual([4, 5]);
   });
 
   test('wheel events scroll by 3 lines', () => {
@@ -240,7 +240,7 @@ describe('ScrollBar interaction', () => {
     sb.onMouse({ kind: 'down', x: 0, y: 1, button: 0 });
     // dragging so pointer is at y=10 → thumbStart = 10 - 1 = 9
     sb.onMouse({ kind: 'drag', x: 0, y: 10, button: 0 });
-    const g = thumbGeometry({ ...sb.metrics(), offset: seen[0]! }, 20);
+    const g = thumbGeometry({ ...sb.currentMetrics(), offset: seen[0]! }, 20);
     expect(g.thumbStart).toBe(9);
   });
 
@@ -260,12 +260,12 @@ describe('ScrollBar interaction', () => {
     sb.setRect({ x: 0, y: 0, w: 1, h: 10 });
     sb.setMetrics(metrics(100, 10, 85));
     sb.onScroll = (o) => seen.push(o);
-    sb.onMouse({ kind: 'down', x: 0, y: 9, button: 0 }); // ▼ at max
-    expect(seen).toEqual([90]);
+    sb.onMouse({ kind: 'down', x: 0, y: 9, button: 0 }); // ▼ at near-max
+    expect(seen).toEqual([86]);
     sb.scrollLines(100);
-    expect(seen).toEqual([90, 90]);
+    expect(seen).toEqual([86, 90]);
     sb.scrollLines(-500);
-    expect(seen).toEqual([90, 90, 0]);
+    expect(seen).toEqual([86, 90, 0]);
   });
 
   test('events outside the bar are not consumed', () => {

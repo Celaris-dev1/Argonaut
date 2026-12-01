@@ -297,7 +297,7 @@ describe('tui routing', () => {
     // headless-run module exists in wave 1; it may fail on missing provider
     // auth in the test env, but it must not be reported as "tui".
     expect(r.err).not.toContain('tui:');
-    expect([EXIT.ok, EXIT.error, EXIT.usage, EXIT.denied]).toContain(r.code);
+    expect([EXIT.ok, EXIT.error, EXIT.usage, EXIT.denied]).toContain(r.code as 0 | 1 | 2 | 3);
   });
 });
 

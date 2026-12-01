@@ -247,7 +247,7 @@ describe('VertexProvider', () => {
     const deltas = await drain(p.stream(req({ model: 'claude-sonnet-4@20250514' })));
 
     expect(http.calls[0].url).toBe(
-      'https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/europe-west4/publishers/anthropic/models/claude-sonnet-4%4020250514:streamRawPredict',
+      'https://europe-west4-aiplatform.googleapis.com/v1/projects/proj/locations/europe-west4/publishers/anthropic/models/claude-sonnet-4%4020250514:streamRawPredict',
     );
     expect(http.calls[0].headers['authorization']).toBe('Bearer ya29.token');
     expect(deltas.at(-1)!.type).toBe('done');

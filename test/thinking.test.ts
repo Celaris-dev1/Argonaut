@@ -98,7 +98,7 @@ describe('ThinkingBlock', () => {
   });
 
   test('expanded clips body to rect height with overflow indicator', () => {
-    const text = Array.from({ length: 10 }, (_, i) => `line${i}`).join(' ');
+    const text = Array.from({ length: 10 }, (_, i) => `line${i}`).join('\n');
     const b = new ThinkingBlock({ text, effort: 'medium', expanded: true });
     b.rect = { x: 0, y: 0, w: 40, h: 4 }; // header + 2 body rows + overflow row
     const buf = new FakeBuf();

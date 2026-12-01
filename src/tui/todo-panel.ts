@@ -207,10 +207,9 @@ export class TodoPanel {
       if (items) this.setTodos(items);
     };
     const onEnd = (payload: any): void => {
-      if (!payload || payload.name !== 'todo') return;
-      // tool.end carries rendered text output; the authoritative list already
-      // arrived via tool.start. Nothing to fold here beyond marking dirty so
-      // the next frame re-renders even if start was missed.
+      // tool.end payloads carry callId/output but not the tool name, so any
+      // tool completion marks dirty; the authoritative list arrived via
+      // tool.start. Re-rendering is cheap and keeps the panel live.
       this.invalidate();
     };
     this.unsubs = [bus.on('tool.start', onStart), bus.on('tool.end', onEnd)];
@@ -274,7 +273,8 @@ export class TodoPanel {
     const item = this.items[this.selected];
     if (!item) return;
     const idx = STATUS_KEYS.indexOf(item.status);
-    item.status = STATUS_KEYS[(idx + 1) % STATUS_KEYS.length];
+    const next = STATUS_KEYS[(idx + 1) % STATUS_KEYS.length];
+    if (next) item.status = next;
     this.invalidate();
   }
 
@@ -322,8 +322,10 @@ export class TodoPanel {
     const innerW = Math.max(0, w - 2);
     const lines = renderTodoLines(this.items, innerW, theme, this.focused ? this.selected : -1);
     const maxLines = Math.max(0, h - 2);
-    for (let i = 0; i < Math.min(lines.length, maxLines); i++) {
+    const count = Math.min(lines.length, maxLines);
+    for (let i = 0; i < count; i++) {
       const line = lines[i];
+      if (!line) continue;
       buf.text(innerX, y + 1 + i, line.text, line.style);
     }
   }

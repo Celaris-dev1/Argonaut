@@ -103,16 +103,14 @@ interface LoadConfigOptions {
 /* ------------------------------------------------------------------ */
 
 /**
- * Strip `//` and `/* *\/` comments from JSONC text while respecting string
- * literals (so `"http://x"` survives) and removing trailing commas before
- * `}` / `]`.
+ * Remove `//` line comments and `/* *\/` block comments from JSONC text while
+ * respecting double-quoted string literals (so `"http://x"` survives).
  */
-function stripJsonc(text: string): string {
+function stripComments(text: string): string {
   let out = '';
   let i = 0;
   const n = text.length;
   let inString = false;
-  let quote = '';
 
   while (i < n) {
     const ch = text[i]!;
@@ -127,16 +125,15 @@ function stripJsonc(text: string): string {
           i += 2;
           continue;
         }
-      } else if (ch === quote) {
+      } else if (ch === '"') {
         inString = false;
       }
       i += 1;
       continue;
     }
 
-    if (ch === '"' || ch === "'") {
+    if (ch === '"') {
       inString = true;
-      quote = ch;
       out += ch;
       i += 1;
       continue;
@@ -158,13 +155,71 @@ function stripJsonc(text: string): string {
     i += 1;
   }
 
-  // Remove trailing commas: `,` followed only by whitespace then `}` or `]`.
-  return out.replace(/,(\s*[}\]])/g, '$1');
+  return out;
+}
+
+/**
+ * Drop trailing commas (a `,` followed only by whitespace and then `}` or `]`).
+ * Runs on comment-free text and skips string literals so that a value such as
+ * `"a,}b"` is never mangled.
+ */
+function stripTrailingCommas(text: string): string {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  let inString = false;
+
+  while (i < n) {
+    const ch = text[i]!;
+
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < n) {
+        out += text[i + 1]!;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < n && (text[j] === ' ' || text[j] === '\t' || text[j] === '\n' || text[j] === '\r')) {
+        j += 1;
+      }
+      if (j < n && (text[j] === '}' || text[j] === ']')) {
+        // Trailing comma: drop it.
+        i += 1;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+/** Strip comments and trailing commas from JSONC text. */
+function stripJsonc(text: string): string {
+  return stripTrailingCommas(stripComments(text));
 }
 
 /** Parse JSONC text, throwing `ArgoError(ConfigInvalid)` on syntax errors. */
 function parseJsonc(text: string, source: string): unknown {
-  const cleaned = stripJsonc(text);
+  // Tolerate a UTF-8 BOM (common on Windows-authored files).
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const cleaned = stripJsonc(body);
   if (cleaned.trim().length === 0) return {};
   try {
     return JSON.parse(cleaned);
@@ -693,7 +748,10 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
   if (opts.cliSettings !== undefined) {
     if (typeof opts.cliSettings === 'string') {
       const trimmed = opts.cliSettings.trim();
-      if (trimmed.startsWith('{')) {
+      // Inline JSONC may begin with a comment, so look past leading trivia
+      // before deciding whether this is a payload or a filesystem path.
+      const head = stripComments(trimmed).trimStart();
+      if (head.startsWith('{') || head.startsWith('[')) {
         apply(parseJsonc(trimmed, '--settings'), '--settings', false);
       } else {
         const p = isAbsolute(trimmed) ? trimmed : resolve(cwd, trimmed);

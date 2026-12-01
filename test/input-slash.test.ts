@@ -112,11 +112,12 @@ describe('SlashComplete', () => {
     const sc = new SlashComplete(reg);
     sc.update('/m');
     const first = sc.selectedIndex();
+    const n = sc.items().length;
     sc.onKey({ key: 'down' });
-    expect(sc.selectedIndex()).toBe((first + 1) % sc.items().length);
+    expect(sc.selectedIndex()).toBe((first + 1) % n);
     sc.onKey({ key: 'up' });
     sc.onKey({ key: 'up' });
-    expect(sc.selectedIndex()).toBe((first - 1 + sc.items().length) % sc.items().length);
+    expect(sc.selectedIndex()).toBe((first - 1 + n) % n);
     sc.onKey({ key: 'tab' });
     expect(sc.selectedIndex()).toBe(first);
   });
@@ -162,8 +163,9 @@ describe('SlashComplete', () => {
     sc.update('/m');
     const buf = new FakeBuf();
     sc.render(buf, 0, 0, { fg: 'ansi7' }, { fg: 'ansi8' });
+    const first = sc.items()[sc.selectedIndex()].name;
     const line0 = buf.lines.get(0)!;
-    expect(line0.startsWith('› /model')).toBe(true);
+    expect(line0.startsWith(`› /${first}`)).toBe(true);
     expect(line0.length).toBeLessThanOrEqual(30);
     // other rows use plain marker
     const line1 = buf.lines.get(1)!;

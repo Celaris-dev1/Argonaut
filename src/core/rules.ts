@@ -25,7 +25,7 @@ export function parseFrontmatter(text: string): {
     const end = text.indexOf("\n---", 3);
     if (end !== -1) {
       const block = text.slice(3, end).replace(/^\r?\n/, "");
-      body = text.slice(end + 4).replace(/^\r?\n/, "");
+      body = text.slice(end + 4).replace(/^(?:\r?\n)+/, "").replace(/\s+$/, "");
       for (const line of block.split(/\r?\n/)) {
         const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
         if (!m) continue;

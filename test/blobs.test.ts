@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArgoError } from '../src/core/errors';
@@ -68,13 +68,40 @@ describe('put', () => {
     expect(entries.filter((e) => e.startsWith('.tmp-'))).toEqual([]);
   });
 
+  test('repairs a same-sized corrupted blob', async () => {
+    const data = enc('abcdefgh');
+    const hash = sha(data);
+    // Same byte length, different content: size alone must not be trusted.
+    const shard = join(dir, hash.slice(0, 2));
+    await mkdir(shard, { recursive: true });
+    await writeFile(join(shard, hash), 'XXXXXXXX');
+    expect(await store.put(data)).toBe(hash);
+    expect(dec(await store.get(hash))).toBe('abcdefgh');
+  });
+
+  test('concurrent puts of identical bytes agree on one hash', async () => {
+    const data = enc('concurrent payload');
+    const [a, b] = await Promise.all([store.put(data), store.put(data)]);
+    expect(a).toBe(b);
+    expect(dec(await store.get(a))).toBe('concurrent payload');
+    const entries = await readdir(join(dir, a.slice(0, 2)));
+    expect(entries).toEqual([a]);
+  });
+
+  test('stores a subarray view without trailing bytes', async () => {
+    const backing = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const view = backing.subarray(1, 4);
+    const hash = await store.put(view);
+    expect(hash).toBe(sha(new Uint8Array([2, 3, 4])));
+    expect(Array.from(await store.get(hash))).toEqual([2, 3, 4]);
+  });
+
   test('overwrites a truncated existing blob', async () => {
     const data = enc('full content here');
     const hash = sha(data);
     // Simulate a crash that left a short file at the final path.
     const shard = join(dir, hash.slice(0, 2));
-    await store.put(enc('seed'));
-    await rm(join(dir, hash.slice(0, 2)), { recursive: true, force: true });
+    await mkdir(shard, { recursive: true });
     await writeFile(join(shard, hash), 'short');
     await store.put(data);
     expect(dec(await store.get(hash))).toBe('full content here');

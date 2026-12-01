@@ -178,6 +178,24 @@ interface Token {
   width: number;
   /** True when this token is a run of whitespace. */
   space: boolean;
+  /** True when the token contains only ANSI escapes (no visible characters). */
+  ansiOnly: boolean;
+}
+
+/** True when `text` contains no visible (non-ANSI) characters. */
+function isAnsiOnly(text: string): boolean {
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 0x1b) {
+      const esc = ansiAt(text, i);
+      if (esc) {
+        i += esc.length;
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -192,7 +210,7 @@ function tokenize(s: string): Token[] {
 
   const flushAnsi = () => {
     if (pendingAnsi) {
-      tokens.push({ text: pendingAnsi, width: 0, space: false });
+      tokens.push({ text: pendingAnsi, width: 0, space: false, ansiOnly: true });
       pendingAnsi = '';
     }
   };
@@ -219,7 +237,7 @@ function tokenize(s: string): Token[] {
         run += c;
         i += 1;
       }
-      tokens.push({ text: run, width: stringWidth(run), space: true });
+      tokens.push({ text: run, width: stringWidth(run), space: true, ansiOnly: false });
       continue;
     }
 
@@ -243,7 +261,7 @@ function tokenize(s: string): Token[] {
       width += codePointWidth(c);
       i += c > 0xffff ? 2 : 1;
     }
-    tokens.push({ text: word, width, space: false });
+    tokens.push({ text: word, width, space: false, ansiOnly: isAnsiOnly(word) });
   }
 
   flushAnsi();
@@ -282,12 +300,41 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
   let lineWidth = 0;
   // Active SGR sequences, re-emitted at the start of continuation lines.
   let activeSgr = '';
+  // Whitespace is deferred: it is only committed once a following word is
+  // placed on the same line. This keeps wrapping idempotent and drops
+  // trailing whitespace at soft breaks.
+  let pendingSpace = '';
+  let pendingSpaceWidth = 0;
+  // ANSI escapes seen after the pending whitespace; kept even if the
+  // whitespace itself is dropped, so styling is never lost.
+  let pendingAnsi = '';
 
   /** Append raw text to the current line, folding any SGR state it carries. */
   const append = (text: string, w: number) => {
     line += text;
     lineWidth += w;
     activeSgr = foldSgr(activeSgr, text);
+  };
+
+  const commitPending = () => {
+    if (pendingSpace) {
+      append(pendingSpace, pendingSpaceWidth);
+      pendingSpace = '';
+      pendingSpaceWidth = 0;
+    }
+    if (pendingAnsi) {
+      append(pendingAnsi, 0);
+      pendingAnsi = '';
+    }
+  };
+
+  const dropPendingSpace = () => {
+    pendingSpace = '';
+    pendingSpaceWidth = 0;
+    if (pendingAnsi) {
+      append(pendingAnsi, 0);
+      pendingAnsi = '';
+    }
   };
 
   const pushLine = () => {
@@ -297,35 +344,30 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
   };
 
   for (const tok of tokens) {
-    if (tok.width === 0) {
-      // ANSI-only token: append and track SGR state.
-      append(tok.text, 0);
+    if (tok.ansiOnly) {
+      pendingAnsi += tok.text;
       continue;
     }
 
     if (tok.space) {
-      // Whitespace: keep if it fits, otherwise break (dropping the space).
-      if (lineWidth + tok.width <= width) {
-        append(tok.text, tok.width);
-      } else if (lineWidth > 0) {
-        pushLine();
-      }
+      pendingSpace += tok.text;
+      pendingSpaceWidth += tok.width;
       continue;
     }
 
-    // A word. If it fits on the current line, append it.
-    if (lineWidth + tok.width <= width) {
+    // A word. Try to place it on the current line (with pending whitespace).
+    if (lineWidth + pendingSpaceWidth + tok.width <= width) {
+      commitPending();
       append(tok.text, tok.width);
       continue;
     }
 
-    // Doesn't fit. If the line already has content, break first.
-    if (lineWidth > 0) {
-      pushLine();
-    }
+    // Doesn't fit. Drop pending whitespace (keeping escapes) and break.
+    dropPendingSpace();
+    if (lineWidth > 0) pushLine();
 
-    // Hard-break the word if it is itself wider than the line.
     if (tok.width > width) {
+      // Hard-break the word into pieces that each fit the line.
       const pieces = breakWord(tok.text, width);
       for (let k = 0; k < pieces.length; k++) {
         const piece = pieces[k]!;
@@ -338,6 +380,8 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
     }
   }
 
+  // Trailing whitespace is dropped; trailing escapes are kept.
+  if (pendingAnsi) append(pendingAnsi, 0);
   out.push(line);
 }
 

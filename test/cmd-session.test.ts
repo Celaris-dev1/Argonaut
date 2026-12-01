@@ -109,16 +109,16 @@ function fakeClient(initial: SessionMeta[] = []): FakeClient {
 interface FakeApp extends SlashApp {
   switched: string[];
   cleared: number;
-  clipboard: string[];
+  clipboardWrites: string[];
 }
 
 function fakeApp(overrides: Partial<SlashApp> = {}): FakeApp {
   const switched: string[] = [];
-  const clipboard: string[] = [];
+  const clipboardWrites: string[] = [];
   const app: FakeApp = {
     switched,
     cleared: 0,
-    clipboard,
+    clipboardWrites,
     async switchSession(id) {
       switched.push(id);
     },
@@ -126,7 +126,7 @@ function fakeApp(overrides: Partial<SlashApp> = {}): FakeApp {
       app.cleared++;
     },
     async copyToClipboard(text) {
-      clipboard.push(text);
+      clipboardWrites.push(text);
     },
     ...overrides,
   };
@@ -491,7 +491,7 @@ describe('/copy', () => {
 
     await copyCommand.run('json', ctx);
 
-    expect(app.clipboard).toEqual(['{"id":"ses_cur"}']);
+    expect(app.clipboardWrites).toEqual(['{"id":"ses_cur"}']);
     expect(out.join('\n')).toContain('Copied json export of ses_cur to clipboard');
   });
 

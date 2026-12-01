@@ -12,8 +12,11 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { ArgoError, Codes } from '../core/errors';
+import { ArgoError } from '../core/errors';
 import { MIGRATIONS } from './migrations';
+
+/** Module-local error code (contract Codes has no db entry). */
+const DB_ERROR = 'db.error';
 
 /** Current schema version = highest applied migration version. */
 export const SCHEMA_VERSION: number = MIGRATIONS.reduce(
@@ -35,8 +38,13 @@ export class Db {
       this.db.exec('PRAGMA foreign_keys = ON;');
       this.db.exec('PRAGMA busy_timeout = 5000;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
+      this.db.exec(`CREATE TABLE IF NOT EXISTS migrations (
+        version    INTEGER PRIMARY KEY,
+        name       TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      )`);
     } catch (e) {
-      throw new ArgoError(Codes.DbError, `failed to open database at ${path}`, e);
+      throw new ArgoError(DB_ERROR, `failed to open database at ${path}`, e);
     }
   }
 
@@ -44,12 +52,12 @@ export class Db {
   exec(sql: string, params?: unknown[]): void {
     try {
       if (params && params.length > 0) {
-        this.db.run(sql, params as SQLiteParameters);
+        this.db.run(sql, params as never[]);
       } else {
         this.db.exec(sql);
       }
     } catch (e) {
-      throw new ArgoError(Codes.DbError, `exec failed: ${sql.slice(0, 80)}`, e);
+      throw new ArgoError(DB_ERROR, `exec failed: ${sql.slice(0, 80)}`, e);
     }
   }
 
@@ -58,16 +66,17 @@ export class Db {
     try {
       return this.db.prepare(sql).all(params ?? []) as T[];
     } catch (e) {
-      throw new ArgoError(Codes.DbError, `query failed: ${sql.slice(0, 80)}`, e);
+      throw new ArgoError(DB_ERROR, `query failed: ${sql.slice(0, 80)}`, e);
     }
   }
 
   /** Return the first row for a query, or undefined. */
   get<T>(sql: string, params?: unknown[]): T | undefined {
     try {
-      return this.db.prepare(sql).get(params ?? []) as T | undefined;
+      const row = this.db.prepare(sql).get(params ?? []);
+      return (row === null || row === undefined) ? undefined : (row as T);
     } catch (e) {
-      throw new ArgoError(Codes.DbError, `get failed: ${sql.slice(0, 80)}`, e);
+      throw new ArgoError(DB_ERROR, `get failed: ${sql.slice(0, 80)}`, e);
     }
   }
 
@@ -82,12 +91,6 @@ export class Db {
    */
   migrate(): void {
     if (this.migrated) return;
-    this.exec(`CREATE TABLE IF NOT EXISTS migrations (
-      version    INTEGER PRIMARY KEY,
-      name       TEXT NOT NULL,
-      applied_at INTEGER NOT NULL
-    )`);
-
     const applied = new Set(
       this.query<{ version: number }>('SELECT version FROM migrations').map(
         (r) => r.version,
@@ -107,7 +110,7 @@ export class Db {
         apply();
       } catch (e) {
         throw new ArgoError(
-          Codes.DbError,
+          DB_ERROR,
           `migration ${m.version} (${m.name}) failed`,
           e,
         );
@@ -118,6 +121,10 @@ export class Db {
 
   /** Highest applied migration version (0 if none). */
   version(): number {
+    const exists = this.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='migrations'`,
+    );
+    if (!exists?.n) return 0;
     const row = this.get<{ v: number }>(
       `SELECT COALESCE(MAX(version), 0) AS v FROM migrations`,
     );

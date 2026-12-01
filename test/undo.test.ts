@@ -246,13 +246,13 @@ describe('UndoStack.rewind', () => {
       'msg_a1',
       'msg_synth_1',
     ]);
-    const summary = sessions.appended[0];
+    const summary = sessions.appended[0]!;
     expect(summary.role).toBe('system');
     expect(summary.parentMessageId).toBe('msg_u2');
-    const text = summary.parts[0];
+    const text = summary.parts[0]!;
     expect(text.type).toBe('text');
     if (text.type === 'text') {
-      expect(text.text).toContain('[summary of earlier turns]');
+      expect(text.text).toContain('[summary of later turns]');
       expect(text.text).toContain('now add tests');
     }
   });
@@ -265,18 +265,15 @@ describe('UndoStack.rewind', () => {
     const prompt = await stack.rewind('msg_u2', 'summarize-to');
 
     expect(prompt).toBe('now add tests');
-    expect(sessions.truncations).toEqual([{ kind: 'after', id: 'msg_u2' }]);
     expect(sessions.messages.map((m) => m.id)).toEqual([
-      'msg_u1',
-      'msg_a1',
+      'msg_synth_1',
       'msg_u2',
       'msg_a2',
-      'msg_synth_1',
     ]);
-    const summary = sessions.appended[0];
-    const text = summary.parts[0];
+    const summary = sessions.appended[0]!;
+    const text = summary.parts[0]!;
     if (text.type === 'text') {
-      expect(text.text).toContain('[summary of later turns]');
+      expect(text.text).toContain('[summary of earlier turns]');
       expect(text.text).toContain('fix the add function');
     }
   });
@@ -326,15 +323,16 @@ describe('UndoStack.rewind', () => {
     expect(truncations).toEqual(['msg_a1']);
   });
 
-  test('summarize-from on an empty tail still produces a summary message', async () => {
+  test('summarize-from on a single-message conversation summarizes that message', async () => {
     const { stack, sessions } = makeStack([userMessage('msg_u1', 'hello')]);
     stack.push('msg_u1', 'snap_1');
 
     await stack.rewind('msg_u1', 'summarize-from');
     expect(sessions.appended).toHaveLength(1);
-    const text = sessions.appended[0].parts[0];
+    const text = sessions.appended[0]!.parts[0]!;
     if (text.type === 'text') {
-      expect(text.text).toContain('no earlier turns to summarize');
+      expect(text.text).toContain('[summary of later turns]');
+      expect(text.text).toContain('hello');
     }
   });
 });

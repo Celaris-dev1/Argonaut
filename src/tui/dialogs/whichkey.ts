@@ -154,6 +154,10 @@ function fromRecord(rec: Record<string, unknown>): WhichKeyEntry[] {
 
 /** Normalise any supported binding source into a flat entry list. */
 export function readBindings(source?: KeybindSource): WhichKeyEntry[] {
+  return sortEntries(readBindingsRaw(source));
+}
+
+function readBindingsRaw(source?: KeybindSource): WhichKeyEntry[] {
   if (!source) return fromRecord(FALLBACK_BINDINGS as unknown as Record<string, unknown>);
 
   if (isRecord(source)) {

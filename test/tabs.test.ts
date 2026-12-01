@@ -10,19 +10,19 @@ class FakeBuffer implements TabBuffer {
   }
   set(x: number, y: number, ch: string, style?: Style): void {
     if (x < 0 || y < 0 || x >= this.cols || y >= this.rows) return;
-    this.cells[y][x] = { ch, style: style ?? ({} as Style) };
+    this.cells[y]![x] = { ch, style: style ?? ({} as Style) };
   }
   fill(x: number, y: number, w: number, h: number, ch: string, style?: Style): void {
     for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) this.set(x + dx, y + dy, ch, style);
   }
   text(x: number, y: number, s: string, style?: Style): void {
-    for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i], style);
+    for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i]!, style);
   }
   clear(style?: Style): void {
     this.fill(0, 0, this.cols, this.rows, ' ', style);
   }
   line(y: number): string {
-    return this.cells[y].map((c) => c.ch).join('');
+    return this.cells[y]!.map((c) => c.ch).join('');
   }
 }
 
@@ -200,7 +200,7 @@ describe('TabBar', () => {
     bar.add({ id: 'a', title: 'First' });
     bar.add({ id: 'a', title: 'Second' });
     expect(bar.tabsList()).toHaveLength(1);
-    expect(bar.tabsList()[0].title).toBe('Second');
+    expect(bar.tabsList()[0]!.title).toBe('Second');
   });
 
   test('onActivate callback fires only on actual change', () => {

@@ -270,8 +270,8 @@ describe('SessionListDialog — selection & resume', () => {
   test('mouse click selects a row', () => {
     const d = new SessionListDialog(fixture(), () => {});
     d.rect = { x: 0, y: 0, w: 60, h: 16 };
-    // list starts at y=3
-    const ev: MouseEvent = { kind: 'down', x: 5, y: 5, button: 0 };
+    // list starts at y=3, so y=4 is the second row (child-a1)
+    const ev: MouseEvent = { kind: 'down', x: 5, y: 4, button: 0 };
     d.onMouse(ev);
     expect(d.selectedId()).toBe('child-a1');
   });

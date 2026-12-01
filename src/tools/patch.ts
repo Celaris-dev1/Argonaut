@@ -356,10 +356,8 @@ export function applyHunks(path: string, text: string, hunks: PatchHunk[]): stri
   }
 
   if (lines.length === 0) return '';
-  // Preserve the original trailing-newline convention; adding lines implies a
-  // newline-terminated file.
-  const trailing = hadTrailingNewline || hunks.some((h) => h.after.length > 0);
-  return lines.join('\n') + (trailing ? '\n' : '');
+  // Preserve the original trailing-newline convention exactly.
+  return lines.join('\n') + (hadTrailingNewline ? '\n' : '');
 }
 
 interface PlannedWrite {

@@ -54,6 +54,24 @@ function plainAnsi(s: string): string {
     .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
 }
 
+/** Display width of a single code point (wide CJK = 2). */
+function charWidth(ch: string): number {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
 /** Tiny ANSI screen interpreter: cursor moves + SGR + text. */
 function renderScreen(ansi: string, cols: number, rows: number): string[] {
   const screen: string[][] = Array.from({ length: rows }, () => Array(cols).fill(' '));
@@ -94,7 +112,7 @@ function renderScreen(ansi: string, cols: number, rows: number): string[] {
       cx = 0;
     } else if (cy >= 0 && cy < rows && cx >= 0 && cx < cols) {
       screen[cy]![cx] = ch;
-      cx++;
+      cx += charWidth(ch);
     }
     i++;
   }
@@ -166,8 +184,8 @@ describe('Renderer.toAnsi', () => {
 
   test('wide-char continuation cells are not double-emitted', () => {
     const buf = new FakeBuffer(6, 1);
-    buf.set(0, 0, '世');
-    buf.cells[1] = { ch: '', wide: true };
+    buf.cells[0] = { ch: '世', wide: true };
+    buf.cells[1] = { ch: ' ' }; // continuation column
     buf.set(2, 0, 'x');
     const term = new FakeTerm();
     const r = new Renderer(term as unknown as RawTerm, caps);
@@ -183,6 +201,34 @@ describe('Renderer.toAnsi', () => {
     const ansi = r.toAnsi(buf as unknown as CellBuffer);
     expect(ansi).toContain('\x1b]8;;https://example.com\x1b\\');
     expect(ansi).toContain('link');
+  });
+});
+
+describe('Renderer buffer interop', () => {
+  test('works with a buffer exposing only get(x,y)', () => {
+    const cells = Array.from({ length: 12 }, () => ({ ch: ' ' }));
+    cells[0] = { ch: 'g' };
+    const buf = {
+      cols: 4,
+      rows: 3,
+      get(x: number, y: number) {
+        return cells[y * 4 + x];
+      },
+    };
+    const term = new FakeTerm();
+    const r = new Renderer(term as unknown as RawTerm, caps);
+    const screen = renderScreen(r.toAnsi(buf as unknown as CellBuffer), 4, 3);
+    expect(screen[0]!.slice(0, 1)).toBe('g');
+  });
+
+  test('works with a buffer whose cell store has an unknown field name', () => {
+    const store = Array.from({ length: 6 }, () => ({ ch: ' ' }));
+    store[2] = { ch: 'q' };
+    const buf = { cols: 3, rows: 2, mysteryStore: store };
+    const term = new FakeTerm();
+    const r = new Renderer(term as unknown as RawTerm, caps);
+    const screen = renderScreen(r.toAnsi(buf as unknown as CellBuffer), 3, 2);
+    expect(screen[0]!.slice(0, 3)).toBe('  q');
   });
 });
 
@@ -260,6 +306,51 @@ describe('Renderer.frame diff minimality', () => {
     const out = term.output;
     expect(plainAnsi(out)).toBe('XY');
     expect(out.match(/\x1b\[\d+;\d+H/g)).toHaveLength(2);
+  });
+
+  test('wide-char change emits the lead cell once', () => {
+    const buf = new FakeBuffer(8, 1);
+    buf.cells[0] = { ch: 'a', wide: true };
+    buf.cells[1] = { ch: ' ' };
+    const term = new FakeTerm();
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
+    term.output = '';
+    h.advance(100);
+    buf.cells[0] = { ch: '世', wide: true };
+    h.r.frame(buf as unknown as CellBuffer);
+    expect(plainAnsi(term.output)).toBe('世');
+  });
+
+  test('change in a wide-char continuation repaints from the lead cell', () => {
+    const buf = new FakeBuffer(8, 1);
+    buf.cells[0] = { ch: '世', wide: true };
+    buf.cells[1] = { ch: ' ' };
+    const term = new FakeTerm();
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
+    term.output = '';
+    h.advance(100);
+    // narrow char now occupies the lead column; continuation column becomes 'z'
+    buf.cells[0] = { ch: 'a' };
+    buf.cells[1] = { ch: 'z' };
+    h.r.frame(buf as unknown as CellBuffer);
+    expect(plainAnsi(term.output)).toBe('az');
+    expect(term.output).toContain('\x1b[1;1H');
+  });
+
+  test('link change re-emits the cell with OSC8', () => {
+    const buf = new FakeBuffer(10, 1);
+    buf.text(0, 0, 'go');
+    const term = new FakeTerm();
+    const h = makeRenderer(term);
+    h.r.frame(buf as unknown as CellBuffer);
+    term.output = '';
+    h.advance(100);
+    buf.set(0, 0, 'g', { link: 'https://x.dev' });
+    h.r.frame(buf as unknown as CellBuffer);
+    expect(term.output).toContain('\x1b]8;;https://x.dev\x1b\\');
+    expect(plainAnsi(term.output)).toBe('g');
   });
 
   test('resize triggers full repaint', () => {

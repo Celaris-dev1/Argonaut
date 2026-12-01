@@ -82,7 +82,7 @@ describe('Sidebar', () => {
     const sb = new Sidebar();
     sb.visible = true;
     const buf = render(sb);
-    const text = [0, 1, 2].map((y) => buf.row(y)).join('\n');
+    const text = [0,1,2,3,4,5,6,7,8,9].map((y) => buf.row(y)).join("\n");
     expect(text).toContain('no changes');
     expect(text).toContain('no todos');
   });
@@ -105,7 +105,7 @@ describe('Sidebar', () => {
     sb.setFilesChanged(['a'.repeat(100)]);
     const buf = render(sb, 20, 10);
     const line = buf.row(1);
-    expect(line.length).toBeLessThanOrEqual(19); // inner width minus pad/border
+    expect(line.length).toBeLessThanOrEqual(20); // inner width (w-1) incl. border col
     expect(line).toContain('…');
   });
 
@@ -117,7 +117,7 @@ describe('Sidebar', () => {
     sb.scrollBy(100);
     expect(sb.scrollBy(1), undefined as any);
     const buf = render(sb, 30, 3);
-    const text = [0, 1, 2].map((y) => buf.row(y)).join('\n');
+    const text = [0,1,2,3,4,5,6,7,8,9].map((y) => buf.row(y)).join("\n");
     expect(text).toContain('available in wave 3'); // bottom of content visible
   });
 

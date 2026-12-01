@@ -149,7 +149,7 @@ describe('EventBus.on / emit', () => {
 describe('EventBus.subscribe', () => {
   test('streams events with name, payload and timestamp', async () => {
     const b = new EventBus();
-    const { seen, pump } = collect(b);
+    const { seen, iterator, pump } = collect(b);
     const before = Date.now();
 
     b.emit('session.start', { sessionId: 'ses_1' });
@@ -158,14 +158,15 @@ describe('EventBus.subscribe', () => {
     await Promise.resolve();
 
     expect(seen).toHaveLength(2);
-    expect(seen[0].name).toBe('session.start');
-    expect(seen[0].payload).toEqual({ sessionId: 'ses_1' });
-    expect(seen[1].payload.delta).toBe('hi');
-    expect(typeof seen[0].ts).toBe('number');
-    expect(seen[0].ts).toBeGreaterThanOrEqual(before);
+    const [first, second] = seen;
+    expect(first?.name).toBe('session.start');
+    expect(first?.payload).toEqual({ sessionId: 'ses_1' });
+    expect(second?.payload.delta).toBe('hi');
+    expect(typeof first?.ts).toBe('number');
+    expect(first?.ts).toBeGreaterThanOrEqual(before);
 
-    await seen.length && (await Promise.resolve());
-    await pump.catch(() => {});
+    await iterator.return?.();
+    await pump;
   });
 
   test('buffers events emitted before the first next() call', async () => {
@@ -206,6 +207,16 @@ describe('EventBus.subscribe', () => {
     expect((await iterator.next()).done).toBe(true);
   });
 
+  test('return() discards events buffered before termination', async () => {
+    const b = new EventBus();
+    const iterator = b.subscribe()[Symbol.asyncIterator]();
+    b.emit('session.start', { sessionId: 'ses_1' });
+    b.emit('session.end', { sessionId: 'ses_1', reason: 'done' });
+    await iterator.return?.();
+    // Buffered-but-unread events must not leak out after the iterator closed.
+    expect((await iterator.next()).done).toBe(true);
+  });
+
   test('break out of for-await releases the subscription', async () => {
     const b = new EventBus();
     const iterable = b.subscribe();
@@ -226,6 +237,28 @@ describe('EventBus.subscribe', () => {
     expect(seen).toEqual(['session.start', 'message.start']);
   });
 
+  test('throw() rejects and releases the subscription', async () => {
+    const b = new EventBus();
+    const iterator = b.subscribe()[Symbol.asyncIterator]();
+    await expect(iterator.throw?.(new Error('nope'))).rejects.toThrow('nope');
+    expect((await iterator.next()).done).toBe(true);
+    b.emit('session.start', { sessionId: 's' });
+    expect((await iterator.next()).done).toBe(true);
+  });
+
+  test('a fresh iterator from the same iterable continues the stream', async () => {
+    const b = new EventBus();
+    const iterable = b.subscribe();
+    b.emit('session.start', { sessionId: 's1' });
+    const first = iterable[Symbol.asyncIterator]();
+    expect((await first.next()).value?.payload).toEqual({ sessionId: 's1' });
+
+    b.emit('session.end', { sessionId: 's1', reason: 'r' });
+    const second = iterable[Symbol.asyncIterator]();
+    expect((await second.next()).value?.name).toBe('session.end');
+    await second.return?.();
+  });
+
   test('multiple subscribers each receive every event', async () => {
     const b = new EventBus();
     const a = collect(b);
@@ -235,7 +268,7 @@ describe('EventBus.subscribe', () => {
     await Promise.resolve();
     expect(a.seen).toHaveLength(1);
     expect(c.seen).toHaveLength(1);
-    expect(a.seen[0].payload.callId).toBe('c1');
+    expect(a.seen[0]?.payload.callId).toBe('c1');
     await a.iterator.return?.();
     await c.iterator.return?.();
   });

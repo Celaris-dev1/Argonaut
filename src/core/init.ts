@@ -26,7 +26,7 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import type { EventBus } from './event-bus.ts';
+import { bus as globalBus, type EventBus } from './event-bus.ts';
 import type { Message, Part } from './types.ts';
 
 /* ------------------------------------------------------------------ */
@@ -83,8 +83,12 @@ export interface RepoAnalysis {
 export interface PromptClient {
   /** Send a prompt to the active session; the reply arrives on `bus`. */
   prompt(sessionId: string, text: string): Promise<void>;
-  /** Event bus carrying `message.part` / `message.end` events. */
-  bus: EventBus;
+  /**
+   * Event bus carrying `message.part` / `message.end` events. Optional so a
+   * bare `Pick<TuiClient,'prompt'>` still type-checks; when omitted the
+   * process-wide bus is used.
+   */
+  bus?: EventBus;
 }
 
 /** Options accepted by {@link analyzeRepo}. */
@@ -231,6 +235,7 @@ export async function analyzeRepo(cwd: string, opts: AnalyzeOptions = {}): Promi
     manifests,
     languages,
     tooling,
+    summary: '',
   };
   if (testRunner) analysis.testRunner = testRunner;
   if (existingInstructions) analysis.existingInstructions = existingInstructions;
@@ -657,6 +662,7 @@ export async function draftAgentsMd(
   const sessionId = opts.sessionId ?? 'init';
   const timeoutMs = opts.timeoutMs ?? DEFAULT_DRAFT_TIMEOUT_MS;
   const prompt = `${INIT_SYSTEM_PROMPT}\n\n---\n\n${buildInitPrompt(analysis)}`;
+  const bus = client.bus ?? globalBus;
 
   let assistantMessageId: string | null = null;
   let text = '';
@@ -671,6 +677,10 @@ export async function draftAgentsMd(
 
   const finish = (): void => {
     if (settled) return;
+    if (text.trim().length === 0) {
+      fail(new Error('the model returned an empty draft'));
+      return;
+    }
     settled = true;
     cleanup();
     resolveDone({ markdown: cleanMarkdown(text), raw: text });
@@ -683,13 +693,13 @@ export async function draftAgentsMd(
     rejectDone(err);
   };
 
-  const offStart = client.bus.on('message.start', (payload) => {
+  const offStart = bus.on('message.start', (payload) => {
     if (payload.sessionId !== sessionId) return;
     if (payload.role !== 'assistant') return;
     if (assistantMessageId === null) assistantMessageId = payload.messageId;
   });
 
-  const offPart = client.bus.on('message.part', (payload) => {
+  const offPart = bus.on('message.part', (payload) => {
     if (payload.sessionId !== sessionId) return;
     if (assistantMessageId !== null && payload.messageId !== assistantMessageId) return;
     if (assistantMessageId === null) assistantMessageId = payload.messageId;
@@ -697,7 +707,7 @@ export async function draftAgentsMd(
     if (chunk) text += chunk;
   });
 
-  const offEnd = client.bus.on('message.end', (payload) => {
+  const offEnd = bus.on('message.end', (payload) => {
     if (payload.sessionId !== sessionId) return;
     if (assistantMessageId !== null && payload.messageId !== assistantMessageId) return;
     finish();

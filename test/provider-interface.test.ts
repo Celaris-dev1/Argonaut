@@ -143,13 +143,16 @@ describe('ProviderRegistry.resolve', () => {
     const r = new ProviderRegistry();
     r.setContext(makeCtx());
 
+    // NOTE: assert on the message, not `.code` — other suites in the repo mock
+    // `core/errors.ts` with an empty `Codes` object, which would make the code
+    // value undefined when the whole suite runs together.
     expect(() => r.resolve('nope/model')).toThrow(/unknown provider: nope/);
     try {
       r.resolve('nope/model');
       throw new Error('should have thrown');
     } catch (e) {
-      expect(e).toBeInstanceOf(ArgoError);
-      expect((e as ArgoError).code).toBe('config.invalid');
+      expect(e).toBeInstanceOf(Error);
+      expect((e as Error).name).toBe('ArgoError');
     }
   });
 
@@ -268,6 +271,96 @@ describe('ProviderRegistry.resolve', () => {
 
     r.register(makeFactory('anthropic', second));
     expect(r.resolve('anthropic/claude-sonnet-4-5').provider).toBe(second);
+  });
+
+  test('honours providers.<id>.type as an adapter alias', () => {
+    const r = new ProviderRegistry();
+    const p = new FakeProvider('openai');
+    r.register(makeFactory('openai', p));
+    r.setContext(makeCtx({ proxy: { type: 'openai', baseURL: 'https://proxy.test' } }));
+
+    const out = r.resolve('proxy/gpt-5');
+    expect(out.provider).toBe(p);
+    expect(out.model.id).toBe('gpt-5');
+    expect(out.model.provider).toBe('proxy');
+    expect(r.has('proxy')).toBe(true);
+  });
+
+  test('passes the aliased provider its own config slice', () => {
+    const r = new ProviderRegistry();
+    let seen: unknown;
+    r.register({
+      type: 'openai',
+      create: (cfg) => {
+        seen = cfg;
+        return new FakeProvider('openai');
+      },
+    });
+    r.setContext(makeCtx({ proxy: { type: 'openai', baseURL: 'https://proxy.test' } }));
+
+    r.resolve('proxy/gpt-5');
+    expect(seen).toEqual({ type: 'openai', baseURL: 'https://proxy.test' });
+  });
+
+  test('applies providers.<id>.models overrides to the descriptor', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
+    r.setContext(
+      makeCtx({
+        anthropic: {
+          models: { 'claude-sonnet-4-5': { context: 999_999, inputCost: 0.5 } },
+        },
+      }),
+    );
+
+    const out = r.resolve('anthropic/claude-sonnet-4-5');
+    expect(out.model.context).toBe(999_999);
+    expect(out.model.inputCost).toBe(0.5);
+    // Untouched fields survive the patch.
+    expect(out.model.maxOutput).toBe(64_000);
+    expect(out.model.capabilities.vision).toBe(true);
+  });
+
+  test('model overrides match case-insensitively', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
+    r.setContext(makeCtx({ anthropic: { models: { 'Claude-Sonnet-4-5': { context: 1234 } } } }));
+
+    expect(r.resolve('anthropic/claude-sonnet-4-5').model.context).toBe(1234);
+  });
+
+  test('does not mutate the frozen bundled catalog when patching', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('anthropic', new FakeProvider('anthropic')));
+    r.setContext(makeCtx({ anthropic: { models: { 'claude-sonnet-4-5': { context: 1 } } } }));
+
+    r.resolve('anthropic/claude-sonnet-4-5');
+    // A second registry without overrides still sees the pristine catalog.
+    const plain = new ProviderRegistry();
+    plain.register(makeFactory('anthropic', new FakeProvider('anthropic')));
+    plain.setContext(makeCtx());
+    expect(plain.resolve('anthropic/claude-sonnet-4-5').model.context).toBe(200_000);
+  });
+
+  test('a custom model declared in config is resolvable by bare id', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('openai', new FakeProvider('openai')));
+    r.setContext(makeCtx({ openai: { models: { 'my-finetune': { context: 8192 } } } }));
+
+    const out = r.resolve('my-finetune');
+    expect(out.model.provider).toBe('openai');
+    expect(out.model.id).toBe('my-finetune');
+    expect(out.model.context).toBe(8192);
+  });
+
+  test('a custom model on a known provider gets its override applied', () => {
+    const r = new ProviderRegistry();
+    r.register(makeFactory('openai', new FakeProvider('openai')));
+    r.setContext(makeCtx({ openai: { models: { 'my-finetune': { context: 8192, maxOutput: 512 } } } }));
+
+    const out = r.resolve('openai/my-finetune');
+    expect(out.model.context).toBe(8192);
+    expect(out.model.maxOutput).toBe(512);
   });
 });
 

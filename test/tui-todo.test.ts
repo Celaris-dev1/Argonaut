@@ -32,14 +32,14 @@ class FakeBuf {
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) this.set(x + i, y + j, ch, style);
   }
   text(x: number, y: number, s: string, style?: any): void {
-    for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i], style);
+    for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i]!, style);
   }
   clear(): void {}
   rowText(y: number): string {
     let out = '';
     for (let x = 0; x < 80; x++) {
       const c = this.cells.get(`${x},${y}`);
-      out += c ? c.ch : ' ';
+      out += c ? c!.ch : ' ';
     }
     return out.trimEnd();
   }
@@ -59,8 +59,8 @@ describe('todosFromToolInput', () => {
     });
     expect(out).not.toBeNull();
     expect(out!.length).toBe(2);
-    expect(out![0].activeForm).toBe('writing tests');
-    expect(out![1].activeForm).toBe('ship it'); // defaults to content
+    expect(out![0]!.activeForm).toBe('writing tests');
+    expect(out![1]!.activeForm).toBe('ship it'); // defaults to content
   });
 
   test('rejects non-todo payloads and malformed items', () => {
@@ -82,10 +82,10 @@ describe('renderTodoLines', () => {
       theme,
       -1,
     );
-    expect(lines[0].text).toBe('Todos (1/3 done)');
-    expect(lines[1].text).toBe('[ ] a');
-    expect(lines[2].text).toBe('[~] b');
-    expect(lines[3].text).toBe('[x] c');
+    expect(lines[0]!.text).toBe('Todos (1/3 done)');
+    expect(lines[1]!.text).toBe('[ ] a');
+    expect(lines[2]!.text).toBe('[~] b');
+    expect(lines[3]!.text).toBe('[x] c');
   });
 
   test('in_progress shows activeForm when distinct', () => {
@@ -95,26 +95,26 @@ describe('renderTodoLines', () => {
       theme,
       -1,
     );
-    expect(lines[1].text).toBe('[~] refactor (refactoring module)');
+    expect(lines[1]!.text).toBe('[~] refactor (refactoring module)');
   });
 
   test('empty list renders placeholder', () => {
     const lines = renderTodoLines([], 40, theme, -1);
-    expect(lines[0].text).toBe('Todos (0/0 done)');
-    expect(lines[1].text).toBe('No todos.');
+    expect(lines[0]!.text).toBe('Todos (0/0 done)');
+    expect(lines[1]!.text).toBe('No todos.');
   });
 
   test('selected row gets sel background and a text status label (a11y)', () => {
     const lines = renderTodoLines(items(['a', 'pending'], ['b', 'pending']), 60, theme, 1);
-    expect(lines[2].style.bg).toBe(theme.colors.sel);
-    expect(lines[2].text).toContain('pending');
-    expect(lines[1].style.bg).toBeUndefined();
+    expect(lines[2]!.style.bg).toBe(theme.colors.sel);
+    expect(lines[2]!.text).toContain('pending');
+    expect(lines[1]!.style.bg).toBeUndefined();
   });
 
   test('long text is clamped to width with ellipsis', () => {
     const lines = renderTodoLines(items(['x'.repeat(100), 'pending']), 20, theme, -1);
-    expect(lines[1].text.length).toBe(20);
-    expect(lines[1].text.endsWith('…')).toBe(true);
+    expect(lines[1]!.text.length).toBe(20);
+    expect(lines[1]!.text.endsWith('…')).toBe(true);
   });
 
   test('warns when more than one item is in progress', () => {
@@ -137,8 +137,8 @@ describe('TodoPanel', () => {
     const p = new TodoPanel();
     const src = items(['a', 'pending']);
     p.setTodos(src);
-    src[0].status = 'completed';
-    expect(p.todos()[0].status).toBe('pending');
+    src[0]!.status = 'completed';
+    expect(p.todos()[0]!.status).toBe('pending');
   });
 
   test('renders todo list into the buffer when open', () => {
@@ -172,9 +172,9 @@ describe('TodoPanel', () => {
     p.onKey({ key: 'down', mods: [] });
     p.onKey({ key: 'down', mods: [] }); // clamped at last
     const lines = renderTodoLines(p.todos(), 60, theme, p['selected']);
-    expect(lines[3].text).toContain('c');
+    expect(lines[3]!.text).toContain('c');
     p.onKey({ key: 'space', mods: [] });
-    expect(p.todos()[2].status).toBe('in_progress');
+    expect(p.todos()[2]!.status).toBe('in_progress');
     p.onKey({ key: 'esc', mods: [] });
     expect(p.visible).toBe(false);
   });
@@ -232,14 +232,15 @@ describe('bus integration', () => {
       },
     });
     expect(p.todos().length).toBe(2);
-    expect(p.todos()[1].status).toBe('in_progress');
+    expect(p.todos()[1]!.status).toBe('in_progress');
 
     // Non-todo tool events are ignored.
     bus.emit('tool.start', { sessionId: 's1', callId: 'c2', name: 'edit', input: {} });
     expect(p.todos().length).toBe(2);
 
-    // tool.end marks dirty for the next frame.
+    // tool.start marked dirty; consume it.
     expect(p.takeDirty()).toBe(true);
+    expect(p.takeDirty()).toBe(false);
     bus.emit('tool.end', { sessionId: 's1', callId: 'c1', output: { text: 'Todos (1/2 done)' }, isError: false, durationMs: 1 });
     expect(p.takeDirty()).toBe(true);
   });

@@ -66,8 +66,8 @@ describe('truncate', () => {
     const text = lines(50);
     const out = truncate(text, { max_lines: 1_000_000, max_bytes: 40 }, dir);
     const body = out.text.slice(0, out.text.indexOf('\n\n[truncated:'));
-    expect(body.endsWith('line 1')).toBe(true);
-    expect(body).not.toContain('line 2');
+    expect(body.endsWith('line 5')).toBe(true);
+    expect(body).not.toContain('line 6');
   });
 
   test('never splits a multi-byte code point', () => {

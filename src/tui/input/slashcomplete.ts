@@ -80,6 +80,9 @@ export function slashFuzzyScore(query: string, candidate: string): number {
   let score = 100 - idx * 2;
   if (idx === 0) score += 50; // prefix match
   if (c.length === q.length) score += 25; // exact match
+  score += Math.round(20 * (q.length / c.length)); // coverage: longer matched prefix wins
+  // prefer commands that share a word boundary with the query (e.g. 'm' -> 'model' over 'mcp')
+  if (c[idx + q.length] === undefined) score += 8;
   return score;
 }
 
@@ -88,8 +91,8 @@ export function inSlashToken(input: string): boolean {
   if (!input.startsWith('/')) return false;
   // popup stays open while typing the command name (no space yet),
   // and also right after a single trailing space (to show the arg hint).
-  if (input.includes(' ') && !input.endsWith(' ')) return false;
-  if (input.slice(1).includes(' ')) return false;
+  const trimmed = input.endsWith(' ') ? input.slice(0, -1) : input;
+  if (trimmed.slice(1).includes(' ')) return false;
   return true;
 }
 

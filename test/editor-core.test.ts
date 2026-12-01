@@ -78,26 +78,26 @@ describe('Newline insertion variants', () => {
   });
 
   test('plain enter submits and clears nothing (callback only)', () => {
-    let submitted: string | null = null;
+    const submitted: string[] = [];
     const ed = new Editor();
     ed.onSubmit = (t) => {
-      submitted = t;
+      submitted.push(t);
     };
     typed(ed, 'hi');
     ed.onKey(k('enter'));
-    expect(submitted).toBe('hi');
+    expect(submitted).toEqual(['hi']);
     expect(ed.value()).toBe('hi'); // editor does not auto-clear
   });
 
   test('backslash-Enter mid-line without trailing backslash submits', () => {
-    let submitted: string | null = null;
+    const submitted: string[] = [];
     const ed = new Editor();
     ed.onSubmit = (t) => {
-      submitted = t;
+      submitted.push(t);
     };
     typed(ed, 'a\\b');
     ed.onKey(k('enter'));
-    expect(submitted).toBe('a\\b');
+    expect(submitted).toEqual(['a\\b']);
   });
 });
 
@@ -302,5 +302,61 @@ describe('Rendering', () => {
     const ed = new Editor();
     expect(ed.onKey(k('pageup'))).toBe(false);
     expect(ed.onKey(k('f2'))).toBe(false);
+  });
+});
+
+describe('Extra edge cases', () => {
+  test('yankPeek does not insert', () => {
+    const ed = new Editor();
+    ed.pushKill('zzz');
+    expect(ed.yankPeek()).toBe('zzz');
+    expect(ed.value()).toBe('');
+  });
+
+  test('alt+right crosses line boundaries', () => {
+    const ed = new Editor();
+    ed.setValue('foo\nbar');
+    ed.setCursor(0, 0);
+    // word motion crosses the newline in a single step
+    ed.onKey(k('right', { alt: true }));
+    expect(ed.cursor()).toEqual({ row: 1, col: 3 });
+  });
+
+  test('backspace with selection deletes selection only', () => {
+    const ed = new Editor();
+    ed.setValue('abcdef');
+    ed.setCursor(0, 1);
+    ed.onKey(k('right', { shift: true }));
+    ed.onKey(k('right', { shift: true }));
+    ed.onKey(k('backspace'));
+    expect(ed.value()).toBe('adef');
+  });
+
+  test('insertText replaces selection', () => {
+    const ed = new Editor();
+    ed.setValue('abc');
+    ed.setCursor(0, 0);
+    ed.onKey(k('right', { shift: true }));
+    ed.insertText('X');
+    expect(ed.value()).toBe('Xbc');
+  });
+
+  test('multiline paste then submit yields full text', () => {
+    const out: string[] = [];
+    const ed = new Editor();
+    ed.onSubmit = (t) => out.push(t);
+    ed.insertText('line1\nline2\nline3');
+    ed.onKey(k('enter'));
+    expect(out).toEqual(['line1\nline2\nline3']);
+  });
+
+  test('killTo backwards orders range correctly', () => {
+    const ed = new Editor();
+    ed.setValue('abcdef');
+    ed.setCursor(0, 4);
+    const killed = ed.killTo({ row: 0, col: 1 });
+    expect(killed).toBe('bcd');
+    expect(ed.value()).toBe('aef');
+    expect(ed.cursor()).toEqual({ row: 0, col: 1 });
   });
 });

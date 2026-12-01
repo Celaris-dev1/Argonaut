@@ -20,6 +20,7 @@
  * A pattern without a `/` matches the basename at any depth, mirroring git.
  */
 
+import { resolve as resolvePath } from 'node:path';
 import { ArgoError, Codes } from '../core/errors';
 import type { ToolOutput } from '../core/types';
 import type { Tool, ToolCtx } from './interface';
@@ -47,10 +48,15 @@ export interface GlobInput {
 
 const REGEX_SPECIAL = /[.+^${}()|[\]\\]/g;
 
-/** Expand `{a,b}` alternation into a regex source fragment. */
-function expandBraces(pattern: string): string {
+/**
+ * Expand `{a,b}` alternation into a list of concrete patterns.
+ *
+ * Expansion is done up front (rather than emitting a regex alternation) so the
+ * per-segment translator never has to reason about grouping characters.
+ */
+export function expandBraces(pattern: string): string[] {
   const open = pattern.indexOf('{');
-  if (open === -1) return pattern;
+  if (open === -1) return [pattern];
 
   // Find the matching close brace, tracking nesting.
   let depth = 0;
@@ -65,7 +71,7 @@ function expandBraces(pattern: string): string {
       }
     }
   }
-  if (close === -1) return pattern;
+  if (close === -1) return [pattern];
 
   const head = pattern.slice(0, open);
   const body = pattern.slice(open + 1, close);
@@ -87,8 +93,11 @@ function expandBraces(pattern: string): string {
   }
   options.push(current);
 
-  const expanded = options.map((opt) => expandBraces(head + opt + tail));
-  return `(?:${expanded.join('|')})`;
+  const out: string[] = [];
+  for (const opt of options) {
+    for (const expanded of expandBraces(head + opt + tail)) out.push(expanded);
+  }
+  return out;
 }
 
 /** Translate a single path segment (no `/`) into a regex source fragment. */
@@ -96,7 +105,7 @@ function segmentToRegex(segment: string): string {
   let out = '';
   let i = 0;
   while (i < segment.length) {
-    const ch = segment[i];
+    const ch = segment[i]!;
     if (ch === '*') {
       out += '[^/]*';
       i += 1;
@@ -134,7 +143,7 @@ function segmentToRegex(segment: string): string {
       continue;
     }
     if (ch === '\\' && i + 1 < segment.length) {
-      out += segment[i + 1].replace(REGEX_SPECIAL, '\\$&');
+      out += segment[i + 1]!.replace(REGEX_SPECIAL, '\\$&');
       i += 2;
       continue;
     }
@@ -144,26 +153,15 @@ function segmentToRegex(segment: string): string {
   return out;
 }
 
-/**
- * Compile a glob pattern into a predicate over `/`-separated relative paths.
- */
-export function compileGlob(pattern: string): (relPath: string) => boolean {
-  let pat = pattern.trim();
-  if (pat === '') return () => false;
-
-  // Normalise separators and strip a leading `./`.
-  pat = pat.replace(/\\/g, '/');
-  while (pat.startsWith('./')) pat = pat.slice(2);
-  if (pat.startsWith('/')) pat = pat.slice(1);
-
+/** Compile one brace-free pattern into a regex over `/`-separated paths. */
+function compileSingle(pat: string): RegExp {
   const basenameOnly = !pat.includes('/');
-  const expanded = expandBraces(pat);
-  const segments = expanded.split('/');
+  const segments = pat.split('/');
 
   // Build a regex where `**` spans zero or more segments.
   let source = '';
   for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
+    const seg = segments[i]!;
     const last = i === segments.length - 1;
     if (seg === '**') {
       // `**` as the final segment matches everything below.
@@ -178,15 +176,24 @@ export function compileGlob(pattern: string): (relPath: string) => boolean {
     if (!last) source += '/';
   }
 
-  const full = new RegExp(`^${source}$`);
-  if (basenameOnly) {
-    return (relPath: string) => {
-      const idx = relPath.lastIndexOf('/');
-      const base = idx === -1 ? relPath : relPath.slice(idx + 1);
-      return full.test(base);
-    };
-  }
-  return (relPath: string) => full.test(relPath);
+  const body = `^${source}$`;
+  return basenameOnly ? new RegExp(`(?:^|/)${source}$`) : new RegExp(body);
+}
+
+/**
+ * Compile a glob pattern into a predicate over `/`-separated relative paths.
+ */
+export function compileGlob(pattern: string): (relPath: string) => boolean {
+  let pat = pattern.trim();
+  if (pat === '') return () => false;
+
+  // Normalise separators and strip a leading `./` or `/`.
+  pat = pat.replace(/\\/g, '/');
+  while (pat.startsWith('./')) pat = pat.slice(2);
+  if (pat.startsWith('/')) pat = pat.slice(1);
+
+  const regexes = expandBraces(pat).map(compileSingle);
+  return (relPath: string) => regexes.some((re) => re.test(relPath));
 }
 
 /* ------------------------------------------------------------------ */
@@ -318,10 +325,10 @@ export const globTool: Tool<GlobInput> = {
   },
 };
 
-/** Resolve the search root, keeping it inside `cwd` unless absolute. */
+/** Resolve the search root against `cwd` (absolute paths are used as-is). */
 function resolveRoot(cwd: string, searchPath: string): string {
   if (searchPath === '') return cwd;
-  return searchPath.startsWith('/') ? searchPath : `${cwd.replace(/\/+$/, '')}/${searchPath}`;
+  return resolvePath(cwd, searchPath);
 }
 
 /** Register the glob tool on a registry (or any object with `add`). */

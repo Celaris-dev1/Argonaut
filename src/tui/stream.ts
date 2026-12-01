@@ -180,12 +180,17 @@ export class StreamAccumulator {
           tail.text += delta;
           return;
         }
-      } else if (part.type === 'reasoning') {
+        msg.parts.push({ type: 'text', text: delta });
+        return;
+      }
+      if (part.type === 'reasoning') {
         const tail = lastPart<ReasoningPart>(msg.parts, 'reasoning');
         if (tail) {
           tail.text += delta;
           return;
         }
+        msg.parts.push({ type: 'reasoning', text: delta });
+        return;
       }
     }
 

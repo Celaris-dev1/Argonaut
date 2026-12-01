@@ -65,20 +65,20 @@ describe('parseQuestionInput', () => {
     const parsed = parseQuestionInput({
       questions: [{ header: 'H', text: 'T', options: ['a', 'b'] }],
     });
-    expect(parsed.questions[0].options).toEqual([{ label: 'a' }, { label: 'b' }]);
-    expect(parsed.questions[0].multi).toBe(false);
+    expect(parsed.questions[0]!.options).toEqual([{ label: 'a' }, { label: 'b' }]);
+    expect(parsed.questions[0]!.multi).toBe(false);
   });
 
   test('defaults missing options to an empty list', () => {
     const parsed = parseQuestionInput({ questions: [{ header: 'H', text: 'T' }] });
-    expect(parsed.questions[0].options).toEqual([]);
+    expect(parsed.questions[0]!.options).toEqual([]);
   });
 
   test('keeps multi flag', () => {
     const parsed = parseQuestionInput({
       questions: [{ header: 'H', text: 'T', options: ['a'], multi: true }],
     });
-    expect(parsed.questions[0].multi).toBe(true);
+    expect(parsed.questions[0]!.multi).toBe(true);
   });
 
   test('rejects non-object input', () => {
@@ -164,7 +164,7 @@ describe('execute — askUser', () => {
       },
     }));
     expect(seen?.questions).toHaveLength(2);
-    expect(seen?.questions[0].options[0]).toEqual({ label: 'Postgres', description: 'relational' });
+    expect(seen?.questions[0]!.options[0]).toEqual({ label: 'Postgres', description: 'relational' });
   });
 
   test('renders free-text answers', async () => {
@@ -244,6 +244,20 @@ describe('execute — cancellation', () => {
     const err = await questionTool
       .execute(twoQuestions, ctx({ signal: controller.signal }))
       .catch((e) => e);
+    expect(err).toBeInstanceOf(ArgoError);
+    expect(err.code).toBe(Codes.Abort);
+  });
+
+  test('throws Abort when the signal fires while askUser never settles', async () => {
+    const controller = new AbortController();
+    const pending = questionTool
+      .execute(twoQuestions, ctx({
+        signal: controller.signal,
+        askUser: () => new Promise(() => {}),
+      }))
+      .catch((e) => e);
+    controller.abort();
+    const err = await pending;
     expect(err).toBeInstanceOf(ArgoError);
     expect(err.code).toBe(Codes.Abort);
   });

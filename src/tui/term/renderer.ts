@@ -5,9 +5,16 @@ import type { TermCaps } from './caps.ts';
 
 const RESET = '\x1b[0m';
 
+interface CellLike {
+  ch: string;
+  style?: Style;
+  wide?: boolean;
+}
+
 interface EmittedCell {
   ch: string;
   sgr: string;
+  link?: string;
   skip: boolean; // wide-char continuation half (cursor advances, nothing drawn)
 }
 
@@ -81,11 +88,6 @@ export function styleToSgr(style: Style | undefined, caps: TermCaps): string {
   return parts.length ? `\x1b[${parts.join(';')}m` : '';
 }
 
-function styleKey(style: Style | undefined): string {
-  const s = style ?? {};
-  return `${s.fg ?? ''}|${s.bg ?? ''}|${s.bold ? 1 : 0}${s.dim ? 1 : 0}${s.italic ? 1 : 0}${s.underline ? 1 : 0}${s.inverse ? 1 : 0}|${s.link ?? ''}`;
-}
-
 function moveCursor(x: number, y: number): string {
   return `\x1b[${y + 1};${x + 1}H`;
 }
@@ -97,19 +99,43 @@ interface Grid {
   links: (string | undefined)[];
 }
 
+/**
+ * Locate the flat cell array inside a CellBuffer-like object. The contract does not
+ * pin the internal field name, so probe the common ones and fall back to scanning
+ * own enumerable properties for an array of the expected length.
+ */
+function findCellStore(obj: Record<string, unknown>, expected: number): CellLike[] | undefined {
+  for (const key of ['cells', 'grid', 'data', 'buf', 'buffer', 'rows']) {
+    const v = obj[key];
+    if (Array.isArray(v) && v.length === expected) return v as CellLike[];
+  }
+  for (const key of Object.keys(obj)) {
+    const v = obj[key];
+    if (Array.isArray(v) && v.length === expected) return v as CellLike[];
+  }
+  return undefined;
+}
+
 /** Read a CellBuffer structurally (works with the real buffer or a test double). */
 function snapshot(buf: CellBuffer, caps: TermCaps): Grid {
   const anyBuf = buf as unknown as {
     cols: number;
     rows: number;
-    cells?: { ch: string; style?: Style; wide?: boolean }[];
-    get?(x: number, y: number): { ch: string; style?: Style; wide?: boolean } | undefined;
+    cells?: CellLike[];
+    grid?: CellLike[];
+    data?: CellLike[];
+    buf?: CellLike[];
+    get?(x: number, y: number): CellLike | undefined;
+    at?(x: number, y: number): CellLike | undefined;
+    cellAt?(x: number, y: number): CellLike | undefined;
   };
   const cols = anyBuf.cols;
   const rows = anyBuf.rows;
-  const at = (x: number, y: number) => {
-    if (anyBuf.get) return anyBuf.get(x, y);
-    return anyBuf.cells?.[y * cols + x];
+  const store = findCellStore(anyBuf, cols * rows);
+  const at = (x: number, y: number): CellLike | undefined => {
+    const fn = anyBuf.get ?? anyBuf.at ?? anyBuf.cellAt;
+    if (fn) return fn.call(anyBuf, x, y);
+    return store?.[y * cols + x];
   };
   const cells: EmittedCell[] = [];
   const links: (string | undefined)[] = [];
@@ -126,7 +152,12 @@ function snapshot(buf: CellBuffer, caps: TermCaps): Grid {
         links.push(undefined);
         continue;
       }
-      cells.push({ ch: c.ch === '' ? ' ' : c.ch, sgr: styleToSgr(c.style, caps), skip: false });
+      cells.push({
+        ch: c.ch === '' ? ' ' : c.ch,
+        sgr: styleToSgr(c.style, caps),
+        link: c.style?.link,
+        skip: false,
+      });
       links.push(c.style?.link);
     }
   }
@@ -246,7 +277,7 @@ export class Renderer {
         const idx = y * cols + x;
         const c = snap.cells[idx]!;
         const p = this.prev[idx];
-        if (p && p.ch === c.ch && p.sgr === c.sgr) {
+        if (p && p.ch === c.ch && p.sgr === c.sgr && p.link === c.link) {
           x++;
           continue;
         }
@@ -256,12 +287,20 @@ export class Renderer {
           const ci = y * cols + end;
           const cc = snap.cells[ci]!;
           const pc = this.prev[ci];
-          if (pc && pc.ch === cc.ch && pc.sgr === cc.sgr) break;
+          if (pc && pc.ch === cc.ch && pc.sgr === cc.sgr && pc.link === cc.link) break;
           end++;
         }
-        out += moveCursor(x, y);
+        if (end === x) {
+          x++;
+          continue;
+        }
+        // a run that begins on a wide-char continuation must repaint from its lead cell
+        let start = x;
+        if (c.skip && start > 0) start--;
+        out += moveCursor(start, y);
         let curSgr: string | null = null;
-        let k = x;
+        let curLink: string | undefined;
+        let k = start;
         while (k < end) {
           const cc = snap.cells[y * cols + k]!;
           if (cc.skip) {
@@ -269,10 +308,23 @@ export class Renderer {
             continue;
           }
           let runEnd = k;
-          while (runEnd < end && snap.cells[y * cols + runEnd]!.sgr === cc.sgr) runEnd++;
+          while (
+            runEnd < end &&
+            snap.cells[y * cols + runEnd]!.sgr === cc.sgr &&
+            snap.cells[y * cols + runEnd]!.link === cc.link
+          ) {
+            runEnd++;
+          }
           if (cc.sgr !== curSgr) {
+            if (curLink) out += '\x1b]8;;\x1b\\';
+            curLink = undefined;
             out += cc.sgr ? cc.sgr : RESET;
             curSgr = cc.sgr;
+          }
+          if (cc.link !== curLink) {
+            if (curLink) out += '\x1b]8;;\x1b\\';
+            if (cc.link) out += `\x1b]8;;${cc.link}\x1b\\`;
+            curLink = cc.link;
           }
           let text = '';
           for (let j = k; j < runEnd; j++) {
@@ -282,8 +334,9 @@ export class Renderer {
           out += text;
           k = runEnd;
         }
+        if (curLink) out += '\x1b]8;;\x1b\\';
         if (curSgr) out += RESET;
-        for (let j = x; j < end; j++) this.prev[y * cols + j] = snap.cells[y * cols + j]!;
+        for (let j = start; j < end; j++) this.prev[y * cols + j] = snap.cells[y * cols + j]!;
         x = end;
       }
     }

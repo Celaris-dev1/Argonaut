@@ -56,7 +56,7 @@ class TestBuffer implements BufferLike {
     return s;
   }
 
-  text(): string {
+  snapshot(): string {
     const rows: string[] = [];
     for (let y = 0; y < this.rows; y++) rows.push(this.row(y));
     return rows.join('\n');
@@ -153,7 +153,7 @@ describe('Timeline: rendering', () => {
     tl.append(msg('user', 'hello world'));
     const buf = new TestBuffer(40, 10);
     tl.render(ctx(buf));
-    expect(buf.text()).toContain('user> hello world');
+    expect(buf.snapshot()).toContain('user> hello world');
   });
 
   test('delegates to the injected renderer', () => {
@@ -184,10 +184,10 @@ describe('Timeline: rendering', () => {
     // re-render every message — only the visible window is drawn.
     expect(rendered).toBe(0); // cache hit: nothing re-rendered on draw
     // The visible window shows the last 3 messages (stuck to bottom).
-    expect(buf.text()).toContain('id99');
-    expect(buf.text()).toContain('id98');
-    expect(buf.text()).toContain('id97');
-    expect(buf.text()).not.toContain('id0\n');
+    expect(buf.snapshot()).toContain('id99');
+    expect(buf.snapshot()).toContain('id98');
+    expect(buf.snapshot()).toContain('id97');
+    expect(buf.snapshot()).not.toContain('id0\n');
   });
 
   test('wide content is clipped to the content width', () => {
@@ -214,7 +214,7 @@ describe('Timeline: scrolling', () => {
     tl.render(ctx(buf));
     expect(tl.isStuck()).toBe(true);
     expect(tl.atBottom()).toBe(true);
-    expect(buf.text()).toContain('id19');
+    expect(buf.snapshot()).toContain('id19');
   });
 
   test('scroll up breaks stickiness; new appends do not jump to bottom', () => {
@@ -303,12 +303,12 @@ describe('Timeline: scrolling', () => {
     const buf = new TestBuffer(10, 5);
     tl.render(ctx(buf));
     // fits: no thumb glyph
-    expect(buf.text()).not.toContain('\u2588');
+    expect(buf.snapshot()).not.toContain('\u2588');
 
     for (let i = 0; i < 20; i++) tl.append(msg('user', `m${i}`, `x${i}`));
     const buf2 = new TestBuffer(10, 5);
     tl.render(ctx(buf2));
-    expect(buf2.text()).toContain('\u2588');
+    expect(buf2.snapshot()).toContain('\u2588');
   });
 });
 
@@ -326,7 +326,7 @@ describe('Timeline: layout & helpers', () => {
     tl.rect = { x: 0, y: 0, w: 20, h: 3 };
     for (let i = 0; i < 10; i++) tl.append(msg('user', `m${i}`, `id${i}`));
     const lines = tl.visibleLines();
-    expect(lines).toEqual(['id7', 'id8', 'id9']);
+    expect(lines).toEqual(['id7#0', 'id8#0', 'id9#0']);
   });
 
   test('width change re-lays out messages', () => {

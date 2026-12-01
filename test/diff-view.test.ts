@@ -42,8 +42,8 @@ describe('computeDiff — unified', () => {
     // unchanged prefix 'const x = ' must be marked unchanged
     const unchangedDel = del.words!.filter((w) => !w.changed).map((w) => w.text).join('');
     const unchangedAdd = add.words!.filter((w) => !w.changed).map((w) => w.text).join('');
-    expect(unchangedDel).toBe('const x = ');
-    expect(unchangedAdd).toBe('const x = ');
+    expect(unchangedDel).toBe('const x = ;');
+    expect(unchangedAdd).toBe('const x = ;');
     const changedAdd = add.words!.filter((w) => w.changed).map((w) => w.text).join('');
     expect(changedAdd).toBe('2');
     const changedDel = del.words!.filter((w) => w.changed).map((w) => w.text).join('');
@@ -56,7 +56,8 @@ describe('computeDiff — unified', () => {
     const d = computeDiff(old, neu, { split: false, width: 80 });
     const hunks = d.filter((l) => l.kind === 'hunk');
     expect(hunks.length).toBe(1);
-    expect(hunks[0].text).toBe('@@ -5,1 +5,1 @@');
+    // 3 lines of context on each side of the change at line 5 of 10.
+    expect(hunks[0].text).toBe('@@ -2,7 +2,7 @@');
   });
 
   test('separated changes produce multiple hunks', () => {
@@ -117,6 +118,59 @@ describe('computeDiff — split', () => {
   });
 });
 
+describe('computeDiff — edge cases', () => {
+  test('insertion at start keeps correct line numbers', () => {
+    const d = computeDiff('a\nb', 'x\na\nb', { split: false, width: 80 });
+    const add = d.find((l) => l.kind === 'add')!;
+    expect(add.text).toBe('x');
+    expect(add.newNo).toBe(1);
+    const ctx = d.filter((l) => l.kind === 'ctx');
+    expect(ctx[0].oldNo).toBe(1);
+    expect(ctx[0].newNo).toBe(2);
+  });
+
+  test('unequal delete/insert runs pair as many as possible', () => {
+    const d = computeDiff('a\nb\nc\nd', 'a\nX\nY\nZ\nd', { split: true, width: 80 });
+    const dels = d.filter((l) => l.kind === 'del');
+    const adds = d.filter((l) => l.kind === 'add');
+    expect(dels.map((l) => l.text)).toEqual(['b', 'c']);
+    expect(adds.map((l) => l.text)).toEqual(['X', 'Y', 'Z']);
+    // first two pairs carry word-level info, the extra add does not
+    expect(dels[0].words).toBeDefined();
+    expect(adds[0].words).toBeDefined();
+    expect(adds[2].words).toBeUndefined();
+  });
+
+  test('identical inputs return only context rows with both numbers', () => {
+    const d = computeDiff('x\ny', 'x\ny', { split: false, width: 80 });
+    expect(d.every((l) => l.kind === 'ctx')).toBe(true);
+    expect(d.map((l) => [l.oldNo, l.newNo])).toEqual([[1, 1], [2, 2]]);
+  });
+
+  test('both empty yields empty diff', () => {
+    expect(computeDiff('', '', { split: false, width: 80 })).toEqual([]);
+  });
+
+  test('trailing newline is not treated as an extra line', () => {
+    const d = computeDiff('a\nb\n', 'a\nb\n', { split: false, width: 80 });
+    expect(d.map((l) => l.text)).toEqual(['a', 'b']);
+  });
+});
+
+describe('computeDiff — unified vs split ordering', () => {
+  test('unified groups all deletions before additions', () => {
+    const d = computeDiff('a\nb\nc', 'a\nX\nY', { split: false, width: 80 });
+    const seq = d.filter((l) => l.kind !== 'hunk').map((l) => l.kind[0]).join('');
+    expect(seq).toBe('cdd aa'.replace(/ /g, ''));
+  });
+
+  test('split interleaves paired deletions and additions', () => {
+    const d = computeDiff('a\nb\nc', 'a\nX\nY', { split: true, width: 80 });
+    const seq = d.filter((l) => l.kind !== 'hunk').map((l) => l.kind[0]).join('');
+    expect(seq).toBe('cdad a'.replace(/ /g, ''));
+  });
+});
+
 describe('golden snapshots', () => {
   test('unified golden', () => {
     const old = 'function greet(name) {\n  return "Hello, " + name;\n}\n';
@@ -130,11 +184,11 @@ describe('golden snapshots', () => {
       .join('\n');
     expect(rendered).toBe(
       [
-        '@@ -1,3 +1,3 @@',
-        ' function greet(name) {',
-        '-  return "Hello, " + name;',
-        '+  return `Hello, ${name}!`;',
-        ' }',
+        '@ @@ -1,3 +1,3 @@',
+        '  function greet(name) {',
+        '-   return "Hello, " + name;',
+        '+   return `Hello, ${name}!`;',
+        '  }',
       ].join('\n'),
     );
   });
@@ -151,7 +205,7 @@ describe('golden snapshots', () => {
       })
       .join('\n');
     expect(rendered).toBe(
-      ['@ @@ -1,2 +1,2 @@', '1|alpha|', '2|beta|delta'].join('\n'),
+      ['@ @@ -1,2 +1,2 @@', '1|alpha|', '2|beta|', '2||delta'].join('\n'),
     );
   });
 

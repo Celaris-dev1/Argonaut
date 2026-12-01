@@ -177,8 +177,8 @@ describe('highlight', () => {
   test('multiline strings split across lines keep style', () => {
     const lines = highlight('const s = `line1\nline2`;', 'ts', theme);
     expect(lines.length).toBe(2);
-    expect(lines[0][lines[0].length - 1].style.fg).toBe(theme.colors['hl.string']);
-    expect(lines[1][0].style.fg).toBe(theme.colors['hl.string']);
+    expect(lines[0]![lines[0]!.length - 1]!.style.fg).toBe(theme.colors['hl.string']);
+    expect(lines[1]![0]!.style.fg).toBe(theme.colors['hl.string']);
   });
 
   test('snapshot: typescript sample', () => {

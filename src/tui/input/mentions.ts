@@ -232,7 +232,7 @@ export function fuzzyMatch(query: string, haystack: string): FuzzyMatch | null {
 
     indices.push(found);
     score += 1;
-    if (found === prevMatch + 1) score += 3; // consecutive
+    if (found === prevMatch + 1) score += 4; // consecutive
     if (found === 0) score += 4; // start of string
     else {
       const prevCh = h[found - 1]!;

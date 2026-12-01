@@ -220,6 +220,59 @@ describe('streamWithFallback', () => {
     expect(primary.calls).toBe(2);
   });
 
+  test('does not retry an error delta carrying a 4xx status', async () => {
+    const primary = new ScriptedProvider('a', () => deltas({ type: 'error', error: '400 bad request' }));
+    const secondary = new ScriptedProvider('b', () => deltas({ type: 'done', finishReason: 'stop' }));
+    const retries: Array<[number, unknown]> = [];
+
+    const out = await collect(
+      streamWithFallback(chainOf(primary, secondary), request(), (a, e) => retries.push([a, e]), fast),
+    );
+
+    expect(out.map((d) => d.type)).toEqual(['done']);
+    expect(primary.calls).toBe(1); // permanent failure: no retries
+    expect(retries).toHaveLength(1); // only the chain advance
+    expect((retries[0]![1] as ArgoError).code).toBe(Codes.ProviderHttp);
+  });
+
+  test('classifies a 401 error delta as an auth failure', async () => {
+    const primary = new ScriptedProvider('a', () => deltas({ type: 'error', error: '401 unauthorized' }));
+    const secondary = new ScriptedProvider('b', () => deltas({ type: 'done', finishReason: 'stop' }));
+
+    const out = await collect(streamWithFallback(chainOf(primary, secondary), request(), () => {}, fast));
+
+    expect(out.map((d) => d.type)).toEqual(['done']);
+    expect(primary.calls).toBe(1);
+  });
+
+  test('does not re-emit usage when a stream is cut after reporting it', async () => {
+    const usage = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    const primary = new ScriptedProvider('a', (n) =>
+      n === 0
+        ? deltas({ type: 'usage', usage })
+        : deltas({ type: 'usage', usage }, { type: 'done', finishReason: 'stop' }),
+    );
+
+    const out = await collect(streamWithFallback(chainOf(primary), request(), () => {}, fast));
+
+    expect(out.map((d) => d.type)).toEqual(['usage', 'done']);
+    expect(primary.calls).toBe(2);
+  });
+
+  test('forwards the next provider text in full after a hand-off', async () => {
+    const primary = new ScriptedProvider('a', () => deltas({ type: 'text', text: 'Hel' }));
+    const secondary = new ScriptedProvider('b', () =>
+      deltas({ type: 'text', text: 'Hello' }, { type: 'done', finishReason: 'stop' }),
+    );
+
+    const out = await collect(streamWithFallback(chainOf(primary, secondary), request(), () => {}, fast));
+    const text = out.filter((d) => d.type === 'text').map((d) => d.text).join('');
+
+    // A different model's output is unrelated, so it is not prefix-suppressed.
+    expect(text).toBe('HelHello');
+    expect(out.at(-1)!.type).toBe('done');
+  });
+
   test('throws the last error when the whole chain fails', async () => {
     const a = new ScriptedProvider('a', () => {
       throw httpError(500);
@@ -304,5 +357,36 @@ describe('streamWithFallback', () => {
 
     expect(seen).toEqual(['m0', 'm1']);
     expect(req.model).toBe('ignored'); // original request untouched
+  });
+});
+
+describe('streamWithFallback backoff', () => {
+  test('uses the 1s/2s/4s schedule by default', async () => {
+    const primary = new ScriptedProvider('a', () => {
+      throw httpError(429);
+    });
+    const secondary = new ScriptedProvider('b', () => deltas({ type: 'done', finishReason: 'stop' }));
+    const slept: number[] = [];
+
+    await collect(
+      streamWithFallback(chainOf(primary, secondary), request(), () => {}, {
+        sleep: async (ms) => {
+          slept.push(ms);
+        },
+      }),
+    );
+
+    expect(slept).toEqual([1000, 2000, 4000]);
+  });
+
+  test('retries a stream that ends without a terminal event', async () => {
+    const primary = new ScriptedProvider('a', (n) =>
+      n === 0 ? deltas({ type: 'text', text: 'x' }) : deltas({ type: 'done', finishReason: 'stop' }),
+    );
+
+    const out = await collect(streamWithFallback(chainOf(primary), request(), () => {}, fast));
+
+    expect(out.map((d) => d.type)).toEqual(['text', 'done']);
+    expect(primary.calls).toBe(2);
   });
 });

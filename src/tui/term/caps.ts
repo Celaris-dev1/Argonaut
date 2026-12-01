@@ -38,6 +38,7 @@ function detectTrueColor(env: NodeJS.ProcessEnv | undefined, term: string): bool
   if (has(env, 'KITTY_WINDOW_ID') || has(env, 'WEZTERM_EXECUTABLE')) return true;
   if (term.includes('truecolor') || term.includes('direct')) return true;
   if (term === 'alacritty' || term === 'kitty' || term === 'xterm-ghostty') return true;
+  if (term.includes('kitty') || term.includes('ghostty')) return true;
   // Windows Terminal
   if (has(env, 'WT_SESSION')) return true;
   return false;
@@ -69,6 +70,7 @@ function detectOsc8(env: NodeJS.ProcessEnv | undefined, term: string): boolean {
   if (has(env, 'KITTY_WINDOW_ID') || has(env, 'WEZTERM_EXECUTABLE') || has(env, 'WT_SESSION')) return true;
   if (term.includes('kitty') || term.includes('wezterm') || term.includes('ghostty')) return true;
   if (term.startsWith('vte') || term.includes('gnome')) return true;
+  if (termProgram.includes('gnome') || termProgram.includes('konsole') || termProgram.includes('xfce')) return true;
   return false;
 }
 

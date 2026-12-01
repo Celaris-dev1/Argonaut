@@ -1,0 +1,6 @@
+{
+  "name": "math-bug-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "bun test" }
+}

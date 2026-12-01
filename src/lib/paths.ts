@@ -46,15 +46,17 @@ function pathImpl(win: boolean): PathImpl {
   return win ? (win32 as unknown as PathImpl) : posix;
 }
 
-function homeDir(env: NodeJS.ProcessEnv): string {
+function homeDir(env: NodeJS.ProcessEnv, win: boolean): string {
   const explicit = envValue(env, 'HOME') ?? envValue(env, 'USERPROFILE');
   if (explicit) return explicit;
 
   // Windows splits the home directory across HOMEDRIVE + HOMEPATH; either one
   // alone is not a usable directory.
-  const drive = envValue(env, 'HOMEDRIVE');
-  const homePath = envValue(env, 'HOMEPATH');
-  if (drive && homePath) return `${drive}${homePath}`;
+  if (win) {
+    const drive = envValue(env, 'HOMEDRIVE');
+    const homePath = envValue(env, 'HOMEPATH');
+    if (drive && homePath) return `${drive}${homePath}`;
+  }
 
   return homedir();
 }
@@ -96,7 +98,7 @@ function xdgValue(env: NodeJS.ProcessEnv, key: string, p: PathImpl): string | un
 export function resolvePaths(env: NodeJS.ProcessEnv = process.env): ArgoPaths {
   const win = isWindows(env);
   const p = pathImpl(win);
-  const home = homeDir(env);
+  const home = homeDir(env, win);
   const argoHome = envValue(env, 'ARGO_HOME');
 
   const localAppData = envValue(env, 'LOCALAPPDATA') ?? p.join(home, 'AppData', 'Local');
@@ -154,7 +156,9 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): ArgoPaths {
  * database file). Idempotent; safe to call concurrently.
  */
 export async function ensureDirs(p: ArgoPaths): Promise<void> {
-  const impl = pathImpl(isWindows(process.env));
+  // Pick the dirname flavour from the paths themselves so Windows-shaped paths
+  // are handled even when running on a posix host (and vice versa).
+  const impl = pathImpl(isWindows(process.env) || /^[A-Za-z]:[\\/]/.test(p.db));
   const dirs = new Set<string>([p.data, p.config, p.cache, p.log, impl.dirname(p.db)]);
   await Promise.all(
     [...dirs].map((dir) => mkdir(dir, { recursive: true, mode: 0o700 })),

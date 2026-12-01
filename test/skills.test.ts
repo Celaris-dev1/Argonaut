@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadSkills, type Skill } from '../src/core/skills';
+import { loadSkills, watchSkills, type Skill } from '../src/core/skills';
 
 /* ------------------------------------------------------------------ */
 /* harness                                                             */
@@ -103,7 +103,7 @@ describe('loadSkills', () => {
 
     const skills = await loadSkills(root);
     expect(skills).toHaveLength(1);
-    expect(skills[0]!.body).toBe('---\nnot closed\nbody\n');
+    expect(skills[0]!.body).toBe('---\nnot closed\nbody');
   });
 
   test('accepts a lowercase skill.md filename', async () => {
@@ -244,5 +244,111 @@ describe('loadSkills', () => {
 
   test('is resilient to a missing cwd', async () => {
     expect(await loadSkills(join(root, 'does-not-exist'))).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* wave-2: paths, disable-model-invocation, live reload                */
+/* ------------------------------------------------------------------ */
+
+describe('skills wave-2', () => {
+  test('parses paths and disable-model-invocation frontmatter', async () => {
+    await write(
+      join(root, '.argonaut', 'skills', 'scoped', 'SKILL.md'),
+      [
+        '---',
+        'name: scoped',
+        'description: scoped skill',
+        'paths:',
+        '  - src/**/*.ts',
+        '  - docs/*.md',
+        'disable-model-invocation: true',
+        '---',
+        'body',
+      ].join('\n'),
+    );
+
+    const skills = await loadSkills(root);
+    expect(skills).toHaveLength(1);
+    expect(skills[0]!.paths).toEqual(['src/**/*.ts', 'docs/*.md']);
+    expect(skills[0]!.disableModelInvocation).toBe(true);
+  });
+
+  test('accepts alternate spellings: globs and no-model-invocation', async () => {
+    await write(
+      join(root, '.argonaut', 'skills', 'alt', 'SKILL.md'),
+      '---\nname: alt\nglobs: src/**\nno-model-invocation: yes\n---\nbody\n',
+    );
+
+    const skills = await loadSkills(root);
+    expect(skills[0]!.paths).toEqual(['src/**']);
+    expect(skills[0]!.disableModelInvocation).toBe(true);
+  });
+
+  test('omits paths/disableModelInvocation when absent', async () => {
+    await write(join(root, '.argonaut', 'skills', 'bare', 'SKILL.md'), '---\nname: bare\n---\nbody\n');
+
+    const skills = await loadSkills(root);
+    expect(skills[0]!.paths).toBeUndefined();
+    expect(skills[0]!.disableModelInvocation).toBeUndefined();
+  });
+
+  test('watchSkills reloads when a skill file changes', async () => {
+    const dir = join(root, '.argonaut', 'skills', 'live');
+    await write(join(dir, 'SKILL.md'), '---\nname: live\n---\nversion one\n');
+
+    const watcher = await watchSkills(root, { debounceMs: 10 });
+    try {
+      expect(watcher.current().map((s) => s.body)).toEqual(['version one']);
+
+      const changed = new Promise<Skill[]>((resolvePromise) => {
+        watcher.onChange((skills) => resolvePromise(skills));
+      });
+
+      await write(join(dir, 'SKILL.md'), '---\nname: live\n---\nversion two\n');
+      const updated = await changed;
+
+      expect(updated.map((s) => s.body)).toEqual(['version two']);
+      expect(watcher.current().map((s) => s.body)).toEqual(['version two']);
+    } finally {
+      await watcher.close();
+    }
+  });
+
+  test('watchSkills notices newly added skills', async () => {
+    const watcher = await watchSkills(root, { debounceMs: 10 });
+    try {
+      expect(watcher.current()).toEqual([]);
+
+      const changed = new Promise<Skill[]>((resolvePromise) => {
+        watcher.onChange((skills) => resolvePromise(skills));
+      });
+
+      await write(join(root, '.argonaut', 'skills', 'fresh', 'SKILL.md'), '---\nname: fresh\n---\nfresh body\n');
+      const updated = await changed;
+
+      expect(updated.map((s) => s.name)).toEqual(['fresh']);
+    } finally {
+      await watcher.close();
+    }
+  });
+
+  test('watchSkills onChange unsubscribe works', async () => {
+    const watcher = await watchSkills(root, { debounceMs: 10 });
+    try {
+      let calls = 0;
+      const off = watcher.onChange(() => {
+        calls++;
+      });
+      off();
+
+      await write(join(root, '.argonaut', 'skills', 'later', 'SKILL.md'), '---\nname: later\n---\nbody\n');
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(calls).toBe(0);
+      expect(watcher.current().map((s) => s.name)).toEqual(['later']);
+    } finally {
+      await watcher.close();
+    }
   });
 });

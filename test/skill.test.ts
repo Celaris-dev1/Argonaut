@@ -6,6 +6,9 @@
  * owns). The tool context is a hand-rolled stub for the same reason.
  */
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
 import type { Tool, ToolCtx } from '../src/tools/interface';
 import {
@@ -143,10 +146,15 @@ describe('skill tool loading', () => {
     expect(out.spilledToFile).toBeUndefined();
   });
 
-  test('includes allowed tools and preferred model metadata', async () => {
+  test('includes allowed tools metadata', async () => {
+    const { tool } = toolWith(allSkills);
+    const out = await tool.execute({ id: 'review' }, ctx());
+    expect(out.text).toContain('Allowed tools: read, grep');
+  });
+
+  test('includes preferred model and fork metadata', async () => {
     const { tool } = toolWith(allSkills);
     const out = await tool.execute({ id: 'team/review' }, ctx());
-    expect(out.text).toContain('Allowed tools: read, grep');
     expect(out.text).toContain('Preferred model: anthropic/claude-sonnet-4');
     expect(out.text).toContain('Runs in a forked context.');
   });
@@ -227,6 +235,60 @@ describe('disable-model-invocation', () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Frontmatter sniffing for disable-model-invocation                    */
+/* ------------------------------------------------------------------ */
+
+describe('disable-model-invocation frontmatter', () => {
+  function skillDir(frontmatter: string): string {
+    const root = mkdtempSync(join(tmpdir(), 'argo-skill-'));
+    const dir = join(root, 'skill');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `---\n${frontmatter}\n---\n\nBody text.\n`);
+    return dir;
+  }
+
+  test('a SKILL.md with disable-model-invocation: true is refused', async () => {
+    const dir = skillDir('name: sniffed\ndisable-model-invocation: true');
+    try {
+      const { tool } = toolWith([{ name: 'sniffed', body: 'Body text.', dir }]);
+      const err = await rejection(tool.execute({ id: 'sniffed' }, ctx()));
+      expect(err.code).toBe(Codes.ToolFailed);
+      expect(err.message).toContain('disable-model-invocation');
+    } finally {
+      rmSync(join(dir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  test('a SKILL.md without the flag stays loadable', async () => {
+    const dir = skillDir('name: open\ndescription: fine');
+    try {
+      const { tool } = toolWith([{ name: 'open', body: 'Body text.', dir }]);
+      const out = await tool.execute({ id: 'open' }, ctx());
+      expect(out.text).toContain('Body text.');
+    } finally {
+      rmSync(join(dir, '..'), { recursive: true, force: true });
+    }
+  });
+
+  test('a missing SKILL.md is treated as enabled', async () => {
+    const { tool } = toolWith([{ name: 'ghost', body: 'ghost body', dir: '/nonexistent/skill' }]);
+    const out = await tool.execute({ id: 'ghost' }, ctx());
+    expect(out.text).toContain('ghost body');
+  });
+
+  test('an explicit userInvocable: true wins over the file', async () => {
+    const dir = skillDir('name: forced\ndisable-model-invocation: true');
+    try {
+      const { tool } = toolWith([{ name: 'forced', body: 'b', dir, userInvocable: true }]);
+      const out = await tool.execute({ id: 'forced' }, ctx());
+      expect(out.text).toContain('b');
+    } finally {
+      rmSync(join(dir, '..'), { recursive: true, force: true });
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ */
 /* Unknown skills                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -301,6 +363,13 @@ describe('argument substitution', () => {
     const { tool } = toolWith(allSkills);
     const out = await tool.execute({ id: 'review' }, ctx());
     expect(out.text).not.toContain('## Arguments');
+  });
+
+  test('a literal $100 is not treated as a positional placeholder', async () => {
+    const skill: SkillLike = { name: 'money', body: 'costs $100 total', dir: '/s' };
+    const { tool } = toolWith([skill]);
+    const out = await tool.execute({ id: 'money', args: 'x' }, ctx());
+    expect(out.text).toContain('costs $100 total');
   });
 
   test('array arguments are joined positionally', async () => {

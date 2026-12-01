@@ -68,6 +68,20 @@ function mergeStyle(base: Style, extra: InlineStyle, theme: Theme): Style {
   return s;
 }
 
+/** Index of the next single (non-doubled) `marker` at or after `from`. */
+function findSingleMarker(text: string, marker: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] !== marker) continue;
+    if (text[i + 1] === marker) {
+      i += 1; // skip the pair
+      continue;
+    }
+    if (i > 0 && text[i - 1] === marker) continue;
+    return i;
+  }
+  return -1;
+}
+
 /**
  * Parse inline markdown into styled spans. Handles `code`, **bold**, *italic*,
  * ~~strike~~, [text](url) and bare autolinks. Unmatched markers are emitted
@@ -112,9 +126,9 @@ export function parseInline(text: string, theme: Theme, base: Style = {}): MdSpa
       }
     }
 
-    // italic: *...* or _..._
+    // italic: *...* or _..._ (closing marker must not be part of a ** pair)
     if (ch === '*' || ch === '_') {
-      const end = text.indexOf(ch, i + 1);
+      const end = findSingleMarker(text, ch, i + 1);
       if (end !== -1 && end > i + 1) {
         flush({});
         const inner = text.slice(i + 1, end);
@@ -175,6 +189,7 @@ export function wrapSpans(spans: MdSpan[], width: number): MdLine[] {
   let curWidth = 0;
 
   const pushLine = (): void => {
+    trimTrailingSpace(cur);
     lines.push(cur);
     cur = [];
     curWidth = 0;
@@ -236,8 +251,23 @@ export function wrapSpans(spans: MdSpan[], width: number): MdLine[] {
     }
   }
 
+  trimTrailingSpace(cur);
   if (cur.length > 0 || lines.length === 0) lines.push(cur);
   return lines;
+}
+
+/** Strip trailing whitespace from the end of a line, dropping empty spans. */
+function trimTrailingSpace(line: MdLine): void {
+  while (line.length > 0) {
+    const last = line[line.length - 1]!;
+    const trimmed = last.text.replace(/\s+$/, '');
+    if (trimmed === last.text) break;
+    if (trimmed === '') line.pop();
+    else {
+      last.text = trimmed;
+      break;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -304,8 +334,6 @@ function renderCode(node: MdNode, width: number, theme: Theme): MdLine[] {
       innerWidth,
     );
     for (const w of wrapped) {
-      const text = w.map((s) => s.text).join('');
-      const padded = padTo(text, innerWidth);
       const spans: MdLine = [];
       // Re-emit spans, then pad the remainder with the code background.
       let used = 0;
@@ -317,7 +345,6 @@ function renderCode(node: MdNode, width: number, theme: Theme): MdLine[] {
       if (pad > 0) spans.push({ text: ' '.repeat(pad), style: { ...bg } });
       // Leading gutter keeps the block visually distinct.
       out.push([{ text: ' ', style: { ...bg } }, ...spans, { text: ' ', style: { ...bg } }]);
-      void padded;
     }
   }
   return out;

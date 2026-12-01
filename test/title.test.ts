@@ -8,7 +8,7 @@ import type { SessionStore } from '../src/storage/sessions';
 /* fakes                                                               */
 /* ------------------------------------------------------------------ */
 
-type Script = Array<{ text?: string; error?: string; hang?: boolean }>;
+type Script = Array<{ text?: string; error?: string; hang?: boolean; deaf?: boolean; finishError?: boolean }>;
 
 class FakeProvider implements Provider {
   readonly id = 'fake';
@@ -32,6 +32,11 @@ class FakeProvider implements Provider {
       });
       throw new Error('aborted');
     }
+    if (step?.deaf) {
+      // Ignores the abort signal entirely: only the caller's own deadline can
+      // rescue this call.
+      await new Promise<void>(() => {});
+    }
     if (step?.error) {
       yield { type: 'error', error: step.error };
       return;
@@ -42,7 +47,7 @@ class FakeProvider implements Provider {
       yield { type: 'text', text: step.text.slice(0, mid) };
       yield { type: 'text', text: step.text.slice(mid) };
     }
-    yield { type: 'done', finishReason: 'stop' };
+    yield { type: 'done', finishReason: step?.finishError ? 'error' : 'stop' };
   }
 }
 
@@ -140,7 +145,8 @@ describe('generateTitle', () => {
   test('falls back to the first user message when the provider errors', async () => {
     const s = store(conversation());
     const title = await generateTitle(SESSION, chain(new FakeProvider([{ error: 'boom' }])), s);
-    expect(title).toBe('The add() helper in src/math.ts returns a*b. Fix it');
+    expect(title.startsWith('The add() helper in src/math.ts returns a*b.')).toBe(true);
+    expect(title.length).toBeLessThanOrEqual(60);
     expect(s.renames).toHaveLength(1);
   });
 
@@ -170,8 +176,28 @@ describe('generateTitle', () => {
 
   test('aborts a hanging provider and falls back', async () => {
     const s = store(conversation());
-    const title = await generateTitle(SESSION, chain(new FakeProvider([{ hang: true }])), s);
+    const title = await generateTitle(SESSION, chain(new FakeProvider([{ hang: true }])), s, { timeoutMs: 25 });
     expect(title.startsWith('The add() helper')).toBe(true);
+  });
+
+  test('enforces the deadline even when the provider ignores the abort signal', async () => {
+    const s = store(conversation());
+    const title = await generateTitle(SESSION, chain(new FakeProvider([{ deaf: true }])), s, { timeoutMs: 25 });
+    expect(title.startsWith('The add() helper')).toBe(true);
+    expect(s.renames).toHaveLength(1);
+  });
+
+  test('treats a done delta with finishReason error as a failure', async () => {
+    const bad = new FakeProvider([{ text: 'garbage', finishError: true }]);
+    const good = new FakeProvider([{ text: 'Fix add helper' }]);
+    const title = await generateTitle(SESSION, [...chain(bad, 'fake/a'), ...chain(good, 'fake/b')], store(conversation()));
+    expect(title).toBe('Fix add helper');
+  });
+
+  test('builds the prompt message with a msg_ id from lib/id', async () => {
+    const provider = new FakeProvider([{ text: 'Fix add' }]);
+    await generateTitle(SESSION, chain(provider), store(conversation()));
+    expect(provider.requests[0]!.messages[0]!.id.startsWith('msg_')).toBe(true);
   });
 
   test('handles an empty session', async () => {

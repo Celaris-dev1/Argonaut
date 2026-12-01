@@ -113,13 +113,14 @@ function kwRe(words: string[], ci = false): RegExp {
 
 function buildLang(def: {
   name: string;
-  keywords: string[];
+  keywords: string | string[];
   lineComment?: string[];
   blockComment?: [string, string][];
   strings?: string[];
   ci?: boolean;
   extra?: Rule[];
 }): LangDef {
+  const words: string[] = typeof def.keywords === 'string' ? def.keywords.split(/\s+/).filter(Boolean) : def.keywords;
   const rules: Rule[] = [];
   // comments first
   for (const lc of def.lineComment ?? []) {
@@ -135,21 +136,21 @@ function buildLang(def: {
   for (const q of def.strings ?? []) {
     rules.push({ role: 'string', re: stringRe(q) });
   }
-  rules.push({ role: 'string', re: stringRe('`') });
+  rules.push({ role: 'string', re: /`(?:\\[\s\S]|[^\\`])*`?/y });
   // numbers
   rules.push({ role: 'number', re: /(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?n?)/y });
   // identifiers / keywords
-  const kw = kwRe(def.keywords, def.ci);
+  const kw = kwRe(words, def.ci);
   rules.push({ role: 'keyword', re: kw });
-  rules.push({ role: 'ident', re: /[A-Za-z_$][\w$]*/y });
   if (def.extra) rules.push(...def.extra);
+  rules.push({ role: 'ident', re: /[A-Za-z_$][\w$]*/y });
   // operators & punctuation
   rules.push({ role: 'op', re: /[+\-*/%=<>!&|^~?:]+/y });
   rules.push({ role: 'punct', re: /[{}()[\];,.@#\\]/y });
   return {
     name: def.name,
     rules,
-    keywords: def.keywords,
+    keywords: words,
     lineComment: def.lineComment,
     blockComment: def.blockComment,
     strings: def.strings,
@@ -196,7 +197,7 @@ const LANGS: Record<string, LangDef> = {
   typescript: buildLang({ name: 'typescript', keywords: TS_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ["'", '"'] }),
   javascript: buildLang({ name: 'javascript', keywords: JS_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ["'", '"'] }),
   python: buildLang({ name: 'python', keywords: PY_KEYWORDS, lineComment: ['#'], strings: ["'", '"'], extra: [{ role: 'op', re: /->/y }] }),
-  rust: buildLang({ name: 'rust', keywords: RUST_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"'], extra: [{ role: 'macro', re: /\b[a-z]\w*!/y } as unknown as Rule] }),
+  rust: buildLang({ name: 'rust', keywords: RUST_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"'], extra: [{ role: 'builtin', re: /\b[a-z]\w*!/y }] }),
   go: buildLang({ name: 'go', keywords: GO_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ["'", '"'] }),
   java: buildLang({ name: 'java', keywords: JAVA_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
   csharp: buildLang({ name: 'csharp', keywords: CS_KEYWORDS, lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
@@ -210,8 +211,8 @@ const LANGS: Record<string, LangDef> = {
   css: buildLang({ name: 'css', keywords: CSS_KEYWORDS, blockComment: [['/*', '*/']], strings: ['"', "'"] }),
   html: buildLang({ name: 'html', keywords: [], strings: ['"', "'"], extra: [] }),
   markdown: buildLang({ name: 'markdown', keywords: [], strings: [] }),
-  c: buildLang({ name: 'c', keywords: 'auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while NULL true false'.split(' '), lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
-  cpp: buildLang({ name: 'cpp', keywords: 'alignas alignof auto bool break case catch char class const constexpr continue decltype default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long mutable namespace new noexcept nullptr operator private protected public register return short signed sizeof static static_cast struct switch template this throw true try typedef typeid typename union unsigned using virtual void volatile while'.split(' '), lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
+  c: buildLang({ name: 'c', keywords: ('auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while NULL true false').split(' '), lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
+  cpp: buildLang({ name: 'cpp', keywords: ('alignas alignof auto bool break case catch char class const constexpr continue decltype default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long mutable namespace new noexcept nullptr operator private protected public register return short signed sizeof static static_cast struct switch template this throw true try typedef typeid typename union unsigned using virtual void volatile while').split(' '), lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
   swift: buildLang({ name: 'swift', keywords: 'associatedtype class deinit enum extension func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as any catch false is nil super self throw throws true try'.split(' '), lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
   kotlin: buildLang({ name: 'kotlin', keywords: 'as break class continue do else false for fun if in interface is null object return super this throw true try typealias val var when while by catch constructor delegate dynamic field file get import init param property receiver set where abstract actual annotation companion const crossinline data enum expect external final infix inline inner internal lateinit noinline open operator out override private protected public reified sealed suspend tailrec vararg'.split(' '), lineComment: ['//'], blockComment: [['/*', '*/']], strings: ['"', "'"] }),
   zig: buildLang({ name: 'zig', keywords: 'align allowzero and anyframe anytype asm async await break callconv catch comptime comptime_float comptime_int const continue defer else enum errdefer error export extern fn for if inline noalias nosuspend opaque or packed pub resume return linksection struct suspend switch test threadlocal try union unreachable usingnamespace var volatile while true false null undefined'.split(' '), lineComment: ['//'], strings: ['"', "'"] }),
@@ -272,7 +273,6 @@ function tokenize(code: string, lang: LangDef): Tok[] {
       const m = rule.re.exec(code);
       if (m && m[0].length > 0 && m.index === i) {
         let role = rule.role;
-        if (role === 'macro') role = 'builtin';
         // refine identifiers: function call vs type vs plain ident
         if (role === 'ident') {
           const word = m[0];
@@ -281,14 +281,14 @@ function tokenize(code: string, lang: LangDef): Tok[] {
           else if (/^[A-Z]/.test(word)) role = 'type';
           else role = 'ident';
         }
-        toks.push({ role, text: m[0] });
+        toks.push({ role, text: m[0]! });
         i += m[0].length;
         matched = true;
         break;
       }
     }
     if (!matched) {
-      toks.push({ role: 'plain', text: ch });
+      toks.push({ role: 'plain', text: ch! });
       i++;
     }
   }
@@ -299,19 +299,21 @@ function tokenize(code: string, lang: LangDef): Tok[] {
 // HTML/XML: tag-aware mini tokenizer
 function tokenizeHtml(code: string): Tok[] {
   const toks: Tok[] = [];
-  const re = /(<!--[\s\S]*?-->)|(<\/?)([A-Za-z][\w:.-]*)|([A-Za-z_][\w:.-]*)(=)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\/?>)|([^<]+)/g;
+  const re = /(<!--[\s\S]*?-->)|(<\/?)([A-Za-z][\w:.-]*)?|(\s*)([A-Za-z_][\w:.-]*)(=)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\/?>)|([^<\s][^<]*?(?=<|$))|(\s+)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) {
-    if (m[1]) toks.push({ role: 'comment', text: m[1] });
-    else if (m[3]) {
-      toks.push({ role: 'punct', text: m[2] });
-      toks.push({ role: 'tag', text: m[3] });
-    } else if (m[4]) {
-      toks.push({ role: 'attr', text: m[4] });
-      toks.push({ role: 'op', text: m[5] });
-      toks.push({ role: 'string', text: m[6] });
-    } else if (m[7]) toks.push({ role: 'punct', text: m[7] });
-    else if (m[8]) toks.push({ role: 'plain', text: m[8] });
+    if (m[1]) toks.push({ role: 'comment', text: m[1]! });
+    else if (m[2]) {
+      toks.push({ role: 'punct', text: m[2]! });
+      if (m[3]) toks.push({ role: 'tag', text: m[3]! });
+    } else if (m[5]) {
+      if (m[4]) toks.push({ role: 'plain', text: m[4]! });
+      toks.push({ role: 'attr', text: m[5]! });
+      toks.push({ role: 'op', text: m[6]! });
+      toks.push({ role: 'string', text: m[7]! });
+    } else if (m[8]) toks.push({ role: 'punct', text: m[8]! });
+    else if (m[9]) toks.push({ role: 'plain', text: m[9]! });
+    else if (m[10]) toks.push({ role: 'plain', text: m[10]! });
   }
   return toks;
 }
@@ -323,13 +325,13 @@ function tokenizeMarkdown(code: string): Tok[] {
     const line = rawLine;
     const h = /^(#{1,6}\s.*)$/.exec(line);
     if (h) {
-      toks.push({ role: 'keyword', text: h[1] });
+      toks.push({ role: 'keyword', text: h[1]! });
       toks.push({ role: 'plain', text: '\n' });
       continue;
     }
     const fence = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
-      toks.push({ role: 'punct', text: fence[1] + fence[2] });
+      toks.push({ role: 'punct', text: (fence[1] ?? '') + (fence[2] ?? '') });
       if (fence[3]) toks.push({ role: 'type', text: fence[3] });
       toks.push({ role: 'plain', text: '\n' });
       continue;
@@ -339,17 +341,17 @@ function tokenizeMarkdown(code: string): Tok[] {
     let m: RegExpExecArray | null;
     while ((m = re.exec(line)) !== null) {
       if (m.index > last) toks.push({ role: 'plain', text: line.slice(last, m.index) });
-      if (m[1]) toks.push({ role: 'string', text: m[1] });
-      else if (m[2] || m[3]) toks.push({ role: 'keyword', text: m[2] ?? m[3] });
-      else if (m[4] || m[5]) toks.push({ role: 'type', text: m[4] ?? m[5] });
-      else if (m[6]) toks.push({ role: 'func', text: m[6] });
+      if (m[1]) toks.push({ role: 'string', text: m[1]! });
+      else if (m[2] || m[3]) toks.push({ role: 'keyword', text: (m[2] ?? m[3])! });
+      else if (m[4] || m[5]) toks.push({ role: 'type', text: (m[4] ?? m[5])! });
+      else if (m[6]) toks.push({ role: 'func', text: m[6]! });
       last = m.index + m[0].length;
     }
     if (last < line.length) toks.push({ role: 'plain', text: line.slice(last) });
     toks.push({ role: 'plain', text: '\n' });
   }
   // trim trailing newline token duplication
-  if (toks.length && toks[toks.length - 1].text === '\n' && code.endsWith('\n')) {
+  if (toks.length && toks[toks.length - 1]!.text === '\n' && code.endsWith('\n')) {
     // keep — matches other tokenizers' behavior of preserving structure
   }
   return toks;
@@ -361,34 +363,48 @@ function tokenizeCss(code: string): Tok[] {
   const re = /(\/\*[\s\S]*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|([.#]?[A-Za-z_][\w-]*(?=\s*\{))|([\w-]+)(?=\s*:)|(-?\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|fr|deg)?)|([{}:;,()])|(\s+|.)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) {
-    if (m[1]) toks.push({ role: 'comment', text: m[1] });
-    else if (m[2]) toks.push({ role: 'string', text: m[2] });
-    else if (m[3]) toks.push({ role: 'tag', text: m[3] });
-    else if (m[4]) toks.push({ role: 'attr', text: m[4] });
-    else if (m[5]) toks.push({ role: 'number', text: m[5] });
-    else if (m[6]) toks.push({ role: 'punct', text: m[6] });
-    else if (m[7]) toks.push({ role: 'plain', text: m[7] });
+    if (m[1]) toks.push({ role: 'comment', text: m[1]! });
+    else if (m[2]) toks.push({ role: 'string', text: m[2]! });
+    else if (m[3]) toks.push({ role: 'tag', text: m[3]! });
+    else if (m[4]) toks.push({ role: 'attr', text: m[4]! });
+    else if (m[5]) toks.push({ role: 'number', text: m[5]! });
+    else if (m[6]) toks.push({ role: 'punct', text: m[6]! });
+    else if (m[7]) toks.push({ role: 'plain', text: m[7]! });
   }
   return toks;
 }
 
 // Shell: strings, variables, comments
+// Shell: strings, variables, comments
 function tokenizeShell(code: string): Tok[] {
   const toks: Tok[] = [];
-  const re = /(#.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\$\{[^}]*\}|\$\w+|\$[?$#@!*0-9])|(\b(?:bash_keywords)\b)|(\s+|.)/gm;
-  const kw = LANGS['bash'].keywords;
+  const kw: string[] = LANGS['bash']!.keywords;
+  const kwAlt = kw.map(escapeRe).join("|");
+  const re = new RegExp(
+    "(#.*$)|(\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*')|(\\$\\{[^}]*\\}|\\$\\w+|\\$[?$#@!*0-9])|\\b(" + kwAlt + ")\\b|(\\s+)|([^\\s#\"'\\$]+)",
+    "gm",
+  );
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) {
-    if (m[1]) toks.push({ role: 'comment', text: m[1] });
-    else if (m[2]) toks.push({ role: 'string', text: m[2] });
-    else if (m[3]) toks.push({ role: 'builtin', text: m[3] });
-    else if (m[4]) {
-      const word = m[4];
-      toks.push({ role: kw.includes(word) ? 'keyword' : 'plain', text: word });
-    } else if (m[5]) {
-      const chunk = m[5];
-      if (/^\s+$/.test(chunk)) toks.push({ role: 'plain', text: chunk });
-      else if (/[|&;<>()$`\\]/.test(chunk)) toks.push({ role: 'op', text: chunk });
+    if (m[1]) toks.push({ role: 'comment', text: m[1]! });
+    else if (m[2]) {
+      const q = m[2];
+      if (q[0] === '"') {
+        const parts = q.split(/(\$\{[^}]*\}|\$\w+|\$[?$#@!*0-9])/);
+        for (const part of parts) {
+          if (!part) continue;
+          if (/^\$/.test(part)) toks.push({ role: 'builtin', text: part });
+          else toks.push({ role: 'string', text: part });
+        }
+      } else {
+        toks.push({ role: 'string', text: q });
+      }
+    } else if (m[3]) toks.push({ role: 'builtin', text: m[3]! });
+    else if (m[4]) toks.push({ role: 'keyword', text: m[4]! });
+    else if (m[5]) toks.push({ role: 'plain', text: m[5]! });
+    else if (m[6]) {
+      const chunk = m[6];
+      if (/[|&;<>()`\\]/.test(chunk)) toks.push({ role: 'op', text: chunk });
       else toks.push({ role: 'plain', text: chunk });
     }
   }
@@ -429,7 +445,7 @@ function toLines(toks: Tok[], theme: Theme): Line[] {
         lines.push(cur);
         cur = [];
       }
-      if (parts[k]) cur.push({ text: parts[k], style: styleFor(theme, t.role) });
+      if (parts[k]) cur.push({ text: parts[k]!, style: styleFor(theme, t.role) });
     }
   }
   lines.push(cur);

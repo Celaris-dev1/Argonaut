@@ -186,6 +186,16 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
   }
   if (current.length) hunks.push(current);
 
+  // Trim leading/trailing context runs to CONTEXT lines (standard unified diff).
+  for (const hunk of hunks) {
+    let lead = 0;
+    while (lead < hunk.length && hunk[lead].type === 'equal') lead++;
+    if (lead > CONTEXT) hunk.splice(0, lead - CONTEXT);
+    let trail = 0;
+    while (trail < hunk.length && hunk[hunk.length - 1 - trail].type === 'equal') trail++;
+    if (trail > CONTEXT) hunk.splice(hunk.length - (trail - CONTEXT), trail - CONTEXT);
+  }
+
   // Line numbers per op.
   const lineNoOf = (() => {
     let o = 0;
@@ -238,17 +248,43 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
       while (k < hunk.length && hunk[k].type === 'delete') dels.push(hunk[k++]);
       while (k < hunk.length && hunk[k].type === 'insert') ins.push(hunk[k++]);
       const pairs = Math.max(dels.length, ins.length);
-      for (let p = 0; p < pairs; p++) {
-        const d = dels[p];
-        const insOp = ins[p];
-        if (d && insOp) {
-          const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
-          out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
-          out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
-        } else if (d) {
-          out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old });
-        } else if (insOp) {
-          out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new });
+      if (opts.split) {
+        // Side-by-side: interleave each delete with its paired insert so a
+        // renderer can place them on the same visual row.
+        for (let p = 0; p < pairs; p++) {
+          const d = dels[p];
+          const insOp = ins[p];
+          if (d && insOp) {
+            const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
+            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
+            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
+          } else if (d) {
+            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old });
+          } else if (insOp) {
+            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new });
+          }
+        }
+      } else {
+        // Unified: all deletions first, then all additions (standard format).
+        for (let p = 0; p < pairs; p++) {
+          const d = dels[p];
+          const insOp = ins[p];
+          if (d && insOp) {
+            const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
+            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
+          } else if (d) {
+            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old });
+          }
+        }
+        for (let p = 0; p < pairs; p++) {
+          const d = dels[p];
+          const insOp = ins[p];
+          if (d && insOp) {
+            const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
+            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
+          } else if (insOp) {
+            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new });
+          }
         }
       }
     }

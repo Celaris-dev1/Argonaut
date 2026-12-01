@@ -268,6 +268,12 @@ export interface FindState {
   matches: FindMatch[];
   /** Index into `matches`, or -1 when there are none. */
   current: number;
+  /**
+   * True once the user has pressed Enter: from then on `n`/`N` navigate
+   * matches instead of being typed into the query. Typing any other
+   * character returns to editing.
+   */
+  committed: boolean;
 }
 
 /**
@@ -278,7 +284,13 @@ export interface FindState {
  * where to scroll.
  */
 export class FindOverlay {
-  private state: FindState = { open: false, query: '', matches: [], current: -1 };
+  private state: FindState = {
+    open: false,
+    query: '',
+    matches: [],
+    current: -1,
+    committed: false,
+  };
   private lines: string[] = [];
 
   /** Replace the searchable text (already wrapped to display width). */
@@ -297,6 +309,12 @@ export class FindOverlay {
     this.state.query = '';
     this.state.matches = [];
     this.state.current = -1;
+    this.state.committed = false;
+  }
+
+  /** True once Enter has been pressed (n/N now navigate). */
+  isCommitted(): boolean {
+    return this.state.committed;
   }
 
   isOpen(): boolean {
@@ -323,6 +341,7 @@ export class FindOverlay {
   /** Case-insensitive substring search across all lines. */
   search(query: string): FindMatch[] {
     this.state.query = query;
+    this.state.committed = false;
     const matches: FindMatch[] = [];
     if (query.length > 0) {
       const needle = query.toLowerCase();
@@ -385,11 +404,28 @@ export class FindOverlay {
       this.close();
       return true;
     }
-    if (e.key === 'enter' || (e.key === 'n' && has('ctrl'))) {
+    if (e.key === 'enter') {
+      this.state.committed = true;
+      this.next();
+      return true;
+    }
+    if (e.key === 'n' && has('ctrl')) {
+      this.state.committed = true;
       this.next();
       return true;
     }
     if (e.key === 'p' && has('ctrl')) {
+      this.state.committed = true;
+      this.prev();
+      return true;
+    }
+    // Vim-style navigation, only after the query has been committed with
+    // Enter — otherwise `n` and `N` are ordinary query characters.
+    if (this.state.committed && e.key === 'n' && !has('ctrl') && !has('alt')) {
+      this.next();
+      return true;
+    }
+    if (this.state.committed && e.key === 'N' && !has('ctrl') && !has('alt')) {
       this.prev();
       return true;
     }
@@ -431,7 +467,7 @@ export class TranscriptView {
   rect: TranscriptRect = { x: 0, y: 0, w: 0, h: 0 };
   visible = false;
 
-  private messages: Message[] = [];
+  private msgs: Message[] = [];
   private opts: Required<TranscriptOptions>;
   private scrollTop = 0;
   private width = 0;
@@ -451,23 +487,23 @@ export class TranscriptView {
   /* ---- data ---- */
 
   setMessages(messages: Message[]): void {
-    this.messages = messages.slice();
+    this.msgs = messages.slice();
     this.dirty = true;
   }
 
   messages(): Message[] {
-    return this.messages.slice();
+    return this.msgs.slice();
   }
 
   append(m: Message): void {
-    this.messages.push(m);
+    this.msgs.push(m);
     this.dirty = true;
   }
 
   update(m: Message): void {
-    const idx = this.messages.findIndex((x) => x.id === m.id);
-    if (idx >= 0) this.messages[idx] = m;
-    else this.messages.push(m);
+    const idx = this.msgs.findIndex((x) => x.id === m.id);
+    if (idx >= 0) this.msgs[idx] = m;
+    else this.msgs.push(m);
     this.dirty = true;
   }
 
@@ -556,7 +592,7 @@ export class TranscriptView {
     this.width = width;
     this.dirty = false;
 
-    const lines = flattenMessages(this.messages);
+    const lines = flattenMessages(this.msgs);
     const wrapped: string[] = [];
     const kinds: TranscriptLineKind[] = [];
     const ids: Array<string | undefined> = [];
@@ -634,15 +670,10 @@ export class TranscriptView {
         }
         return false;
       case 'n':
-        if (this.find.isOpen()) {
-          this.find.next();
-          this.jumpToCurrentMatch();
-          return true;
-        }
-        return false;
       case 'N':
         if (this.find.isOpen()) {
-          this.find.prev();
+          if (has('shift') || e.key === 'N') this.find.prev();
+          else this.find.next();
           this.jumpToCurrentMatch();
           return true;
         }

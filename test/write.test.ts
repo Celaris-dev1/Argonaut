@@ -4,37 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The write tool only has one runtime dependency (`../core/errors`); stub it so
-// this test is self-contained even when sibling modules are still in flight.
-mock.module('../src/core/errors', () => {
-  class ArgoError extends Error {
-    constructor(
-      public code: string,
-      message: string,
-      public cause?: unknown,
-    ) {
-      super(message);
-      this.name = 'ArgoError';
-    }
-  }
-  return {
-    ArgoError,
-    Codes: {
-      ConfigInvalid: 'config.invalid',
-      ProviderHttp: 'provider.http',
-      ProviderStreamCut: 'provider.stream_cut',
-      ProviderAuth: 'provider.auth',
-      PermissionDenied: 'permission.denied',
-      BudgetExceeded: 'budget.exceeded',
-      TurnLimit: 'turn_limit.exceeded',
-      ToolFailed: 'tool.failed',
-      StaleFile: 'tool.stale_file',
-      Abort: 'abort',
-    },
-  };
-});
-
-const { writeTool } = await import('../src/tools/write');
+const { writeTool } = await import('../src/tools/write.ts');
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -84,7 +54,7 @@ describe('write tool metadata', () => {
     expect(writeTool.isReadOnly).toBe(false);
     expect(writeTool.schema.type).toBe('object');
     expect(writeTool.schema.required).toEqual(['path', 'content']);
-    expect(Object.keys(writeTool.schema.properties)).toEqual(['path', 'content']);
+    expect(Object.keys(writeTool.schema.properties as Record<string, unknown>)).toEqual(['path', 'content']);
   });
 });
 
@@ -122,6 +92,16 @@ describe('write tool creation', () => {
     await writeTool.execute({ path: 'a.txt', content: 'abc' }, ctx);
 
     expect(sessions.store.get(join(dir, 'a.txt'))).toBe(sha256('abc'));
+  });
+
+  test('records the hash under both absolute and relative keys', async () => {
+    const sessions = makeSessions();
+    const ctx = makeCtx(dir, sessions);
+
+    await writeTool.execute({ path: 'sub/keys.txt', content: 'k' }, ctx);
+
+    expect(sessions.store.get(join(dir, 'sub/keys.txt'))).toBe(sha256('k'));
+    expect(sessions.store.get('sub/keys.txt')).toBe(sha256('k'));
   });
 
   test('treats paths literally (no shell expansion)', async () => {

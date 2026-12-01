@@ -264,6 +264,14 @@ describe('headlessMain — config and flags', () => {
     expect(h.calls.loadInstructions).toBe(1);
     expect(h.calls.loadSkills).toBe(1);
     expect(h.calls.loadCommands).toBe(1);
+    expect(h.calls.runLoop[0].instructions).toEqual(['INSTR']);
+  });
+
+  test('--bare sends no instructions to the loop', async () => {
+    const h = makeHarness();
+    await headlessMain(args({ bare: true }), h.deps);
+    expect(h.calls.runLoop[0].instructions).toEqual([]);
+    expect(h.calls.runLoop[0].skills).toEqual([]);
   });
 
   test('--add-dir is resolved and stored on the config', async () => {
@@ -322,12 +330,23 @@ describe('headlessMain — config and flags', () => {
 });
 
 describe('headlessMain — system prompt variants', () => {
-  test('inline system prompt and append are collected', async () => {
+  test('inline system prompt and append lead the instruction list', async () => {
     const h = makeHarness();
     await headlessMain(args({ systemPrompt: 'SYS', appendSystemPrompt: 'APP' }), h.deps);
-    expect(h.calls.runLoop[0].cfg.config).toBeDefined();
-    // instructions are assembled by the loop's context builder; assert via loadInstructions count
-    expect(h.calls.loadInstructions).toBe(1);
+    expect(h.calls.runLoop[0].instructions).toEqual(['SYS', 'APP', 'INSTR']);
+  });
+
+  test('system prompt file replaces the inline prompt but keeps the append', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'argo-run-'));
+    try {
+      const file = join(dir, 'sys.md');
+      await writeFile(file, 'FROM FILE', 'utf8');
+      const h = makeHarness();
+      await headlessMain(args({ systemPrompt: 'IGNORED', systemPromptFile: file, appendSystemPrompt: 'APP' }), h.deps);
+      expect(h.calls.runLoop[0].instructions).toEqual(['IGNORED', 'APP', 'INSTR']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test('system prompt file is read', async () => {

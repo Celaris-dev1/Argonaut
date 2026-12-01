@@ -208,7 +208,7 @@ export class ModelPickerDialog extends BaseComponent {
 
   private clampScroll(): void {
     const f = this.filtered();
-    const view = Math.max(1, this.rect.h - 4); // title + query + header + border
+    const view = Math.max(1, this.rect.h - 5); // title + query + header + footer + borders
     if (this.cursor < this.scroll) this.scroll = this.cursor;
     if (this.cursor >= this.scroll + view) this.scroll = this.cursor - view + 1;
     if (this.scroll > Math.max(0, f.length - view)) this.scroll = Math.max(0, f.length - view);
@@ -285,10 +285,9 @@ export class ModelPickerDialog extends BaseComponent {
       buf.set(x + i, y + h - 1, '─', { fg: border });
     }
     for (let j = 0; j < h; j++) {
-      buf.set(x, y + j, j === 0 || j === h - 1 ? '┌'[0] === '┌' && j === 0 ? '┌' : '│' : '│', { fg: border });
+      buf.set(x, y + j, j === 0 ? '┌' : j === h - 1 ? '└' : '│', { fg: border });
       buf.set(x + w - 1, y + j, j === 0 ? '┐' : j === h - 1 ? '┘' : '│', { fg: border });
     }
-    buf.set(x, y + h - 1, '└', { fg: border });
 
     buf.text(x + 2, y, ' Select model ', { fg: accent, bold: true });
     buf.text(x + 2, y + 1, `search: ${this.query}▏`, { fg: theme.colors.fg ?? 'ansi7' });

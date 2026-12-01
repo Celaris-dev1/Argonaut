@@ -42,7 +42,7 @@ const GOLDEN: Golden[] = [
   { raw: '+', want: '+' },
   { raw: '[', want: '[' },
   { raw: ']', want: ']' },
-  { raw: '{', want: '}' },
+  { raw: '{', want: '{' },
   { raw: '}', want: '}' },
   { raw: '\\', want: '\\' },
   { raw: '|', want: '|' },

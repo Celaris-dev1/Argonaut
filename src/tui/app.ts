@@ -55,6 +55,7 @@ export class App {
   private pendingSeq: KeyEvent[] = []
   private leaderTimer: ReturnType<typeof setTimeout> | null = null
   private quitResolve: (() => void) | null = null
+  private quitRequested = false
   private exitCode = 0
   private dataOff: (() => void) | null = null
   private resizeOff: (() => void) | null = null
@@ -72,6 +73,12 @@ export class App {
     this.caps = caps
     this.tui = tui
     this.deps = deps as AppDeps
+    this.dataOff = this.term.onData((d) => {
+      for (const e of this.deps.parseKeys(d)) this.handleKey(e)
+    })
+    this.resizeOff = this.term.onResize(() => {
+      this.dirty = true
+    })
   }
 
   // ---- lifecycle -----------------------------------------------------------
@@ -80,18 +87,9 @@ export class App {
     if (!this.deps) this.deps = await loadDefaultDeps()
     this.running = true
     await this.term.enter()
-    this.dataOff = this.term.onData((d) => {
-      for (const e of this.deps.parseKeys(d)) this.handleKey(e)
-    })
-    this.resizeOff = this.term.onResize(() => {
-      this.dirty = true
-    })
     this.frameTimer = setInterval(() => this.tick(), 16)
-    if (this.quitResolve) {
+    if (this.quitRequested) {
       // quit() was called before run(); resolve immediately
-      const res = this.quitResolve
-      this.quitResolve = null
-      res()
     } else {
       await new Promise<void>((res) => {
         this.quitResolve = res
@@ -107,6 +105,7 @@ export class App {
 
   quit(code = 0): void {
     this.exitCode = code
+    this.quitRequested = true
     const res = this.quitResolve
     this.quitResolve = null
     res?.()

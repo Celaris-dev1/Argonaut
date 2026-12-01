@@ -111,7 +111,9 @@ describe('ui-router', () => {
     const r = new Router()
     r.pushScreen('chat', makeComp('a'), { id: 'a', focused: true })
     r.pushScreen('chat', makeComp('b'), { id: 'b' })
-    expect(r.focused()?.id).toBe('b') // replace-style push focuses top
+    expect(r.focused()?.id).toBe('a') // screens don't steal focus by default
+    r.focus('b')
+    expect(r.focused()?.id).toBe('b')
     r.focus('a')
     expect(r.focused()?.id).toBe('a')
   })

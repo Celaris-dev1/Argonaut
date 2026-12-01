@@ -81,8 +81,10 @@ export class Router {
 
   /** Internal: push a pre-built entry, taking focus. */
   private pushEntry(entry: RouteEntry): RouteEntry {
-    const prevFocus = this.focused()
-    if (prevFocus) prevFocus.focused = false
+    if (entry.focused) {
+      const prevFocus = this.focused()
+      if (prevFocus) prevFocus.focused = false
+    }
     this.stack.push(entry)
     this.emit({ type: 'push', entry, focus: entry })
     return entry
@@ -210,13 +212,10 @@ export class Router {
   private restoreFocus(): RouteEntry | undefined {
     // Focus returns to the topmost remaining entry that was focused before,
     // else the topmost screen.
-    for (let i = this.stack.length - 1; i >= 0; i--) {
-      if (this.stack[i].kind === 'screen' || this.stack[i].focused) {
-        for (const e of this.stack) e.focused = e === this.stack[i]
-        return this.stack[i]
-      }
-    }
-    return undefined
+    if (this.stack.length === 0) return undefined
+    const top = this.stack[this.stack.length - 1]
+    for (const e of this.stack) e.focused = e === top
+    return top
   }
 
   private settle(id: string, value: unknown): void {

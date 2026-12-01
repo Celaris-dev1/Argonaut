@@ -120,8 +120,8 @@ export function buildShellToolCtx(host: ShellModeHost): ToolCtx {
     permissions: host.permissions,
     config: host.config,
     bus: host.bus,
-    snapshot: host.snapshot,
-    sessions: host.sessions as ToolCtx['sessions'],
+    snapshot: host.snapshot as unknown as ToolCtx['snapshot'],
+    sessions: host.sessions as unknown as ToolCtx['sessions'],
   };
 }
 
@@ -175,6 +175,13 @@ export class ShellMode {
         error: { code: Codes.ToolFailed, message: 'shell mode: empty command' },
       };
       this.host.print?.('shell mode: empty command');
+      const message = this.contextMessage('', result);
+      try {
+        await this.host.sessions.appendMessage(message);
+      } catch {
+        /* persistence is best-effort */
+      }
+      this.host.appendContext(message);
       return result;
     }
 

@@ -313,6 +313,24 @@ describe('draftAgentsMd', () => {
     expect(draft.markdown).not.toContain('noise');
   });
 
+  test('honours an abort signal', async () => {
+    await makeRepo();
+    const analysis = await analyzeRepo(root);
+    // A provider that never emits: only the abort can settle the call.
+    const silent: PromptClient = {
+      bus: new EventBus(),
+      prompt: async () => {},
+    };
+    const controller = new AbortController();
+    const pending = draftAgentsMd(analysis, silent, {
+      sessionId: 'ses_abort',
+      signal: controller.signal,
+      timeoutMs: 5_000,
+    });
+    controller.abort();
+    await expect(pending).rejects.toThrow('aborted');
+  });
+
   test('generateAgentsMd wires analysis and drafting together', async () => {
     await makeRepo();
     const provider = new FakeProvider([{ text: '# widget\n\n## Commands\n- `bun test`\n' }]);

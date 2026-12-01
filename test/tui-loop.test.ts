@@ -83,6 +83,7 @@ class FakeClient implements RunLoopClient {
     this.bus.emit('message.start', { sessionId, messageId, role: 'assistant' });
 
     let acc = '';
+    const pendingCalls: string[] = [];
     for await (const delta of this.provider.stream({ text, images: images ?? [] })) {
       if (delta.type === 'text') {
         acc += delta.text ?? '';
@@ -99,6 +100,7 @@ class FakeClient implements RunLoopClient {
           input: {},
         };
         this.bus.emit('message.part', { sessionId, messageId, part });
+        pendingCalls.push(delta.callId ?? 'call_1');
         this.bus.emit('tool.start', {
           sessionId,
           callId: delta.callId ?? 'call_1',
@@ -106,6 +108,15 @@ class FakeClient implements RunLoopClient {
           input: {},
         });
       } else if (delta.type === 'done') {
+        for (const callId of pendingCalls) {
+          this.bus.emit('tool.end', {
+            sessionId,
+            callId,
+            output: { text: 'ok' },
+            isError: false,
+            durationMs: 1,
+          });
+        }
         this.bus.emit('message.end', { sessionId, messageId, usage: USAGE, costUsd: 0.001 });
       } else if (delta.type === 'error') {
         throw new Error(delta.error ?? 'provider error');
@@ -189,6 +200,11 @@ function setup(opts: { sessionId?: string } = {}): {
   const host = new RecordingHost();
   const loop = new TuiRunLoop(client, host, opts);
   return { client, host, loop };
+}
+
+/** Let pending microtasks (session creation, prompt start) settle. */
+async function flush(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
 /* ------------------------------------------------------------------ */
@@ -278,6 +294,7 @@ describe('TuiRunLoop — steering', () => {
 
     const turn = loop.submit('first');
     expect(loop.isBusy()).toBe(true);
+    await flush();
 
     await loop.submit('second thought');
 
@@ -310,6 +327,7 @@ describe('TuiRunLoop — queueing', () => {
     const release = client.provider.gate('first');
 
     const turn = loop.submit('first');
+    await flush();
     loop.queue('next please');
 
     expect(loop.queued()).toEqual(['next please']);
@@ -331,6 +349,7 @@ describe('TuiRunLoop — queueing', () => {
     const release = client.provider.gate('a');
 
     const turn = loop.submit('a');
+    await flush();
     loop.queue('b');
     loop.queue('c');
     expect(loop.queued()).toEqual(['b', 'c']);
@@ -342,10 +361,26 @@ describe('TuiRunLoop — queueing', () => {
     expect(prompts).toEqual(['a', 'b', 'c']);
   });
 
-  test('Up retrieves the most recently queued message', () => {
-    const { host, loop } = setup({ sessionId: 'ses_1' });
+  test('queueing while idle starts the turn immediately', async () => {
+    const { client, loop } = setup({ sessionId: 'ses_1' });
+    loop.queue('deferred');
+    await flush();
+    await flush();
+
+    expect(client.calls.filter((c) => c.kind === 'prompt').map((c) => c.text)).toEqual([
+      'deferred',
+    ]);
+    expect(loop.queued()).toEqual([]);
+  });
+
+  test('Up retrieves the most recently queued message', async () => {
+    const { client, host, loop } = setup({ sessionId: 'ses_1' });
+    const release = client.provider.gate('turn');
 
     expect(loop.retrieveQueued()).toBeNull();
+
+    const turn = loop.submit('turn');
+    await flush();
 
     loop.queue('one');
     loop.queue('two');
@@ -355,6 +390,9 @@ describe('TuiRunLoop — queueing', () => {
     expect(loop.retrieveQueued()).toBe('one');
     expect(loop.retrieveQueued()).toBeNull();
     expect(host.queuedSnapshots.at(-1)).toEqual([]);
+
+    release();
+    await turn;
   });
 
   test('a retrieved message is not delivered as a turn', async () => {
@@ -362,6 +400,7 @@ describe('TuiRunLoop — queueing', () => {
     const release = client.provider.gate('start');
 
     const turn = loop.submit('start');
+    await flush();
     loop.queue('scratch that');
     expect(loop.retrieveQueued()).toBe('scratch that');
 
@@ -383,6 +422,7 @@ describe('TuiRunLoop — interrupt', () => {
     const release = client.provider.gate('slow');
 
     const turn = loop.submit('slow');
+    await flush();
     loop.cancel();
 
     expect(client.calls).toContainEqual({ kind: 'interrupt', sessionId: 'ses_1' });
@@ -402,6 +442,7 @@ describe('TuiRunLoop — interrupt', () => {
     const release = client.provider.gate('a');
 
     const turn = loop.submit('a');
+    await flush();
     loop.queue('b');
     loop.cancel();
     release();

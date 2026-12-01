@@ -115,9 +115,14 @@ describe('ModelPickerDialog', () => {
   test('arrow keys move cursor; enter picks that model', () => {
     const { d, picked } = open();
     d.onKey(key('down'));
-    d.onKey(key('down'));
     d.onKey(key('enter'));
     expect(picked).toEqual(['anthropic/claude-haiku-4-5']);
+
+    const second = open();
+    second.d.onKey(key('down'));
+    second.d.onKey(key('down'));
+    second.d.onKey(key('enter'));
+    expect(second.picked).toEqual(['openai/gpt-5']);
   });
 
   test('esc dismisses with null result', async () => {
@@ -132,9 +137,11 @@ describe('ModelPickerDialog', () => {
     const { d } = open();
     d.onKey(charKey('g'));
     d.onKey(charKey('p'));
-    expect(d.filtered().length).toBe(2);
+    expect(d.filtered().length).toBe(1); // 'gp' -> gpt-5
     d.onKey(key('backspace'));
-    expect(d.filtered().length).toBe(4); // 'g' matches gpt-5* and ollama3? no — only gpt models
+    expect(d.filtered().length).toBe(1); // 'g' -> gpt-5 only
+    d.onKey(key('backspace'));
+    expect(d.filtered().length).toBe(4); // empty query -> all
   });
 
   test('F2 cycles recent models', () => {
@@ -164,7 +171,7 @@ describe('ModelPickerDialog', () => {
     expect(all).toContain('claude-sonnet-4-5');
     expect(all).toContain('200k');
     expect(all).toContain('$3/$15');
-    expect(all).toContain('TVRA');
+    expect(all).toContain('TV-A');
     expect(all).toContain('free'); // ollama zero-cost
     expect(all).toContain('F2 recent');
   });

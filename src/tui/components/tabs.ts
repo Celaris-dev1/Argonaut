@@ -146,7 +146,8 @@ export class TabBar {
     if (this.tabs.length < 2) return;
     const i = this.tabs.findIndex((t) => t.id === this.active);
     const next = (i + dir + this.tabs.length) % this.tabs.length;
-    this.activate(this.tabs[next].id);
+    const target = this.tabs[next];
+    if (target) this.activate(target.id);
   }
 
   tabsList(): TabInfo[] {

@@ -38,6 +38,21 @@ export interface KeychainLike {
 /** Service name used for every provider credential stored in the keychain. */
 export const KEYCHAIN_SERVICE = 'argonaut';
 
+/**
+ * Keychain account names. These mirror the canonical scheme written by
+ * `argonaut auth login` (src/cli/auth.ts) so a credential stored by the CLI is
+ * immediately visible to adapters through this module:
+ *
+ *   - `provider:<id>` → raw API key
+ *   - `oauth:<id>`    → JSON OAuth token bundle
+ *
+ * Older adapters used the bare provider id / `<id>:oauth`; reads fall back to
+ * those names so nothing regresses.
+ */
+export function apiKeyAccount(provider: string): string {
+  return `provider:${provider}`;
+}
+
 // ---------------------------------------------------------------------------
 // API key resolution
 // ---------------------------------------------------------------------------
@@ -112,11 +127,13 @@ export async function resolveApiKey(opts: ResolveApiKeyOptions): Promise<Resolve
   const env = opts.env ?? (typeof process !== 'undefined' ? process.env : {});
 
   if (keychain) {
-    try {
-      const stored = await keychain.get(KEYCHAIN_SERVICE, provider);
-      if (nonEmpty(stored)) return { key: stored.trim(), source: 'keychain' };
-    } catch {
-      // Keychain unavailable — fall through to env/config.
+    for (const account of [apiKeyAccount(provider), provider]) {
+      try {
+        const stored = await keychain.get(KEYCHAIN_SERVICE, account);
+        if (nonEmpty(stored)) return { key: stored.trim(), source: 'keychain' };
+      } catch {
+        // Keychain unavailable — fall through to env/config.
+      }
     }
   }
 
@@ -152,11 +169,12 @@ export async function storeApiKey(keychain: KeychainLike, provider: string, key:
   if (!nonEmpty(key)) {
     throw new ArgoError(Codes.ProviderAuth, `Refusing to store an empty API key for "${provider}".`);
   }
-  await keychain.set(KEYCHAIN_SERVICE, provider, key.trim());
+  await keychain.set(KEYCHAIN_SERVICE, apiKeyAccount(provider), key.trim());
 }
 
 /** Remove a stored credential for `provider`. Missing entries are a no-op. */
 export async function deleteApiKey(keychain: KeychainLike, provider: string): Promise<void> {
+  await keychain.delete(KEYCHAIN_SERVICE, apiKeyAccount(provider));
   await keychain.delete(KEYCHAIN_SERVICE, provider);
 }
 
@@ -295,6 +313,8 @@ export interface PollOptions {
   onPending?: (attempt: number) => void;
   /** Injectable clock for deterministic tests. Defaults to `Date.now`. */
   now?: () => number;
+  /** Extra delay added on `slow_down` (ms). Defaults to 5000 per RFC 8628. */
+  slowDownIncrementMs?: number;
 }
 
 /**
@@ -310,7 +330,10 @@ export async function pollForToken(
 ): Promise<TokenSet> {
   const now = opts.now ?? Date.now;
   const deadline = now() + (opts.expiresIn ?? auth.expiresIn) * 1000;
-  let intervalMs = Math.max(1, opts.interval ?? auth.interval) * 1000;
+  // Fractional intervals are honoured so tests can poll quickly; the wire
+  // protocol uses whole seconds.
+  let intervalMs = Math.max(1, (opts.interval ?? auth.interval) * 1000);
+  const slowDownIncrementMs = opts.slowDownIncrementMs ?? 5000;
   let attempt = 0;
 
   const form = (): Record<string, string> => ({
@@ -355,7 +378,7 @@ export async function pollForToken(
     }
     if (error === 'slow_down') {
       // RFC 8628: increase the interval by 5 seconds on slow_down.
-      intervalMs += 5000;
+      intervalMs += slowDownIncrementMs;
       opts.onPending?.(attempt);
       await sleep(intervalMs, signal);
       continue;
@@ -394,33 +417,55 @@ export async function runDeviceFlow(
 
 /** Keychain account name used for OAuth tokens (distinct from API keys). */
 export function oauthAccount(provider: string): string {
+  return `oauth:${provider}`;
+}
+
+/** Legacy OAuth account name used by some adapters (`<id>:oauth`). */
+function legacyOauthAccount(provider: string): string {
   return `${provider}:oauth`;
 }
 
-/** Persist a token set as JSON in the keychain under the provider's OAuth account. */
+/**
+ * Persist a token set as JSON in the keychain under the provider's OAuth
+ * account. The bundle uses the same snake_case shape as `argonaut auth login`
+ * so the two writers are interchangeable.
+ */
 export async function storeToken(keychain: KeychainLike, provider: string, token: TokenSet): Promise<void> {
-  await keychain.set(KEYCHAIN_SERVICE, oauthAccount(provider), JSON.stringify(token));
+  const bundle: Record<string, unknown> = {
+    access_token: token.accessToken,
+    token_type: token.tokenType,
+  };
+  if (token.refreshToken !== undefined) bundle.refresh_token = token.refreshToken;
+  if (token.expiresIn !== undefined) bundle.expires_in = token.expiresIn;
+  if (token.expiresAt !== undefined) bundle.expires_at = token.expiresAt;
+  if (token.scope !== undefined) bundle.scope = token.scope;
+  await keychain.set(KEYCHAIN_SERVICE, oauthAccount(provider), JSON.stringify(bundle));
 }
 
 /** Load a previously stored token set, or `null` if absent/corrupt. */
 export async function loadToken(keychain: KeychainLike, provider: string): Promise<TokenSet | null> {
-  let raw: string | null;
-  try {
-    raw = await keychain.get(KEYCHAIN_SERVICE, oauthAccount(provider));
-  } catch {
-    return null;
+  let raw: string | null = null;
+  for (const account of [oauthAccount(provider), legacyOauthAccount(provider)]) {
+    try {
+      raw = await keychain.get(KEYCHAIN_SERVICE, account);
+    } catch {
+      return null;
+    }
+    if (raw) break;
   }
   if (!raw) return null;
   try {
     const parsed = asRecord(JSON.parse(raw));
-    const accessToken = str(parsed.accessToken);
+    // Accept both the canonical snake_case bundle (auth login) and the
+    // camelCase shape written by older adapters.
+    const accessToken = str(parsed.access_token) ?? str(parsed.accessToken);
     if (!accessToken) return null;
     return {
       accessToken,
-      tokenType: str(parsed.tokenType) ?? 'Bearer',
-      refreshToken: str(parsed.refreshToken),
-      expiresIn: num(parsed.expiresIn),
-      expiresAt: num(parsed.expiresAt),
+      tokenType: str(parsed.token_type) ?? str(parsed.tokenType) ?? 'Bearer',
+      refreshToken: str(parsed.refresh_token) ?? str(parsed.refreshToken),
+      expiresIn: num(parsed.expires_in) ?? num(parsed.expiresIn),
+      expiresAt: num(parsed.expires_at) ?? num(parsed.expiresAt),
       scope: str(parsed.scope),
     };
   } catch {
@@ -431,6 +476,7 @@ export async function loadToken(keychain: KeychainLike, provider: string): Promi
 /** Remove a stored OAuth token for `provider`. */
 export async function deleteToken(keychain: KeychainLike, provider: string): Promise<void> {
   await keychain.delete(KEYCHAIN_SERVICE, oauthAccount(provider));
+  await keychain.delete(KEYCHAIN_SERVICE, legacyOauthAccount(provider));
 }
 
 /**

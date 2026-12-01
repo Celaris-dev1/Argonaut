@@ -63,7 +63,7 @@ function stubShell(script: Array<ToolOutput | Error>): { tool: Tool<any>; calls:
     schema: { type: 'object' },
     async execute(input: any, ctx: ToolCtx): Promise<ToolOutput> {
       calls.push({ input, ctx });
-      const step = script[Math.min(i, script.length - 1)];
+      const step = script[Math.min(i, script.length - 1)] as ToolOutput | Error;
       i += 1;
       if (step instanceof Error) throw step;
       return step;
@@ -373,6 +373,6 @@ describe('shell-mode helpers', () => {
     const { host } = makeHost();
     const ctx = buildShellToolCtx(host);
     expect(ctx.signal.aborted).toBe(false);
-    expect(ctx.snapshot).toBe(host.snapshot);
+    expect((ctx.snapshot as unknown as SnapshotLike)).toBe(host.snapshot);
   });
 });

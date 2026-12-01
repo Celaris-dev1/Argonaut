@@ -50,9 +50,9 @@ function unquote(v: string): string {
 }
 
 function normalizeKey(key: string): string {
-  const k = key.trim().toLowerCase();
-  if (k === 'argument-hint' || k === 'argument_hint' || k === 'arguments') return 'argumentHint';
-  if (k === 'allowed-tools' || k === 'allowed_tools' || k === 'allowedtools') return 'allowedTools';
+  const k = key.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (k === 'argument-hint' || k === 'arguments' || k === 'argumenthint') return 'argumentHint';
+  if (k === 'allowed-tools' || k === 'allowedtools' || k === 'tools') return 'allowedTools';
   return key.trim();
 }
 
@@ -62,8 +62,9 @@ interface Frontmatter {
 }
 
 function parseFrontmatter(raw: string): Frontmatter {
-  const lines = raw.split(/\r?\n/);
-  if (lines.length === 0 || (lines[0] ?? '').trim() !== '---') return { data: {}, body: raw };
+  const text = raw.replace(/^\uFEFF/, '');
+  const lines = text.split(/\r?\n/);
+  if (lines.length === 0 || (lines[0] ?? '').trim() !== '---') return { data: {}, body: text };
 
   let end = -1;
   for (let i = 1; i < lines.length; i++) {
@@ -72,7 +73,7 @@ function parseFrontmatter(raw: string): Frontmatter {
       break;
     }
   }
-  if (end === -1) return { data: {}, body: raw };
+  if (end === -1) return { data: {}, body: text };
 
   const data: Record<string, unknown> = {};
   let listKey: string | null = null;
@@ -88,7 +89,7 @@ function parseFrontmatter(raw: string): Frontmatter {
       continue;
     }
 
-    const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    const kv = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
     if (!kv) continue;
 
     const key = normalizeKey(kv[1] ?? '');
@@ -119,15 +120,20 @@ function asString(v: unknown): string | undefined {
 }
 
 function asStringList(v: unknown): string[] | undefined {
+  const split = (s: string): string[] =>
+    s
+      .split(/[,\s]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+
   if (Array.isArray(v)) {
-    const out = v.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
+    const out = v
+      .filter((x): x is string => typeof x === 'string')
+      .flatMap((x) => split(x));
     return out.length > 0 ? out : undefined;
   }
   if (typeof v === 'string' && v.trim().length > 0) {
-    const out = v
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const out = split(v);
     return out.length > 0 ? out : undefined;
   }
   return undefined;
@@ -137,8 +143,8 @@ function asBool(v: unknown): boolean | undefined {
   if (typeof v === 'boolean') return v;
   if (typeof v === 'string') {
     const s = v.trim().toLowerCase();
-    if (s === 'true' || s === 'yes' || s === '1') return true;
-    if (s === 'false' || s === 'no' || s === '0') return false;
+    if (s === 'true' || s === 'yes' || s === 'on' || s === '1') return true;
+    if (s === 'false' || s === 'no' || s === 'off' || s === '0') return false;
   }
   return undefined;
 }
@@ -147,12 +153,17 @@ function asBool(v: unknown): boolean | undefined {
 /* discovery                                                           */
 /* ------------------------------------------------------------------ */
 
+function homeDir(env: NodeJS.ProcessEnv): string {
+  return env.HOME && env.HOME.length > 0 ? env.HOME : homedir();
+}
+
 function userCommandDirs(env: NodeJS.ProcessEnv): string[] {
   const explicit = env.ARGONAUT_CONFIG_DIR;
   const xdg = env.XDG_CONFIG_HOME;
-  const base = explicit ?? (xdg ? join(xdg, 'argonaut') : join(homedir(), '.config', 'argonaut'));
+  const home = homeDir(env);
+  const base = explicit ?? (xdg ? join(xdg, 'argonaut') : join(home, '.config', 'argonaut'));
   const dirs = [join(base, 'commands')];
-  if (!explicit) dirs.push(join(homedir(), '.claude', 'commands'));
+  if (!explicit) dirs.push(join(home, '.claude', 'commands'));
   return dirs;
 }
 
@@ -302,7 +313,7 @@ function substitutePlaceholders(body: string, args: string[], hint: string | und
 
   // Single pass so that text inserted for one placeholder is never
   // re-scanned as another placeholder.
-  return body.replace(/\$(ARGUMENTS|\d+|[A-Za-z_][\w-]*)/g, (match, token: string) => {
+  return body.replace(/\$(ARGUMENTS(?![A-Za-z0-9_])|\d+|[A-Za-z_][\w-]*)/g, (match, token: string) => {
     if (token === 'ARGUMENTS') return args.join(' ');
     if (/^\d+$/.test(token)) {
       const index = Number(token) - 1;
@@ -352,13 +363,9 @@ function expandIncludesInText(text: string, cwd: string): string {
 }
 
 function includeFiles(body: string, cwd: string): string {
-  // Inline shell commands are expanded later; leave their text intact so
-  // an `@` inside a command (e.g. `grep @foo`) is not mistaken for an
-  // include. Split on shell segments and only expand the prose between.
-  const parts = body.split(/(!`[^`\n]*`)/g);
-  return parts
-    .map((part, i) => (i % 2 === 1 ? part : expandIncludesInText(part, cwd)))
-    .join('');
+  // Includes are resolved before shell expansion (documented order), so
+  // an `@path` inside an inline command is expanded too.
+  return expandIncludesInText(body, cwd);
 }
 
 function runShell(body: string, cwd: string): string {

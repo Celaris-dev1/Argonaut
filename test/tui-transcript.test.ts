@@ -250,6 +250,19 @@ describe('FindOverlay', () => {
     expect(f.isOpen()).toBe(false);
   });
 
+  test('n is a query character until Enter commits the search', () => {
+    const f = new FindOverlay();
+    f.setLines(['needle', 'n']);
+    f.open();
+    f.onKey({ key: 'char', char: 'n', mods: [] });
+    expect(f.query()).toBe('n');
+    expect(f.isCommitted()).toBe(false);
+    f.onKey({ key: 'enter', mods: [] });
+    expect(f.isCommitted()).toBe(true);
+    f.onKey({ key: 'n', mods: [] });
+    expect(f.query()).toBe('n');
+  });
+
   test('setLines re-runs an active search', () => {
     const f = new FindOverlay();
     f.setLines(['aaa']);
@@ -287,14 +300,16 @@ describe('TranscriptView', () => {
     const view = makeView();
     view.rect = { x: 0, y: 0, w: 5, h: 5 };
     const lines = view.lines();
+    // Hard-wrapped at width 5: "hello there" becomes "hello" + " ther" + "e".
     expect(lines).toContain('hello');
-    expect(lines).toContain('there');
+    expect(lines.join('')).toContain('there');
   });
 
   test('renders headers and text into the buffer', () => {
     const view = makeView();
+    view.rect = { x: 0, y: 0, w: 20, h: 10 };
     view.show();
-    const buf = new FakeBuffer(20, 5);
+    const buf = new FakeBuffer(20, 10);
     view.render(ctx(buf));
     const screen = buf.screen();
     expect(screen).toContain('user');
@@ -360,6 +375,22 @@ describe('TranscriptView', () => {
     const m = view.findOverlay().currentMatch();
     expect(m).not.toBeNull();
     expect(view.scrollTopValue()).toBeGreaterThan(0);
+  });
+
+  test('shift+n steps to the previous match', () => {
+    const view = new TranscriptView();
+    view.rect = { x: 0, y: 0, w: 20, h: 5 };
+    view.setMessages([msg('m1', 'user', [{ type: 'text', text: 'x x x' }])]);
+    view.show();
+    view.openFind('x');
+    expect(view.findOverlay().currentIndex()).toBe(0);
+    // Commit the query with Enter; only then do n/N navigate matches.
+    view.onKey({ key: 'enter', mods: [] });
+    expect(view.findOverlay().currentIndex()).toBe(1);
+    view.onKey({ key: 'n', mods: [] });
+    expect(view.findOverlay().currentIndex()).toBe(2);
+    view.onKey({ key: 'N', mods: ['shift'] });
+    expect(view.findOverlay().currentIndex()).toBe(1);
   });
 
   test('find highlights matches in the buffer', () => {

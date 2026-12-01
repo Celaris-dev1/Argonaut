@@ -8,9 +8,12 @@ describe('parseMouse — SGR sequences', () => {
     });
   });
 
-  test('left button release (button bits 3)', () => {
+  test('left button release keeps button bits with m terminator', () => {
     expect(parseMouse('\x1b[<0;5;3m')).toEqual({
-      kind: 'up', x: 4, y: 2, button: 3,
+      kind: 'up', x: 4, y: 2, button: 0,
+    });
+    expect(parseMouse('\x1b[<2;5;3m')).toEqual({
+      kind: 'up', x: 4, y: 2, button: 2,
     });
   });
 
@@ -32,10 +35,6 @@ describe('parseMouse — SGR sequences', () => {
 
   test('plain hover motion (no button) is ignored', () => {
     expect(parseMouse('\x1b[<35;7;9M')).toBeNull();
-  });
-
-  test('release with non-3 button bits is ignored', () => {
-    expect(parseMouse('\x1b[<1;5;5m')).toBeNull();
   });
 
   test('unknown wheel code (66) is ignored', () => {

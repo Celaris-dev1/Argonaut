@@ -188,7 +188,7 @@ describe('wrapText wide characters', () => {
 
 describe('wrapText ANSI safety', () => {
   test('keeps escapes and measures visible width only', () => {
-    const lines = wrapText('\x1b[31mred\x1b[0m text', 3);
+    const lines = wrapText('\x1b[31mred\x1b[0m text', 4);
     expect(lines).toEqual(['\x1b[31mred\x1b[0m', 'text']);
   });
 

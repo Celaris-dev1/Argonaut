@@ -111,7 +111,6 @@ async function* eventChunks(
     notify();
   };
 
-  readable.on('data', onData);
   readable.on('end', onEnd);
   readable.on('close', onClose);
   readable.on('error', onError);
@@ -126,13 +125,17 @@ async function* eventChunks(
       ended = true;
     } else if (state.readableEnded === true || state.destroyed === true) {
       // A destroyed stream keeps its unread bytes in the internal buffer but
-      // never emits them as `data`, so pull them out directly before giving
-      // the event loop a turn to deliver anything still in flight.
+      // never emits them as `data`, so pull them out directly. This runs
+      // before the `data` listener is attached: `read()` on a flowing stream
+      // also emits `data` synchronously, which would otherwise duplicate the
+      // chunk we just pulled.
       drainBuffered(readable, queue);
       await new Promise<void>((resolve) => setImmediate(resolve));
       drainBuffered(readable, queue);
       ended = true;
     }
+
+    readable.on('data', onData);
 
     while (true) {
       const next = queue.shift();
@@ -168,7 +171,13 @@ function drainBuffered(readable: NodeJS.ReadableStream, queue: Array<string | Ui
   while (true) {
     const chunk = reader.read();
     if (chunk === null || chunk === undefined) return;
-    if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
+    if (typeof chunk === 'string') {
+      if (chunk.length === 0) return;
+      queue.push(chunk);
+      continue;
+    }
+    if (chunk instanceof Uint8Array) {
+      if (chunk.byteLength === 0) return;
       queue.push(chunk);
     }
   }

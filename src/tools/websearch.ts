@@ -1,6 +1,6 @@
-import { ArgoError, Codes } from '../core/errors.ts';
-import type { Tool, ToolCtx } from './interface.ts';
-import type { ToolOutput } from '../core/types.ts';
+import { ArgoError, Codes } from '../core/errors';
+import type { Tool, ToolCtx } from './interface';
+import type { ToolOutput } from '../core/types';
 
 /**
  * Web search tool (contract §2).

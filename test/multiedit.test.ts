@@ -1,43 +1,12 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
-/* -------------------------------------------------------------------------- */
-/* stubs for modules owned by other bots (not written yet)                    */
-/* -------------------------------------------------------------------------- */
-
-mock.module('../src/core/errors.ts', () => {
-  class ArgoError extends Error {
-    constructor(
-      public code: string,
-      message: string,
-      public cause?: unknown,
-    ) {
-      super(message);
-      this.name = 'ArgoError';
-    }
-  }
-  return {
-    ArgoError,
-    Codes: {
-      ConfigInvalid: 'config.invalid',
-      ProviderHttp: 'provider.http',
-      ProviderStreamCut: 'provider.stream_cut',
-      ProviderAuth: 'provider.auth',
-      PermissionDenied: 'permission.denied',
-      BudgetExceeded: 'budget.exceeded',
-      TurnLimit: 'turn_limit.exceeded',
-      ToolFailed: 'tool.failed',
-      StaleFile: 'tool.stale_file',
-      Abort: 'abort',
-    },
-  };
-});
-
-const { multieditTool } = await import('../src/tools/multiedit.ts');
-const { ArgoError, Codes } = await import('../src/core/errors.ts');
+import { multieditTool } from '../src/tools/multiedit.ts';
+import { ArgoError, Codes } from '../src/core/errors.ts';
+import { ToolRegistry } from '../src/tools/interface.ts';
 
 /* -------------------------------------------------------------------------- */
 /* harness                                                                    */
@@ -132,6 +101,26 @@ describe('multiedit tool shape', () => {
   });
 });
 
+describe('multiedit registry integration', () => {
+  test('registers with the shared ToolRegistry and emits a valid schema', () => {
+    const registry = new ToolRegistry();
+    registry.add(multieditTool);
+    expect(registry.get('multiedit')).toBe(multieditTool);
+
+    const schemas = registry.schemas();
+    expect(schemas).toHaveLength(1);
+    expect(schemas[0]!.name).toBe('multiedit');
+    expect((schemas[0]!.parameters as any).type).toBe('object');
+    expect((schemas[0]!.parameters as any).required).toEqual(['path', 'edits']);
+  });
+
+  test('is filtered out by a disallowed list', () => {
+    const registry = new ToolRegistry();
+    registry.add(multieditTool);
+    expect(registry.schemas(undefined, ['multiedit'])).toHaveLength(0);
+  });
+});
+
 describe('multiedit applies edits', () => {
   test('applies a single edit and reports the line', async () => {
     const abs = await write('a.ts', 'const a = 1;\nconst b = 2;\n');
@@ -195,6 +184,48 @@ describe('multiedit applies edits', () => {
     expect(await readFile(abs, 'utf8')).toBe('keep\nkeep\n');
   });
 
+  test('handles multi-line old/new blocks', async () => {
+    const abs = await write('multi.ts', 'function f() {\n  return 1;\n}\n');
+    const ctx = makeCtx(dir);
+    await markRead(ctx, abs);
+
+    await multieditTool.execute(
+      {
+        path: 'multi.ts',
+        edits: [{ old: 'function f() {\n  return 1;\n}', new: 'function f() {\n  return 42;\n}' }],
+      },
+      ctx as any,
+    );
+
+    expect(await readFile(abs, 'utf8')).toBe('function f() {\n  return 42;\n}\n');
+  });
+
+  test('preserves a file with no trailing newline', async () => {
+    const abs = await write('nonl.ts', 'no newline');
+    const ctx = makeCtx(dir);
+    await markRead(ctx, abs);
+
+    await multieditTool.execute(
+      { path: 'nonl.ts', edits: [{ old: 'no newline', new: 'still none' }] },
+      ctx as any,
+    );
+
+    expect(await readFile(abs, 'utf8')).toBe('still none');
+  });
+
+  test('handles unicode content', async () => {
+    const abs = await write('uni.ts', 'const s = "héllo 🌍";\n');
+    const ctx = makeCtx(dir);
+    await markRead(ctx, abs);
+
+    await multieditTool.execute(
+      { path: 'uni.ts', edits: [{ old: 'héllo 🌍', new: 'goodbye 🌙' }] },
+      ctx as any,
+    );
+
+    expect(await readFile(abs, 'utf8')).toBe('const s = "goodbye 🌙";\n');
+  });
+
   test('accepts an absolute path', async () => {
     const abs = await write('e.ts', 'old\n');
     const ctx = makeCtx(dir);
@@ -224,6 +255,51 @@ describe('multiedit applies edits', () => {
     await multieditTool.execute({ path: 'g.ts', edits: [{ old: 'alpha', new: 'beta' }] }, ctx as any);
 
     expect(await readFile(abs, 'utf8')).toBe('beta\n');
+  });
+
+  test('tolerates CRLF files when the model sends LF', async () => {
+    const abs = await write('crlf.txt', 'one\r\ntwo\r\nthree\r\n');
+    const ctx = makeCtx(dir);
+    await markRead(ctx, abs);
+
+    await multieditTool.execute(
+      { path: 'crlf.txt', edits: [{ old: 'one\ntwo', new: 'ONE\nTWO' }] },
+      ctx as any,
+    );
+
+    expect(await readFile(abs, 'utf8')).toBe('ONE\r\nTWO\r\nthree\r\n');
+  });
+
+  test('tolerates LF files when the model sends CRLF', async () => {
+    const abs = await write('lf.txt', 'one\ntwo\n');
+    const ctx = makeCtx(dir);
+    await markRead(ctx, abs);
+
+    await multieditTool.execute(
+      { path: 'lf.txt', edits: [{ old: 'one\r\ntwo', new: 'ONE\r\nTWO' }] },
+      ctx as any,
+    );
+
+    expect(await readFile(abs, 'utf8')).toBe('ONE\nTWO\n');
+  });
+
+  test('expands a leading ~ like the read tool', async () => {
+    const { homedir } = await import('node:os');
+    const name = `.argo-multiedit-tilde-${process.pid}-${Date.now()}.ts`;
+    const abs = path.join(homedir(), name);
+    await writeFile(abs, 'tilde\n', 'utf8');
+    const ctx = makeCtx(dir);
+    await markRead(ctx, abs);
+
+    try {
+      await multieditTool.execute(
+        { path: `~/${name}`, edits: [{ old: 'tilde', new: 'expanded' }] },
+        ctx as any,
+      );
+      expect(await readFile(abs, 'utf8')).toBe('expanded\n');
+    } finally {
+      await rm(abs, { force: true });
+    }
   });
 
   test('finds the read hash recorded under a relative key', async () => {

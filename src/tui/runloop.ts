@@ -227,6 +227,8 @@ export class TuiRunLoop {
     const sid = this.sessionId;
     if (sid) this.client.queueMessage?.(sid, value);
     this.host.onQueued?.(this.queued());
+    // Queuing while idle is just a deferred submit: start draining right away.
+    if (!this.busy) void this.drain();
   }
 
   /**

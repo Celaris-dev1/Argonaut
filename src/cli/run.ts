@@ -72,6 +72,7 @@ export interface HeadlessDeps {
 
   applyJsonSchema?(schema: Record<string, unknown>, tools: any): any;
   runLoop(opts: any): Promise<any>;
+  resolveChain(model: string, fallback?: string): Promise<any[]>;
 
   bus: any;
   newId(prefix: string): string;
@@ -86,28 +87,9 @@ export type HeadlessDepsOverride = Partial<HeadlessDeps>;
 /* ------------------------------------------------------------------ */
 
 async function defaultDeps(): Promise<HeadlessDeps> {
-  const [
-    { loadConfig },
-    paths,
-    { Db },
-    { SessionStore },
-    { SnapshotStore },
-    { PermissionEngine },
-    { HeadlessPrompter },
-    toolsMod,
-    { AgentRegistry },
-    { SteeringQueue },
-    { TurnBudget },
-    { OutputWriter },
-    { bus },
-    { newId },
-    { resolveSession },
-    instructionsMod,
-    skillsMod,
-    commandsMod,
-    structuredMod,
-    loopMod,
-  ] = await Promise.all([
+  // Sibling modules may still be in flight; import them softly so a partially
+  // built tree never breaks this module's import graph.
+  const settled = await Promise.allSettled([
     import('../config/loader'),
     import('../lib/paths'),
     import('../storage/db'),
@@ -128,7 +110,20 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     import('../core/commands'),
     import('./structured'),
     import('../core/loop'),
+    import('../providers/interface'),
   ]);
+
+  const mod = <T>(i: number): T | undefined =>
+    settled[i].status === 'fulfilled' ? (settled[i] as PromiseFulfilledResult<T>).value : undefined;
+
+  const need = <T>(i: number, name: string): T => {
+    const m = mod<T>(i);
+    if (m === undefined) {
+      const reason = (settled[i] as PromiseRejectedResult).reason;
+      throw new ArgoError(Codes.ConfigInvalid, `module "${name}" unavailable: ${String(reason)}`);
+    }
+    return m;
+  };
 
   return {
     cwd: () => process.cwd(),
@@ -138,31 +133,39 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     stdinIsPiped: () => !process.stdin.isTTY,
     readStdin: (maxBytes) => readStdinCapped(process.stdin, maxBytes),
 
-    loadConfig,
-    resolvePaths: paths.resolvePaths,
-    ensureDirs: paths.ensureDirs,
+    loadConfig: (opts) => need<any>(0, 'config-loader').loadConfig(opts),
+    resolvePaths: (env) => need<any>(1, 'paths').resolvePaths(env),
+    ensureDirs: (p) => need<any>(1, 'paths').ensureDirs(p),
 
-    openDb: (path: string) => new Db(path),
-    createSessionStore: (db: any) => new SessionStore(db),
-    createSnapshotStore: (dataDir: string, workdir: string) => new SnapshotStore(dataDir, workdir),
-    createPermissionEngine: (cfg: any, cwd: string) => new PermissionEngine(cfg, cwd),
-    createPrompter: (mode: PermissionMode) => new HeadlessPrompter(mode),
-    createToolRegistry: () => toolsMod.builtinTools,
-    createAgentRegistry: (cfg: any, cwd: string) => new AgentRegistry(cfg, cwd),
-    createSteering: () => new SteeringQueue(),
-    createBudget: (limits) => new TurnBudget(limits),
-    createOutputWriter: (format, includePartial) => new OutputWriter(format, includePartial),
+    openDb: (path: string) => new (need<any>(2, 'sqlite-db').Db)(path),
+    createSessionStore: (db: any) => new (need<any>(3, 'session-store').SessionStore)(db),
+    createSnapshotStore: (dataDir: string, workdir: string) =>
+      new (need<any>(4, 'snapshot-store').SnapshotStore)(dataDir, workdir),
+    createPermissionEngine: (cfg: any, cwd: string) =>
+      new (need<any>(5, 'permission-engine').PermissionEngine)(cfg, cwd),
+    createPrompter: (mode: PermissionMode) =>
+      new (need<any>(6, 'permission-prompt').HeadlessPrompter)(mode),
+    createToolRegistry: () => need<any>(7, 'tool-registry').builtinTools,
+    createAgentRegistry: (cfg: any, cwd: string) =>
+      new (need<any>(8, 'agents-registry').AgentRegistry)(cfg, cwd),
+    createSteering: () => new (need<any>(9, 'steering').SteeringQueue)(),
+    createBudget: (limits) => new (need<any>(10, 'budget').TurnBudget)(limits),
+    createOutputWriter: (format, includePartial) =>
+      new (need<any>(11, 'output-formats').OutputWriter)(format, includePartial),
 
-    loadInstructions: instructionsMod.loadInstructions,
-    loadSkills: skillsMod.loadSkills,
-    loadCommands: commandsMod.loadCommands,
+    loadInstructions: (cwd, cfg) => need<any>(15, 'instructions-loader').loadInstructions(cwd, cfg),
+    loadSkills: (cwd) => need<any>(16, 'skills-loader').loadSkills(cwd),
+    loadCommands: (cwd) => need<any>(17, 'commands-loader').loadCommands(cwd),
 
-    applyJsonSchema: structuredMod.applyJsonSchema,
-    runLoop: loopMod.runLoop,
+    applyJsonSchema: (schema, tools) =>
+      need<any>(18, 'structured-output').applyJsonSchema(schema, tools),
+    runLoop: (opts) => need<any>(19, 'agent-loop').runLoop(opts),
+    resolveChain: async (model, fallback) =>
+      need<any>(20, 'provider-interface').registry.fallbackChain(model, fallback ? [fallback] : []),
 
-    bus,
-    newId,
-    resolveSession,
+    bus: need<any>(12, 'event-bus').bus,
+    newId: (prefix: string) => need<any>(13, 'id').newId(prefix),
+    resolveSession: (store, arg) => need<any>(14, 'session-ops').resolveSession(store, arg),
   };
 }
 
@@ -187,7 +190,7 @@ async function readStdinCapped(stream: NodeJS.ReadableStream, maxBytes: number):
 /* helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-function usage(message: string): ArgoError {
+function usageError(message: string): ArgoError {
   return new ArgoError(Codes.ConfigInvalid, message);
 }
 
@@ -267,7 +270,7 @@ export async function headlessMain(
       prompt = (await deps.readStdin(STDIN_MAX_BYTES)).trim();
     }
     if (!prompt) {
-      throw usage('no prompt supplied (pass a prompt argument or pipe one on stdin)');
+      throw usageError('no prompt supplied (pass a prompt argument or pipe one on stdin)');
     }
 
     /* ---- config ---------------------------------------------------- */
@@ -280,13 +283,13 @@ export async function headlessMain(
 
     const model = flags.model ?? cfg.model;
     if (!model) {
-      throw usage('no model configured (use --model or set "model" in settings)');
+      throw usageError('no model configured (use --model or set "model" in settings)');
     }
     const agentName = flags.agent ?? cfg.default_agent ?? 'build';
     const mode: PermissionMode =
       normalizeMode(flags.mode) ?? normalizeMode(cfg.mode) ?? normalizeMode(cfg.permissions?.mode) ?? 'ask';
 
-    const addDirs = (flags.addDir ?? []).map((d) => resolvePath(cwd, d));
+    const addDirs = (flags.addDir ?? []).map((d: string) => resolvePath(cwd, d));
     if (addDirs.length > 0) {
       cfg.experimental = { ...(cfg.experimental ?? {}), addDirs };
     }
@@ -302,15 +305,15 @@ export async function headlessMain(
     /* ---- session --------------------------------------------------- */
     if (flags.resume) {
       const found = await deps.resolveSession(store, flags.resume);
-      if (!found) throw usage(`no session matching "${flags.resume}"`);
+      if (!found) throw usageError(`no session matching "${flags.resume}"`);
       session = found;
     } else if (flags.continueSession) {
       const found = await deps.resolveSession(store);
-      if (!found) throw usage('no previous session to continue');
+      if (!found) throw usageError('no previous session to continue');
       session = found;
     } else if (flags.forkSession) {
       const found = await deps.resolveSession(store, flags.forkSession);
-      if (!found) throw usage(`no session matching "${flags.forkSession}"`);
+      if (!found) throw usageError(`no session matching "${flags.forkSession}"`);
       session = await store.fork(found.id);
     } else {
       session = await store.create({
@@ -322,6 +325,8 @@ export async function headlessMain(
         archived: false,
       });
     }
+
+    if (!session) throw usageError('failed to establish a session');
 
     /* ---- agents + tools -------------------------------------------- */
     const agents = deps.createAgentRegistry(loaded, cwd);
@@ -399,7 +404,7 @@ export async function headlessMain(
     const result = await deps.runLoop({
       session,
       agent,
-      chain: (await resolveChain(deps, model, flags.fallbackModel)),
+      chain: await deps.resolveChain(model, flags.fallbackModel),
       store,
       tools,
       permissions,
@@ -412,6 +417,8 @@ export async function headlessMain(
       effort: flags.effort as EffortLevel | undefined,
       allowedTools: allowed,
       disallowedTools: disallowed,
+      instructions,
+      skills,
     });
 
     deps.bus.emit('session.end', { sessionId: session.id, reason: result.stopReason });
@@ -448,16 +455,6 @@ export async function headlessMain(
       /* ignore close failures */
     }
   }
-}
-
-/* ------------------------------------------------------------------ */
-/* provider chain                                                      */
-/* ------------------------------------------------------------------ */
-
-async function resolveChain(deps: HeadlessDeps, model: string, fallback?: string): Promise<any[]> {
-  const { registry } = await import('../providers/interface');
-  const fallbacks = fallback ? [fallback] : [];
-  return registry.fallbackChain(model, fallbacks);
 }
 
 /* re-exported for tests that want the raw model shape */

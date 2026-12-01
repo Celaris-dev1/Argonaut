@@ -1,0 +1,119 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`highlight snapshot: typescript sample 1`] = `
+[
+  ""const":#cba6f7 " ":#cdd6f4 "n":#cdd6f4 " ":#cdd6f4 "=":#f5c2e7 " ":#cdd6f4 "1":#fab387 ";":#9399b2 " ":#cdd6f4 "// c":#9399b2",
+  ""function":#cba6f7 " ":#cdd6f4 "f":#cdd6f4 "<":#f5c2e7 "T":#94e2d5 ">":#f5c2e7 "(":#9399b2 "x":#cdd6f4 ":":#f5c2e7 " ":#cdd6f4 "T":#94e2d5 ")":#9399b2 ":":#f5c2e7 " ":#cdd6f4 "T":#94e2d5 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "return":#cba6f7 " ":#cdd6f4 "x":#cdd6f4 ";":#9399b2 " ":#cdd6f4 "}":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: python sample 1`] = `
+[
+  ""import":#cba6f7 " ":#cdd6f4 "os":#cdd6f4",
+  "",
+  ""class":#cba6f7 " ":#cdd6f4 "A":#94e2d5 ":":#f5c2e7",
+  ""    ":#cdd6f4 "\\"\\"":#a6e3a1 "\\"doc\\"":#a6e3a1 "\\"\\"":#a6e3a1",
+  ""    ":#cdd6f4 "def":#cba6f7 " ":#cdd6f4 "m":#89b4fa "(":#9399b2 "self":#cdd6f4 ")":#9399b2 ":":#f5c2e7 " ":#cdd6f4 "return":#cba6f7 " ":#cdd6f4 "os":#cdd6f4 ".":#9399b2 "path":#cdd6f4",
+  "",
+]
+`;
+
+exports[`highlight snapshot: rust sample 1`] = `
+[
+  ""use":#cba6f7 " ":#cdd6f4 "std":#cdd6f4 "::":#f5c2e7 "fmt":#cdd6f4 ";":#9399b2",
+  ""pub":#cba6f7 " ":#cdd6f4 "struct":#cba6f7 " ":#cdd6f4 "S":#94e2d5 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "n":#cdd6f4 ":":#f5c2e7 " ":#cdd6f4 "u32":#cdd6f4 " ":#cdd6f4 "}":#9399b2",
+  ""impl":#cba6f7 " ":#cdd6f4 "S":#94e2d5 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "fn":#cba6f7 " ":#cdd6f4 "get":#89b4fa "(":#9399b2 "&":#f5c2e7 "self":#cba6f7 ")":#9399b2 " ":#cdd6f4 "->":#f5c2e7 " ":#cdd6f4 "u32":#cdd6f4 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "self":#cba6f7 ".":#9399b2 "n":#cdd6f4 " ":#cdd6f4 "}":#9399b2 " ":#cdd6f4 "}":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: go sample 1`] = `
+[
+  ""package":#cba6f7 " ":#cdd6f4 "main":#cdd6f4",
+  ""import":#cba6f7 " ":#cdd6f4 "\\"fmt\\"":#a6e3a1",
+  ""func":#cba6f7 " ":#cdd6f4 "main":#89b4fa "(":#9399b2 ")":#9399b2 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "fmt":#cdd6f4 ".":#9399b2 "Println":#89b4fa "(":#9399b2 "\\"hi\\"":#a6e3a1 ")":#9399b2 " ":#cdd6f4 "}":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: html sample 1`] = `
+[
+  ""<":#9399b2 "!doctype html>":#cdd6f4",
+  ""<":#9399b2 "html":#f38ba8 ">":#9399b2 "<":#9399b2 "body":#f38ba8 ">":#9399b2 "<":#9399b2 "p":#f38ba8 " ":#cdd6f4 "class":#fab387 "=":#f5c2e7 "\\"a\\"":#a6e3a1 ">":#9399b2 "x":#cdd6f4 "</":#9399b2 "p":#f38ba8 ">":#9399b2 "</":#9399b2 "body":#f38ba8 ">":#9399b2 "</":#9399b2 "html":#f38ba8 ">":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: css sample 1`] = `
+[
+  ""body":#f38ba8 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "margin":#fab387 ":":#9399b2 " ":#cdd6f4 "0":#fab387 ";":#9399b2 " ":#cdd6f4 "}":#9399b2",
+  "".":#cdd6f4 "a":#cdd6f4 ",":#9399b2 " ":#cdd6f4 "#b":#f38ba8 " ":#cdd6f4 "{":#9399b2 " ":#cdd6f4 "color":#fab387 ":":#9399b2 " ":#cdd6f4 "#":#cdd6f4 "f":#cdd6f4 "f":#cdd6f4 "f":#cdd6f4 " ":#cdd6f4 "!":#cdd6f4 "i":#cdd6f4 "m":#cdd6f4 "p":#cdd6f4 "o":#cdd6f4 "r":#cdd6f4 "t":#cdd6f4 "a":#cdd6f4 "n":#cdd6f4 "t":#cdd6f4 ";":#9399b2 " ":#cdd6f4 "}":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: json sample 1`] = `
+[
+  ""{":#9399b2",
+  ""  ":#cdd6f4 "\\"name\\"":#a6e3a1 ":":#f5c2e7 " ":#cdd6f4 "\\"argonaut\\"":#a6e3a1 ",":#9399b2",
+  ""  ":#cdd6f4 "\\"n\\"":#a6e3a1 ":":#f5c2e7 " ":#cdd6f4 "3.5":#fab387 ",":#9399b2",
+  ""  ":#cdd6f4 "\\"ok\\"":#a6e3a1 ":":#f5c2e7 " ":#cdd6f4 "true":#cba6f7 ",":#9399b2",
+  ""  ":#cdd6f4 "\\"nil\\"":#a6e3a1 ":":#f5c2e7 " ":#cdd6f4 "null":#cba6f7",
+  ""}":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: bash sample 1`] = `
+[
+  ""#!/bin/bash":#9399b2",
+  ""for":#cba6f7 " ":#cdd6f4 "f":#cdd6f4 " ":#cdd6f4 "in":#cba6f7 " ":#cdd6f4 "*;":#f5c2e7 " ":#cdd6f4 "do":#cba6f7",
+  ""  ":#cdd6f4 "echo":#cba6f7 " ":#cdd6f4 "\\"file: ":#a6e3a1 "$f":#94e2d5 "\\"":#a6e3a1",
+  ""done":#cba6f7",
+  "",
+]
+`;
+
+exports[`highlight snapshot: sql sample 1`] = `
+[
+  ""SELECT":#cba6f7 " ":#cdd6f4 "id":#cdd6f4 ",":#9399b2 " ":#cdd6f4 "name":#cdd6f4 " ":#cdd6f4 "FROM":#cba6f7 " ":#cdd6f4 "users":#cdd6f4",
+  ""WHERE":#cba6f7 " ":#cdd6f4 "age":#cdd6f4 " ":#cdd6f4 ">":#f5c2e7 " ":#cdd6f4 "21":#fab387 " ":#cdd6f4 "ORDER":#cba6f7 " ":#cdd6f4 "BY":#cba6f7 " ":#cdd6f4 "name":#cdd6f4 ";":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: markdown sample 1`] = `
+[
+  ""# H1":#cba6f7",
+  "",
+  ""- item with ":#cdd6f4 "\`code\`":#a6e3a1",
+  "",
+  ""\`\`\`":#9399b2 "ts":#94e2d5",
+  ""let x = 1":#cdd6f4",
+  ""\`\`\`":#9399b2",
+  "",
+  "",
+]
+`;
+
+exports[`highlight snapshot: java sample 1`] = `
+[
+  ""package":#cba6f7 " ":#cdd6f4 "a":#cdd6f4 ".":#9399b2 "b":#cdd6f4 ";":#9399b2",
+  ""public":#cba6f7 " ":#cdd6f4 "final":#cba6f7 " ":#cdd6f4 "class":#cba6f7 " ":#cdd6f4 "C":#94e2d5 " ":#cdd6f4 "implements":#cba6f7 " ":#cdd6f4 "D":#94e2d5 " ":#cdd6f4 "{":#9399b2",
+  ""  ":#cdd6f4 "private":#cba6f7 " ":#cdd6f4 "int":#cba6f7 " ":#cdd6f4 "n":#cdd6f4 " ":#cdd6f4 "=":#f5c2e7 " ":#cdd6f4 "0":#fab387 ";":#9399b2",
+  ""}":#9399b2",
+  "",
+]
+`;
+
+exports[`highlight snapshot: yaml sample 1`] = `
+[
+  ""name":#cdd6f4 ":":#f5c2e7 " ":#cdd6f4 "argonaut":#cdd6f4",
+  ""version":#cdd6f4 ":":#f5c2e7 " ":#cdd6f4 "2":#fab387",
+  ""flags":#cdd6f4 ":":#f5c2e7",
+  ""  ":#cdd6f4 "debug":#cdd6f4 ":":#f5c2e7 " ":#cdd6f4 "false":#cba6f7",
+  ""# note":#9399b2",
+  "",
+]
+`;

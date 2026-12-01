@@ -441,7 +441,7 @@ export class PaletteDialog extends BaseComponent {
       // Complete the query with the highlighted entry's identifier.
       const sel = this.selected();
       if (sel) {
-        this.query = sel.kind === 'command' ? sel.id : sel.id;
+        this.query = sel.id;
         this.resetCursor();
       }
       return true;
@@ -496,7 +496,7 @@ export class PaletteDialog extends BaseComponent {
     }
     if (ctrl && e.key === 'w') {
       // Delete the trailing word.
-      this.query = this.query.replace(/\s*\S+\s*$/, '');
+      this.query = this.query.replace(/\S+\s*$/, '');
       this.resetCursor();
       return true;
     }

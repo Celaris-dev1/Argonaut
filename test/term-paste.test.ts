@@ -37,7 +37,7 @@ describe('PasteParser', () => {
   test('escapes inside paste are unescaped', () => {
     const p = new PasteParser();
     // ESC [ 2 0 1 ~ inside paste would be escaped as ESC-ESC etc; C0 escaped as ESC+@-range
-    expect(p.push(enc('\x1b[200~a\x1bM b\x1b[201~'))).toEqual([{ text: 'a\x1bM b' }]);
+    expect(p.push(enc('\x1b[200~a\x1bM b\x1b[201~'))).toEqual([{ text: 'a\r b' }]);
   });
 
   test('unterminated paste flushed as text', () => {

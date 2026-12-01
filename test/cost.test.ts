@@ -112,9 +112,9 @@ describe('CostTracker', () => {
 
   test('does not throw while under the limit', () => {
     const tracker = new CostTracker(1);
-    tracker.add(usage({ input: 1_000_000 }), model()); // $0.003
+    tracker.add(usage({ input: 100_000 }), model()); // $0.30
     expect(() => tracker.check()).not.toThrow();
-    expect(tracker.total()).toBe(0.003);
+    expect(tracker.total()).toBe(0.3);
   });
 
   test('throws BudgetExceeded once the limit is crossed', () => {

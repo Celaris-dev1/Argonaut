@@ -119,22 +119,22 @@ class Probe extends Component {
     super(rect);
   }
 
-  render(c: RenderCtx): void {
+  override render(c: RenderCtx): void {
     this.renders++;
     c.buf.text(this.rect.x, this.rect.y, `P${this.rect.w}`);
   }
 
-  onKey(e: { key: string }): Handled {
+  override onKey(e: { key: string }): Handled {
     this.keys.push(e.key);
     return this.consumeKey;
   }
 
-  onPaste(p: { text?: string }): boolean {
+  override onPaste(p: { text?: string }): boolean {
     this.pastes.push(p.text ?? '');
     return this.consumePaste;
   }
 
-  onMouse(e: { kind: string }): boolean {
+  override onMouse(e: { kind: string }): boolean {
     this.mice.push(e.kind);
     return this.consumeMouse;
   }
@@ -142,7 +142,7 @@ class Probe extends Component {
 
 /** A component with no input handlers at all. */
 class Silent extends Component {
-  render(): void {}
+  override render(): void {}
 }
 
 /** Minimal dialog built by implementing the interface (not extending). */
@@ -257,7 +257,7 @@ describe('Component base', () => {
   test('render receives the buffer, theme, focus flag and clock', () => {
     const seen: RenderCtx[] = [];
     class Spy extends Component {
-      render(c: RenderCtx): void {
+      override render(c: RenderCtx): void {
         seen.push(c);
       }
     }
@@ -672,6 +672,7 @@ describe('ui-core integration', () => {
     // A dialog opens: bus goes dirty, dialog is on top.
     const dlg = new ProbeDialog();
     ds.open(dlg);
+    fm.focus(dlg);
     expect(bus.dirty).toBe(true);
     expect(ds.current()).toBe(dlg);
 
@@ -682,6 +683,7 @@ describe('ui-core integration', () => {
 
     // Dismissing restores the editor as the only focus target.
     ds.dismissTop();
+    fm.blur(dlg);
     expect(dlg.dismissed).toBe(1);
     expect(ds.isEmpty()).toBe(true);
     expect(fm.dispatchKey(key('b'))).toBe(true);

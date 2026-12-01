@@ -707,4 +707,24 @@ export function providerFor(endpoint: LocalEndpoint, cfg: ProviderConfig = {}, c
   return new LocalProvider(endpoint, cfg, ctx);
 }
 
+/**
+ * Register a provider instance for every discovered server so that specs like
+ * `ollama/llama3.2` resolve through the shared registry. Returns the ids that
+ * were registered. The registry is typed structurally to avoid a hard import
+ * cycle with `interface.ts`.
+ */
+export function registerDiscovered(
+  target: { registerInstance(provider: Provider): void },
+  servers: DiscoveredServer[],
+  cfg: ProviderConfig = {},
+  ctx?: ProviderCtx,
+): string[] {
+  const ids: string[] = [];
+  for (const server of servers) {
+    target.registerInstance(new LocalProvider(server.endpoint, cfg, ctx));
+    ids.push(server.endpoint.id);
+  }
+  return ids;
+}
+
 export default factory;

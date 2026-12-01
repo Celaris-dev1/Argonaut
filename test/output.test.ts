@@ -205,14 +205,74 @@ describe('OutputWriter — text format', () => {
     bus.emit('message.part', {
       sessionId: SESSION,
       messageId: 'msg_1',
-      part: textPart('fixed the bug'),
-      delta: 'fixed the bug',
+      part: textPart('fixed the bug\n'),
+      delta: 'fixed the bug\n',
     });
     bus.emit('message.end', { sessionId: SESSION, messageId: 'msg_1', usage, costUsd: 0.001 });
 
     w.final(finalResult({ result: 'fixed the bug' }));
 
-    expect(stdout()).toBe('fixed the bug');
+    expect(stdout()).toBe('fixed the bug\n');
+  });
+
+  test('final() does not re-print the last turn of a multi-turn session', () => {
+    const bus = new FakeBus();
+    const w = new OutputWriter('text', false);
+    w.attach(bus as any, SESSION);
+
+    for (const [id, text] of [
+      ['msg_1', 'first'],
+      ['msg_2', 'second'],
+    ] as const) {
+      bus.emit('message.start', { sessionId: SESSION, messageId: id, role: 'assistant' });
+      bus.emit('message.part', { sessionId: SESSION, messageId: id, part: textPart(text), delta: text });
+      bus.emit('message.end', { sessionId: SESSION, messageId: id, usage, costUsd: 0 });
+    }
+
+    w.final(finalResult({ result: 'second' }));
+
+    expect(stdout()).toBe('firstsecond\n');
+  });
+
+  test('handles cumulative part snapshots without duplicating text', () => {
+    const bus = new FakeBus();
+    const w = new OutputWriter('text', false);
+    w.attach(bus as any, SESSION);
+
+    bus.emit('message.start', { sessionId: SESSION, messageId: 'msg_1', role: 'assistant' });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hel') });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hello') });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hello world') });
+    bus.emit('message.end', { sessionId: SESSION, messageId: 'msg_1', usage, costUsd: 0 });
+
+    expect(stdout()).toBe('Hello world');
+  });
+
+  test('collapses cumulative snapshots into a single part in stream-json', () => {
+    const bus = new FakeBus();
+    const w = new OutputWriter('stream-json', false);
+    w.attach(bus as any, SESSION);
+
+    bus.emit('message.start', { sessionId: SESSION, messageId: 'msg_1', role: 'assistant' });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hel') });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hello') });
+    bus.emit('message.end', { sessionId: SESSION, messageId: 'msg_1', usage, costUsd: 0 });
+
+    const assistant = jsonLines().find((e) => e.type === 'assistant');
+    expect((assistant!.message as any).parts).toEqual([textPart('Hello')]);
+  });
+
+  test('emits incremental stream_event deltas for cumulative snapshots', () => {
+    const bus = new FakeBus();
+    const w = new OutputWriter('stream-json', true);
+    w.attach(bus as any, SESSION);
+
+    bus.emit('message.start', { sessionId: SESSION, messageId: 'msg_1', role: 'assistant' });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hel') });
+    bus.emit('message.part', { sessionId: SESSION, messageId: 'msg_1', part: textPart('Hello') });
+
+    const deltas = jsonLines().filter((e) => e.type === 'stream_event');
+    expect(deltas.map((d) => (d.event as any).delta.text)).toEqual(['Hel', 'lo']);
   });
 
   test('final() appends a trailing newline when the stream did not end with one', () => {

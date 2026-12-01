@@ -18,10 +18,11 @@ describe("fitCells", () => {
     expect(fitCells({}, { w: 40, h: 10 })).toEqual({ w: 40, h: 10 });
   });
 
-  test("square image in wide box is width-constrained", () => {
-    // 100x100 px in a 40x10 box: width-constrained -> h = 40*0.5/1 = 20 -> clamp 10
+  test("square image in wide box is height-constrained", () => {
+    // 100x100 px in a 40x10 box: imgAspect=1 < boxAspect=2 (cells ~1:2)
+    // -> height-constrained: w = 10*1/0.5 = 20
     const r = fitCells({ width: 100, height: 100 }, { w: 40, h: 10 });
-    expect(r.w).toBe(40);
+    expect(r.w).toBe(20);
     expect(r.h).toBe(10);
   });
 

@@ -1,0 +1,26 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                         ┌─ model ────────────────────────────┐
+                                         │   ── recent ──                     │
+                                         │   ↺ fake-mini                      │
+                                         │   ── all models ──                 │
+                                         │   fake-mini  (fast)                │
+                                         │ ❯ fake-large  (reasoning)          │
+                                         │   other/cheap  (budget)            │
+                                         │                                    │
+                                         │                                    │
+                                         │                                    │
+                                         │ enter select · esc cancel          │
+                                         └────────────────────────────────────┘

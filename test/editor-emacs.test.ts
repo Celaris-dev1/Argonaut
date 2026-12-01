@@ -138,8 +138,9 @@ describe('EmacsBindings Ctrl+W', () => {
   test('crosses a line boundary to reach the previous word', () => {
     const { ed, b } = setup('alpha\nbeta', 1, 0);
     b.handle(ctrl('w'), ed);
-    expect(ed.value()).toBe('alpha\n');
-    expect(ed.killRing()[0]).toBe('beta');
+    // backward-kill-word at BOL consumes the newline and the previous word
+    expect(ed.value()).toBe('beta');
+    expect(ed.killRing()[0]).toBe('alpha\n');
   });
 
   test('at the start of the buffer is a no-op', () => {
@@ -178,10 +179,11 @@ describe('EmacsBindings Ctrl+Y', () => {
     ed.pushKill('second');
     b.handle(ctrl('y'), ed);
     expect(ed.value()).toBe('second');
+    // yank-pop replaces the just-yanked text with the next ring entry
     b.handle(ctrl('y'), ed);
-    expect(ed.value()).toBe('secondfirst');
+    expect(ed.value()).toBe('first');
     b.handle(ctrl('y'), ed);
-    expect(ed.value()).toBe('secondfirstsecond');
+    expect(ed.value()).toBe('second');
   });
 
   test('yank with an empty kill ring is a no-op but consumed', () => {
@@ -196,8 +198,8 @@ describe('EmacsBindings Ctrl+Y', () => {
     ed.pushKill('B');
     b.handle(ctrl('y'), ed); // yank B
     b.handle(ctrl('a'), ed); // move: resets rotation
-    b.handle(ctrl('y'), ed); // fresh yank -> next ring entry (A)
-    expect(ed.value()).toBe('BA');
+    b.handle(ctrl('y'), ed); // fresh yank -> next ring entry (A), inserted at BOL
+    expect(ed.value()).toBe('AB');
   });
 });
 

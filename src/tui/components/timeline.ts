@@ -293,9 +293,9 @@ export class Timeline {
   /* ---- scrolling -------------------------------------------------- */
 
   scrollToBottom(): void {
-    this.stick = true;
     this.offset = Math.max(0, this.contentHeight - this.viewportHeight);
     this.dirty = true;
+    this.setStick(true);
   }
 
   scrollToTop(): void {

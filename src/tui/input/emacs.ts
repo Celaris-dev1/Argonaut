@@ -65,7 +65,7 @@ export function previousWordStart(ed: Editor, cur: Cursor): Cursor {
       col = ed.line(row).length;
       continue;
     }
-    const ch = ed.line(row)[col - 1];
+    const ch = ed.line(row)[col - 1] ?? '';
     if (!WORD.test(ch)) {
       col -= 1;
       continue;
@@ -74,7 +74,7 @@ export function previousWordStart(ed: Editor, cur: Cursor): Cursor {
   }
 
   // Consume the word body.
-  while (col > 0 && WORD.test(ed.line(row)[col - 1])) col -= 1;
+  while (col > 0 && WORD.test(ed.line(row)[col - 1] ?? '')) col -= 1;
   return { row, col };
 }
 

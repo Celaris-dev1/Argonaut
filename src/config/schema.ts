@@ -124,6 +124,20 @@ export interface ArgoConfig {
   experimental?: Record<string, unknown>;
 }
 
+/**
+ * A fully merged configuration plus provenance.
+ *
+ * Declared here (as well as in `config/loader.ts`) so that modules which only
+ * need the *shape* of a loaded config — the context builder, the permission
+ * engine, tools — can import it without pulling in the loader's filesystem
+ * machinery. The two declarations are structurally identical.
+ */
+export interface LoadedConfig {
+  config: ArgoConfig;
+  layers: Array<{ path: string; managed: boolean }>;
+  invalidKeys: Array<{ path: string; key: string; reason: string }>;
+}
+
 /** One rejected key, as surfaced by the loader / doctor. */
 export interface ConfigIssue {
   /** Dotted path to the offending value, e.g. `providers.openai.timeouts`. */
@@ -739,7 +753,10 @@ export function validateConfig(raw: unknown): ArgoConfig {
   const agents = validateNamedMap(v, root.agents, 'agents', validateAgent);
   if (agents !== undefined) out.agents = agents;
 
-  const permissions = validatePermissions(v, root.permissions, 'permissions');
+  const permissions =
+    root.permissions === undefined || root.permissions === null
+      ? undefined
+      : validatePermissions(v, root.permissions, 'permissions');
   if (permissions !== undefined) out.permissions = permissions;
 
   const mode = v.oneOf(root.mode, 'mode', PERMISSION_MODES);
@@ -864,7 +881,7 @@ function invalid(issues: ConfigIssue[]): ArgoError {
   });
   const message =
     issues.length === 1
-      ? `invalid config: ${lines[0].trim()}`
+      ? `invalid config: ${(lines[0] ?? '').trim()}`
       : `invalid config (${issues.length} problems):\n${lines.join('\n')}`;
   return new ArgoError(Codes.ConfigInvalid, message, issues);
 }

@@ -180,7 +180,7 @@ function paginate(lines: string[], startLine: number, maxLines: number, maxBytes
 
   while (idx < lines.length) {
     if (out.length >= maxLines) {
-      truncated = true;
+      truncated = idx < lines.length;
       break;
     }
     const line = lines[idx]!;
@@ -191,8 +191,10 @@ function paginate(lines: string[], startLine: number, maxLines: number, maxBytes
         const cut = Buffer.from(line, 'utf8').subarray(0, Math.max(0, maxBytes - 32)).toString('utf8');
         out.push(`${cut}…[line truncated]`);
         idx++;
+        truncated = true; // content was elided even if this was the last line
+      } else {
+        truncated = idx < lines.length;
       }
-      truncated = true;
       break;
     }
     out.push(line);

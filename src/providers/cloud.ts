@@ -11,6 +11,7 @@
  * surface is `HttpClient` (injected) and `crypto` from node.
  */
 import { createHash, createHmac } from 'node:crypto';
+import { ArgoError } from '../core/errors';
 import type { Message, ModelInfo, Usage, EffortLevel } from '../core/types';
 import type {
   Provider,
@@ -25,13 +26,13 @@ import type { ProviderConfig } from '../config/schema';
 /* ------------------------------------------------------------------ errors */
 
 /**
- * Local error type. We deliberately do not import `../core/errors` at runtime
- * so this module can be exercised in isolation; the shape matches ArgoError
- * (`.code` string) and the loop only ever inspects `.code`.
+ * Module error type. Extends the shared `ArgoError` base (contract: all module
+ * errors carry a `.code` string) so the loop and fallback machinery can
+ * branch on codes uniformly.
  */
-export class CloudProviderError extends Error {
-  constructor(public code: string, message: string, public cause?: unknown) {
-    super(message);
+export class CloudProviderError extends ArgoError {
+  constructor(code: string, message: string, cause?: unknown) {
+    super(code, message, cause);
     this.name = 'CloudProviderError';
   }
 }
@@ -277,7 +278,7 @@ export function signAwsV4(input: SigV4Input): Record<string, string> {
 
   const signedHeaders = Object.keys(headers).sort();
   const canonicalHeaders = signedHeaders
-    .map((k) => `${k}:${headers[k].trim().replace(/\s+/g, ' ')}\n`)
+    .map((k) => `${k}:${(headers[k] ?? '').trim().replace(/\s+/g, ' ')}\n`)
     .join('');
   const signedHeadersList = signedHeaders.join(';');
 
@@ -506,13 +507,12 @@ async function* streamAnthropicWire(
   yield { type: 'done', finishReason: state.finish ?? 'stop' };
 }
 
-function anthropicBody(req: PromptRequest, model: string): Record<string, unknown> {
+function anthropicBody(req: PromptRequest, anthropicVersion: string): Record<string, unknown> {
   return {
-    anthropic_version: 'bedrock-2023-05-31',
-    model,
+    anthropic_version: anthropicVersion,
     max_tokens: req.maxTokens ?? 4_096,
     system: req.system.length
-      ? req.system.map((text) => ({ type: 'text', text }))
+      ? req.system.map((text: string) => ({ type: 'text', text }))
       : undefined,
     messages: toAnthropicMessages(req.messages),
     tools: req.tools.length ? toAnthropicTools(req.tools) : undefined,
@@ -562,7 +562,7 @@ export class BedrockProvider extends CloudProviderBase {
       this.cfg.headers?.['x-aws-session-token'] ?? (await this.ctx.keychain.get('bedrock', 'sessionToken')) ?? undefined;
 
     const url = this.endpoint(req.model);
-    const body = JSON.stringify(anthropicBody(req, req.model));
+    const body = JSON.stringify(anthropicBody(req, 'bedrock-2023-05-31'));
     const signed = signAwsV4({
       method: 'POST',
       url,
@@ -616,7 +616,7 @@ export class VertexProvider extends CloudProviderBase {
   private endpoint(model: string): string {
     const project = this.env.project ?? 'default';
     const location = this.env.location ?? 'us-central1';
-    const base = this.cfg.baseURL ?? 'https://us-central1-aiplatform.googleapis.com';
+    const base = this.cfg.baseURL ?? `https://${location}-aiplatform.googleapis.com`;
     return (
       `${base.replace(/\/$/, '')}/v1/projects/${project}/locations/${location}` +
       `/publishers/anthropic/models/${encodeURIComponent(model)}:streamRawPredict`
@@ -626,7 +626,7 @@ export class VertexProvider extends CloudProviderBase {
   protected async *streamOnce(req: PromptRequest): AsyncIterable<StreamDelta> {
     const token = await this.secret('accessToken');
     const url = this.endpoint(req.model);
-    const body = anthropicBody(req, req.model);
+    const body = anthropicBody(req, 'vertex-2023-10-16');
 
     yield* streamAnthropicWire(
       () =>
@@ -697,6 +697,7 @@ export class AzureProvider extends CloudProviderBase {
     const usage = emptyUsage();
     let finish: 'stop' | 'tool_calls' | 'length' | 'error' = 'stop';
     let sawDone = false;
+    let sawFinish = false;
 
     for await (const payload of sseData(
       this.ctx.http.postStream(url, {
@@ -727,20 +728,21 @@ export class AzureProvider extends CloudProviderBase {
       if (delta.reasoning_content) yield { type: 'reasoning', text: delta.reasoning_content };
       for (const tc of delta.tool_calls ?? []) {
         const index: number = tc.index ?? 0;
-        let callId = calls.get(index);
+        let callId: string | undefined = calls.get(index);
         if (!callId) {
-          callId = tc.id ?? `call_${index}`;
+          callId = (tc.id as string | undefined) ?? `call_${index}`;
           calls.set(index, callId);
           yield { type: 'tool_call_start', callId, name: tc.function?.name };
         }
         if (tc.function?.arguments)
           yield { type: 'tool_call_delta', callId, inputDelta: tc.function.arguments };
       }
+      if (choice.finish_reason) sawFinish = true;
       if (choice.finish_reason === 'tool_calls') finish = 'tool_calls';
       else if (choice.finish_reason === 'length') finish = 'length';
     }
 
-    if (!sawDone && finish === 'stop' && !calls.size) {
+    if (!sawDone && !sawFinish) {
       throw new CloudProviderError(CODES.streamCut, 'azure stream cut before [DONE]');
     }
     for (const callId of calls.values()) yield { type: 'tool_call_end', callId };

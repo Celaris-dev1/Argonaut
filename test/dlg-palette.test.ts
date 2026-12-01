@@ -7,6 +7,7 @@ import {
   humanize,
   type CellBuffer,
   type KeyEvent,
+  type PaletteOptions,
   type PaletteResult,
   type Style,
 } from '../src/tui/dialogs/palette.ts';
@@ -73,7 +74,7 @@ const COMMANDS = [
   { name: 'init', description: 'Generate AGENTS.md' },
 ];
 
-function open(opts: Parameters<typeof PaletteDialog.prototype.constructor>[0] = {}) {
+function open(opts: PaletteOptions = {}) {
   const picked: PaletteResult[] = [];
   const d = new PaletteDialog({
     commands: COMMANDS,

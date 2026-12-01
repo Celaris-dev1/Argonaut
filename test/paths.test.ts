@@ -111,6 +111,42 @@ describe('resolvePaths', () => {
     expect(p.config).toBe('/home/tester/.config/argonaut');
   });
 
+  test('expands a leading ~ in overrides against the home directory', () => {
+    const p = resolvePaths(
+      env({ HOME: '/home/tester', ARGO_DATA_HOME: '~/argo-data', ARGO_DB_PATH: '~/argo.db' }),
+    );
+    expect(p.data).toBe('/home/tester/argo-data');
+    expect(p.db).toBe('/home/tester/argo.db');
+  });
+
+  test('ignores relative XDG base directories per the XDG spec', () => {
+    const p = resolvePaths(env({ HOME: '/home/tester', XDG_DATA_HOME: 'relative/xdg' }));
+    expect(p.data).toBe('/home/tester/.local/share/argonaut');
+  });
+
+  test('uses Windows defaults when the environment is Windows-shaped', () => {
+    const p = resolvePaths(
+      env({
+        OS: 'Windows_NT',
+        HOME: 'C:\\Users\\tester',
+        LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+        APPDATA: 'C:\\Users\\tester\\AppData\\Roaming',
+      }),
+    );
+    expect(p.data).toBe('C:\\Users\\tester\\AppData\\Local\\argonaut');
+    expect(p.config).toBe('C:\\Users\\tester\\AppData\\Roaming\\argonaut');
+    expect(p.cache).toBe('C:\\Users\\tester\\AppData\\Local\\argonaut\\cache');
+    expect(p.log).toBe('C:\\Users\\tester\\AppData\\Local\\argonaut\\log');
+    expect(p.db).toBe('C:\\Users\\tester\\AppData\\Local\\argonaut\\argonaut.db');
+  });
+
+  test('derives the home directory from HOMEDRIVE + HOMEPATH on Windows', () => {
+    const p = resolvePaths(
+      env({ OS: 'Windows_NT', HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\tester' }),
+    );
+    expect(p.data).toBe('C:\\Users\\tester\\AppData\\Local\\argonaut');
+  });
+
   test('returns absolute paths for every field', () => {
     const p = resolvePaths(env({ HOME: '/home/tester' }));
     for (const value of Object.values(p)) {

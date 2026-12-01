@@ -186,7 +186,7 @@ describe('MessageView', () => {
   test('long bodies wrap onto indented continuation lines', () => {
     const long = 'word '.repeat(40).trim();
     const buf = render(msg({ parts: [{ type: 'text', text: long }] }), 20, 40);
-    const lines = buf.all().split('\n');
+    const lines = buf.all().split('\n').filter((l) => l !== '');
     expect(lines.length).toBeGreaterThan(2);
     for (const l of lines.slice(1)) expect(l.startsWith('  ')).toBe(true);
   });
@@ -259,7 +259,8 @@ describe('MessageView', () => {
   test('heightFor matches rendered line count', () => {
     const view = new MessageView(msg({ parts: [{ type: 'text', text: 'a\nb\nc' }] }));
     const buf = render(view.message(), 40, 20);
-    expect(view.heightFor(40)).toBe(buf.all().split('\n').length);
+    const rendered = buf.all().split('\n').filter((l) => l !== '').length;
+    expect(view.heightFor(40)).toBe(rendered);
   });
 
   test('bodyText joins only text parts', () => {

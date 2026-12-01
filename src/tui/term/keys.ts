@@ -171,8 +171,9 @@ export class KeyParser {
       clearTimeout(this.timer)
       this.timer = null
     }
-    if (this.escPending && this.buf.length === 0) {
+    if (this.escPending && this.buf.length <= 1) {
       this.escPending = false
+      this.buf.length = 0
       const e: KeyEvent = { key: 'esc', mods: [], raw: '\x1b' }
       this.emit(e)
       out.push(e)

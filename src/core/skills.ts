@@ -428,15 +428,16 @@ export async function loadSkills(cwd: string): Promise<Skill[]> {
 export interface SkillWatcher {
   /** Latest snapshot; refreshed after every change event. */
   current(): Skill[];
-  /** Resolves once at least one reload has completed after a change. */
+  /** Register a callback fired with the new snapshot after each reload. */
   onChange(cb: (skills: Skill[]) => void): () => void;
   close(): Promise<void>;
 }
 
 /**
- * Watch every skills root visible from `cwd` and re-run `loadSkills` whenever
- * something changes underneath. Events are debounced so a burst of writes
- * (editors, `git checkout`) triggers a single reload.
+ * Watch every skills root visible from `cwd` (and their parents, so roots
+ * created later are picked up) and re-run `loadSkills` whenever something
+ * changes underneath. Events are debounced so a burst of writes (editors,
+ * `git checkout`) triggers a single reload.
  */
 export async function watchSkills(
   cwd: string,
@@ -445,8 +446,10 @@ export async function watchSkills(
   const root = resolve(cwd);
   const debounceMs = opts?.debounceMs ?? 100;
   const roots = [...projectSkillDirs(root), ...userSkillDirs(process.env)];
+  // Watching the parents lets us notice a skills root being created later.
+  const candidates = [...new Set([root, ...roots, ...roots.map((r) => join(r, '..'))])];
 
-  const watchers: Array<{ close: () => Promise<void> }> = [];
+  const watchers = new Map<string, { close: () => Promise<void> }>();
   const listeners = new Set<(skills: Skill[]) => void>();
   let snapshot = await loadSkills(root);
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -459,6 +462,7 @@ export async function watchSkills(
     } catch {
       return; // keep the previous snapshot on transient fs errors
     }
+    ensureWatchers();
     for (const cb of listeners) {
       try {
         cb(snapshot);
@@ -477,16 +481,27 @@ export async function watchSkills(
     }, debounceMs);
   };
 
-  for (const dir of roots) {
-    try {
-      const watcher = watch(dir, { persistent: false }, () => schedule());
-      // Consume watcher errors so they don't become unhandled rejections.
-      watcher.on('error', () => {});
-      watchers.push({ close: async () => watcher.close() });
-    } catch {
-      /* root may not exist yet; nothing to watch */
+  const ensureWatchers = (): void => {
+    if (closed) return;
+    for (const dir of candidates) {
+      if (watchers.has(dir)) continue;
+      // Only attach when the directory exists; retried after each reload.
+      stat(dir)
+        .then((s) => {
+          if (closed || !s.isDirectory() || watchers.has(dir)) return;
+          try {
+            const watcher = watch(dir, { persistent: false }, () => schedule());
+            watcher.on('error', () => {});
+            watchers.set(dir, { close: async () => watcher.close() });
+          } catch {
+            /* racing close/unavailable fs */
+          }
+        })
+        .catch(() => {});
     }
-  }
+  };
+
+  ensureWatchers();
 
   return {
     current: () => snapshot,
@@ -501,7 +516,8 @@ export async function watchSkills(
         timer = null;
       }
       listeners.clear();
-      await Promise.allSettled(watchers.map((w) => w.close()));
+      await Promise.allSettled([...watchers.values()].map((w) => w.close()));
+      watchers.clear();
     },
   };
 }

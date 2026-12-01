@@ -48,7 +48,6 @@ export function parseMouse(seq: string): MouseEvent | null {
   if (press) {
     return { kind: 'down', x, y, button: buttonBits };
   }
-  // Release: button bits are 3
-  if (buttonBits !== 3) return null;
-  return { kind: 'up', x, y, button: 3 };
+  // Release: SGR keeps the original button bits, terminator 'm' marks release
+  return { kind: 'up', x, y, button: buttonBits };
 }

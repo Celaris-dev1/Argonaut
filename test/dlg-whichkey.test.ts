@@ -348,7 +348,8 @@ describe('which-key — filtering & navigation', () => {
   test('selected() returns the highlighted entry', () => {
     const dlg = make();
     dlg.onKey(key('end'));
-    expect(dlg.selected()?.action).toBe('which_key');
+    // Sorted by first key: '?' < 'alt+t' < 'ctrl+…' < 'esc', so 'esc' is last.
+    expect(dlg.selected()?.action).toBe('interrupt');
   });
 
   test('navigation on an empty result set is safe', () => {

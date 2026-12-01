@@ -154,7 +154,11 @@ describe('renderMarkdown', () => {
   });
 
   test('separates blocks with a blank line', () => {
-    const lines = renderLines('first\n\nsecond');
+    const nodes = [
+      { type: 'paragraph' as const, text: 'first' },
+      { type: 'paragraph' as const, text: 'second' },
+    ];
+    const lines = renderMarkdown(nodes, 40, theme);
     expect(linesToText(lines)).toBe('first\n\nsecond');
   });
 

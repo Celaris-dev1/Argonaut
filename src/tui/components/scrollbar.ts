@@ -74,7 +74,7 @@ export function thumbGeometry(m: ScrollMetrics, trackLen: number): ThumbGeometry
   const ratio = m.viewport / m.content;
   const thumbLen = Math.max(1, Math.min(trackLen, Math.round(trackLen * ratio)));
   const scrollable = trackLen - thumbLen;
-  const thumbStart = Math.round((offset / maxOffset) * scrollable);
+  const thumbStart = Math.min(Math.max(0, Math.round((offset / maxOffset) * scrollable)), scrollable);
   return { trackStart: 0, trackLen, thumbStart, thumbLen };
 }
 
@@ -129,7 +129,7 @@ export class ScrollBar {
   private arrows: boolean;
   private trackChar: string;
   private thumbChar: string;
-  private onScroll?: (offset: number) => void;
+  onScroll?: (offset: number) => void;
   private metrics: ScrollMetrics = { content: 0, viewport: 0, offset: 0 };
   private dragging = false;
   /** Track-relative grab position within the thumb when dragging. */
@@ -155,7 +155,7 @@ export class ScrollBar {
     };
   }
 
-  metrics(): ScrollMetrics {
+  currentMetrics(): ScrollMetrics {
     return { ...this.metrics };
   }
 
@@ -251,6 +251,7 @@ export class ScrollBar {
       this.scrollLines(e.kind === 'scroll-up' ? -3 : 3);
       return true;
     }
+    if (!inStrip) return false;
 
     const origin = this.trackOrigin();
     const len = vertical ? this.rect.h : this.rect.w;
