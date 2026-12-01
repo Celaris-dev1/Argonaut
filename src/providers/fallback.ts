@@ -12,11 +12,17 @@
  *  1. **Tool calls are atomic.** `tool_call_*` deltas are buffered per call id and only
  *     forwarded once the call is complete. A stream that is cut mid-tool-call therefore
  *     never leaks a half-parsed argument object to the loop; the retry simply re-streams
- *     the call from the beginning.
+ *     the call from the beginning. A call already delivered by an earlier attempt is
+ *     suppressed, so the loop sees each call exactly once.
  *  2. **Text is de-duplicated.** Text and reasoning deltas are forwarded immediately so
  *     the UI keeps streaming, but a retry suppresses the prefix that was already
  *     delivered. A deterministic provider replays the same prefix, so the consumer sees
- *     each character exactly once.
+ *     each character exactly once. The same suppression carries across a hand-off to the
+ *     next provider in the chain, so a fallback that replays the prefix does not
+ *     duplicate it.
+ *
+ * Usage deltas are buffered until the attempt reaches its terminal `done`, so a stream
+ * that dies after reporting usage does not report it twice.
  *
  * Aborts are honoured everywhere: before an attempt, between deltas, and while sleeping
  * between retries. An abort never triggers a retry.
@@ -69,22 +75,29 @@ export async function* streamWithFallback(
 
   let lastError: unknown;
 
+  // Resume state shared across the whole chain: a retry (or a fallback provider that
+  // replays the same prefix) must not duplicate output the consumer already received.
+  let emittedText = 0;
+  let emittedReasoning = 0;
+  let skipText = 0;
+  let skipReasoning = 0;
+  const delivered = new Set<string>();
+
   for (let index = 0; index < chain.length; index++) {
     const target = chain[index]!;
     const attemptReq = retarget(req, target);
 
-    // Per-provider resume state.
-    let emittedText = 0;
-    let emittedReasoning = 0;
-    let skipText = 0;
-    let skipReasoning = 0;
-    const delivered = new Set<string>();
     let attempt = 0;
 
     for (;;) {
       throwIfAborted(req.signal);
 
+      // Re-sync: suppress the prefix the consumer already received.
+      skipText = emittedText;
+      skipReasoning = emittedReasoning;
+
       const pending = new Map<string, PendingCall>();
+      const pendingUsage: StreamDelta[] = [];
       let failure: unknown;
       let finished = false;
 
@@ -94,8 +107,9 @@ export async function* streamWithFallback(
 
           switch (delta.type) {
             case 'text': {
-              const text = consume(delta.text ?? '', skipText);
-              skipText -= Math.min(skipText, (delta.text ?? '').length);
+              const raw = delta.text ?? '';
+              const text = consume(raw, skipText);
+              skipText -= Math.min(skipText, raw.length);
               if (text.length > 0) {
                 emittedText += text.length;
                 yield { ...delta, text };
@@ -104,8 +118,9 @@ export async function* streamWithFallback(
             }
 
             case 'reasoning': {
-              const text = consume(delta.text ?? '', skipReasoning);
-              skipReasoning -= Math.min(skipReasoning, (delta.text ?? '').length);
+              const raw = delta.text ?? '';
+              const text = consume(raw, skipReasoning);
+              skipReasoning -= Math.min(skipReasoning, raw.length);
               if (text.length > 0) {
                 emittedReasoning += text.length;
                 yield { ...delta, text };
@@ -144,7 +159,9 @@ export async function* streamWithFallback(
             }
 
             case 'usage': {
-              yield delta;
+              // Buffer until the attempt terminates so a cut stream does not report
+              // usage twice once the retry succeeds.
+              pendingUsage.push(delta);
               break;
             }
 
@@ -155,6 +172,7 @@ export async function* streamWithFallback(
                 delivered.add(id);
               }
               pending.clear();
+              for (const usage of pendingUsage) yield usage;
               yield delta;
               finished = true;
               break;
@@ -195,10 +213,6 @@ export async function* streamWithFallback(
       onRetry(attempt, failure);
       await sleep(backoff[Math.min(attempt - 1, backoff.length - 1)] ?? 0, req.signal);
       throwIfAborted(req.signal);
-
-      // Re-sync: suppress the prefix the consumer already received.
-      skipText = emittedText;
-      skipReasoning = emittedReasoning;
     }
 
     // Provider exhausted. Announce the hand-off to the next provider, if any.
@@ -298,12 +312,23 @@ function isTransientStatus(status: number): boolean {
   return status === 429 || status === 408 || (status >= 500 && status <= 599);
 }
 
-/** Build an error from an `error` delta, preserving any embedded status. */
+/**
+ * Build an error from an `error` delta, preserving any embedded status.
+ *
+ * A terminal `error` delta is not a stream cut — the provider reported the failure
+ * explicitly. Classify it by the HTTP status it carries: 401/403 are auth failures
+ * (never retried), other 4xx are permanent (never retried), 408/429/5xx are transient
+ * (retried). An error with no recognisable status is treated as a cut stream so a
+ * genuinely transient failure still gets another attempt.
+ */
 function errorFromDelta(delta: StreamDelta): ArgoError {
   const message = delta.error ?? 'provider reported an error';
-  const match = /\b(429|408|5\d\d)\b/.exec(message);
+  const match = /\b(4\d\d|5\d\d)\b/.exec(message);
   if (match) {
     const status = Number(match[1]);
+    if (status === 401 || status === 403) {
+      return new ArgoError(Codes.ProviderAuth, message);
+    }
     const err = new ArgoError(Codes.ProviderHttp, message);
     (err as ArgoError & { status?: number }).status = status;
     return err;
