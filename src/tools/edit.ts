@@ -16,6 +16,7 @@
  *  - Writes are atomic (temp file + rename) and the read hash is refreshed so a
  *    follow-up edit in the same turn does not look stale.
  *  - The result text carries a word-level diff of the replaced block.
+ *  - A leading UTF-8 BOM is preserved across the edit.
  *
  * Paths are resolved against `ctx.cwd`; no shell expansion (globs, `$VAR`, `*`)
  * is ever performed on model supplied paths (§21). A leading `~` is expanded.
@@ -40,6 +41,9 @@ const MAX_DIFF_LINES = 120;
 
 /** Cap on LCS work; beyond this we fall back to a plain block diff. */
 const MAX_LCS_CELLS = 250_000;
+
+/** UTF-8 byte-order mark. */
+const BOM = new Uint8Array([0xef, 0xbb, 0xbf]);
 
 /* ------------------------------------------------------------------ */
 /* Input validation                                                    */
@@ -98,6 +102,20 @@ function resolvePath(cwd: string, p: string): string {
 
 function hashBytes(data: Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
+}
+
+function hasBom(bytes: Uint8Array): boolean {
+  return bytes.length >= 3 && bytes[0] === BOM[0] && bytes[1] === BOM[1] && bytes[2] === BOM[2];
+}
+
+/** Encode `text` as UTF-8, re-prepending the BOM when the source file had one. */
+function encodeText(text: string, bom: boolean): Uint8Array {
+  const body = new TextEncoder().encode(text);
+  if (!bom) return body;
+  const out = new Uint8Array(body.length + BOM.length);
+  out.set(BOM, 0);
+  out.set(body, BOM.length);
+  return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -293,7 +311,16 @@ function capDiff(lines: string[]): string[] {
 /* Tool                                                                */
 /* ------------------------------------------------------------------ */
 
-async function readTextFile(absPath: string): Promise<{ text: string; bytes: Uint8Array; mode: number }> {
+interface ReadFileResult {
+  /** Decoded text with any leading BOM stripped. */
+  text: string;
+  bytes: Uint8Array;
+  mode: number;
+  /** Whether the source file began with a UTF-8 BOM. */
+  bom: boolean;
+}
+
+async function readTextFile(absPath: string): Promise<ReadFileResult> {
   let info;
   try {
     info = await stat(absPath);
@@ -310,14 +337,16 @@ async function readTextFile(absPath: string): Promise<{ text: string; bytes: Uin
   } catch (err) {
     fail(`edit: cannot read ${absPath}: ${(err as Error).message}`);
   }
-  return { text: new TextDecoder('utf-8').decode(bytes), bytes, mode: info.mode };
+  // TextDecoder strips a leading BOM by default; remember it so we can restore
+  // it on write instead of silently dropping it.
+  return { text: new TextDecoder('utf-8').decode(bytes), bytes, mode: info.mode, bom: hasBom(bytes) };
 }
 
-async function writeAtomic(absPath: string, content: string, mode: number): Promise<void> {
+async function writeAtomic(absPath: string, data: Uint8Array, mode: number): Promise<void> {
   const dir = dirname(absPath);
   const tmp = join(dir, `.${randomBytes(6).toString('hex')}.argo-edit.tmp`);
   try {
-    await writeFile(tmp, content, 'utf8');
+    await writeFile(tmp, data);
     try {
       await chmod(tmp, mode & 0o7777);
     } catch {
@@ -438,10 +467,12 @@ export const editTool: Tool<EditInput> = {
     if (nextText === file.text) fail(`edit: ${absPath} was not changed`);
 
     if (ctx.signal.aborted) throw new ArgoError(Codes.Abort, 'edit: aborted before write');
-    await writeAtomic(absPath, nextText, file.mode);
+    const nextBytes = encodeText(nextText, file.bom);
+    await writeAtomic(absPath, nextBytes, file.mode);
 
-    // Refresh the read hash so the next edit in this turn is not "stale".
-    await ctx.sessions.markRead(ctx.sessionId, absPath, hashBytes(new TextEncoder().encode(nextText)));
+    // Refresh the read hash so the next edit in this turn is not "stale". Hash
+    // the exact bytes we wrote (including any BOM) so it matches the read tool.
+    await ctx.sessions.markRead(ctx.sessionId, absPath, hashBytes(nextBytes));
 
     // --- report -----------------------------------------------------------
     const startLine = lineNumberAt(file.text, hits[0]!);
