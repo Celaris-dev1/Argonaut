@@ -6,7 +6,7 @@
  *  - `POST /v1/messages` with `stream: true` (SSE) and a non-streaming
  *    `count_tokens` helper.
  *  - Extended thinking: `thinking` blocks stream as `thinking_delta` and are
- *    surfaced as `reasoning` deltas; `signature_delta` is preserved so a
+ *    surfaced as `reasoning` deltas; `signature_delta` is captured so a
  *    follow-up turn can replay the block verbatim (the API rejects thinking
  *    blocks whose signature was dropped).
  *  - Prompt caching: `cache_control` breakpoints are placed on the last system
@@ -164,19 +164,25 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/** Split an SSE buffer into complete `data:` payloads, returning the remainder. */
+/**
+ * Split an SSE buffer into complete `data:` payloads, returning the remainder.
+ *
+ * Frames are delimited by a blank line; both `\n\n` and `\r\n\r\n` are
+ * accepted (the API may emit either), and multi-line `data:` fields are joined
+ * with newlines per the SSE spec.
+ */
 function drainEvents(buffer: string): { events: string[]; rest: string } {
   const events: string[] = [];
-  let rest = buffer;
+  // Normalize CRLF so a single delimiter check covers both line endings.
+  let rest = buffer.replace(/\r\n/g, '\n');
   let idx = rest.indexOf('\n\n');
   while (idx !== -1) {
     const frame = rest.slice(0, idx);
     rest = rest.slice(idx + 2);
     const dataLines: string[] = [];
     for (const line of frame.split('\n')) {
-      const trimmed = line.replace(/\r$/, '');
-      if (!trimmed.startsWith('data:')) continue;
-      let value = trimmed.slice(5);
+      if (!line.startsWith('data:')) continue;
+      let value = line.slice(5);
       if (value.startsWith(' ')) value = value.slice(1);
       dataLines.push(value);
     }
@@ -211,20 +217,40 @@ function partToBlocks(part: Part): AnthropicContentBlock[] {
   switch (part.type) {
     case 'text':
       return part.text.length > 0 ? [{ type: 'text', text: part.text }] : [];
-    case 'reasoning':
+    case 'reasoning': {
       // Replayed reasoning becomes a signed thinking block when a signature is
       // available; otherwise it is dropped (the API rejects unsigned thinking).
-      return part.text.length > 0
-        ? [{ type: 'thinking', thinking: part.text, signature: (part as { signature?: string }).signature }]
-        : [];
+      const signature = (part as { signature?: unknown }).signature;
+      if (part.text.length === 0 || typeof signature !== 'string' || signature.length === 0) {
+        return [];
+      }
+      return [{ type: 'thinking', thinking: part.text, signature }];
+    }
     case 'tool_call':
       return [{ type: 'tool_use', id: part.id, name: part.name, input: part.input }];
     case 'tool_result': {
-      const content = part.output.text;
+      const attachments = part.output.attachments ?? [];
+      const blocks: Array<AnthropicTextBlock | AnthropicImageBlock> = [];
+      if (part.output.text.length > 0) {
+        blocks.push({ type: 'text', text: part.output.text });
+      }
+      for (const attachment of attachments) {
+        if (attachment.type === 'image' && attachment.data) {
+          blocks.push({
+            type: 'image',
+            source: { type: 'base64', media_type: attachment.mime, data: toBase64(attachment.data) },
+          });
+        } else if (attachment.type === 'file') {
+          const text = attachment.data
+            ? new TextDecoder().decode(attachment.data)
+            : `[file: ${attachment.path} (${attachment.mime})]`;
+          blocks.push({ type: 'text', text });
+        }
+      }
       const block: AnthropicToolResultBlock = {
         type: 'tool_result',
         tool_use_id: part.callId,
-        content,
+        content: blocks.length === 1 && blocks[0]!.type === 'text' ? blocks[0]!.text : blocks,
       };
       if (part.isError) block.is_error = true;
       return [block];
@@ -305,17 +331,19 @@ function buildTools(tools: ToolSchema[], cacheHints: boolean): AnthropicTool[] {
 }
 
 /**
- * Place a cache breakpoint on the final content block of the conversation so
- * the whole prefix (tools + system + history) is cached across turns.
+ * Place a cache breakpoint on the final cacheable content block of the
+ * conversation so the whole prefix (tools + system + history) is cached across
+ * turns. Thinking blocks are skipped because they cannot carry cache_control.
  */
 function markConversationTail(messages: AnthropicMessage[]): void {
   for (let i = messages.length - 1; i >= 0; i--) {
     const content = messages[i]!.content;
-    if (content.length === 0) continue;
-    const block = content[content.length - 1]!;
-    if (block.type === 'thinking' || block.type === 'redacted_thinking') continue;
-    (block as { cache_control?: CacheControl }).cache_control = { type: 'ephemeral' };
-    return;
+    for (let j = content.length - 1; j >= 0; j--) {
+      const block = content[j]!;
+      if (block.type === 'thinking' || block.type === 'redacted_thinking') continue;
+      (block as { cache_control?: CacheControl }).cache_control = { type: 'ephemeral' };
+      return;
+    }
   }
 }
 
