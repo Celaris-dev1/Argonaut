@@ -61,6 +61,13 @@ export class StreamingMdParser {
   /** Flush any open block(s) and trailing buffered text. */
   flush(): MdNode[] {
     const out: MdNode[] = [];
+    // Treat any remaining buffered text as a final (newline-less) line so that
+    // e.g. a closing fence at EOF is still recognized.
+    if (this.buf.length > 0) {
+      const tail = this.buf;
+      this.buf = '';
+      this.handleLine(tail, out);
+    }
     if (this.inCode) {
       out.push({ type: 'code', lang: this.codeLang || undefined, text: this.codeLines.join('\n') });
       this.inCode = false;
@@ -68,17 +75,11 @@ export class StreamingMdParser {
       this.codeLines = [];
     }
     if (this.inList) out.push(this.finishList());
-    if (this.inQuote) {
-      out.push(this.finishQuote());
-    }
+    if (this.inQuote) out.push(this.finishQuote());
     if (this.inTable) out.push(this.finishTable());
     if (this.paraLines.length) {
       out.push({ type: 'paragraph', text: this.paraLines.join('\n') });
       this.paraLines = [];
-    }
-    if (this.buf.trim()) {
-      out.push({ type: 'paragraph', text: this.buf });
-      this.buf = '';
     }
     return out;
   }
