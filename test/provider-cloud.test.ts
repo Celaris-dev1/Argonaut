@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
 import {
   AzureProvider,
   BedrockProvider,
@@ -48,6 +48,8 @@ const keychain = {
     this.store.delete(`${service}/${account}`);
   },
 };
+
+beforeEach(() => keychain.store.clear());
 
 function ctxWith(http: FakeHttp): ProviderCtx {
   return {
