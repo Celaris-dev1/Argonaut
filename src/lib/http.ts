@@ -119,6 +119,7 @@ function serializeBody(body: unknown): string | undefined {
  */
 class SseParser {
   private buffer = '';
+  private pending: string[] = [];
   private decoder = new TextDecoder();
 
   push(chunk: Uint8Array): string[] {
@@ -129,11 +130,13 @@ class SseParser {
   flush(): string[] {
     this.buffer += this.decoder.decode();
     const out = this.drain();
-    // A trailing frame without a blank-line terminator still counts.
-    if (this.buffer.trim().length > 0) {
-      const payload = this.parseFrame(this.buffer);
+    if (this.buffer.length > 0) {
+      this.handleLine(this.buffer.replace(/\r$/, ''), out);
       this.buffer = '';
-      if (payload !== null) out.push(payload);
+    }
+    if (this.pending.length > 0) {
+      out.push(this.pending.join('\n'));
+      this.pending = [];
     }
     return out;
   }
@@ -144,40 +147,32 @@ class SseParser {
     while (idx !== -1) {
       const line = this.buffer.slice(0, idx).replace(/\r$/, '');
       this.buffer = this.buffer.slice(idx + 1);
-      if (line === '') {
-        // frame boundary: nothing buffered per-frame in this design
-        idx = this.buffer.indexOf('\n');
-        continue;
-      }
-      const payload = this.parseLine(line);
-      if (payload !== null) out.push(payload);
+      this.handleLine(line, out);
       idx = this.buffer.indexOf('\n');
     }
     return out;
   }
 
-  private parseFrame(frame: string): string | null {
-    const dataLines: string[] = [];
-    for (const rawLine of frame.split('\n')) {
-      const line = rawLine.replace(/\r$/, '');
-      const value = this.dataField(line);
-      if (value !== null) dataLines.push(value);
+  private handleLine(line: string, out: string[]): void {
+    if (line === '') {
+      // frame boundary
+      if (this.pending.length > 0) {
+        out.push(this.pending.join('\n'));
+        this.pending = [];
+      }
+      return;
     }
-    if (dataLines.length === 0) return null;
-    return dataLines.join('\n');
-  }
-
-  private parseLine(line: string): string | null {
-    return this.dataField(line);
-  }
-
-  private dataField(line: string): string | null {
-    if (line.startsWith(':')) return null; // comment / keep-alive
-    if (!line.startsWith('data:')) return null;
+    if (line.startsWith(':')) return; // comment / keep-alive
+    if (!line.startsWith('data:')) return;
     let value = line.slice(5);
     if (value.startsWith(' ')) value = value.slice(1);
-    return value;
+    this.pending.push(value);
   }
+}
+
+interface ReadResult {
+  done: boolean;
+  value?: Uint8Array;
 }
 
 export class HttpClient {
@@ -247,7 +242,8 @@ export class HttpClient {
       const parser = new SseParser();
       let sawTerminal = false;
       let sawAnyData = false;
-      const reader = res.body.getReader();
+      let completed = false;
+      const reader = res.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
       const cancelReader = () => {
         reader.cancel().catch(() => {});
       };
@@ -256,7 +252,7 @@ export class HttpClient {
       try {
         while (true) {
           throwIfAborted(signal);
-          let chunk: ReadableStreamReadResult<Uint8Array>;
+          let chunk: ReadResult;
           try {
             chunk = await this.readWithChunkTimeout(reader, signal);
           } catch (err) {
@@ -280,8 +276,14 @@ export class HttpClient {
         for (const payload of parser.flush()) {
           if (isTerminalPayload(payload)) sawTerminal = true;
         }
+        completed = true;
       } finally {
         signal.removeEventListener('abort', cancelReader);
+        if (!completed) {
+          // The attempt failed or the consumer stopped early: cancel the
+          // underlying body so the connection is not leaked before retrying.
+          cancelReader();
+        }
         try {
           reader.releaseLock();
         } catch {
@@ -370,30 +372,34 @@ export class HttpClient {
     init?: { headers?: Record<string, string>; signal: AbortSignal },
   ): Promise<Response> {
     const signal = init?.signal;
-    if (!signal) {
-      throw new ArgoError(Codes.ProviderHttp, 'get requires an AbortSignal');
-    }
-    throwIfAborted(signal);
+    if (signal) throwIfAborted(signal);
     const controller = new AbortController();
-    const onAbort = () => controller.abort(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    const headersTimer = setTimeout(
-      () => controller.abort(new Error('headers timeout')),
-      this.opts.headersTimeoutMs,
-    );
+    const onAbort = () => controller.abort(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let timedOut = false;
+    const headersTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error('headers timeout'));
+    }, this.opts.headersTimeoutMs);
     try {
-      const res = await fetch(url, {
+      return await fetch(url, {
         method: 'GET',
         headers: buildHeaders(init?.headers),
         signal: controller.signal,
       });
-      return res;
     } catch (err) {
-      if (signal.aborted) throw abortError(signal);
+      if (signal?.aborted) throw abortError(signal);
+      if (timedOut) {
+        throw new ArgoError(
+          Codes.ProviderHttp,
+          `headers timeout after ${this.opts.headersTimeoutMs}ms`,
+          err,
+        );
+      }
       throw this.wrapNetworkError(err);
     } finally {
       clearTimeout(headersTimer);
-      signal.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -451,7 +457,7 @@ export class HttpClient {
   private readWithChunkTimeout(
     reader: ReadableStreamDefaultReader<Uint8Array>,
     signal: AbortSignal,
-  ): Promise<ReadableStreamReadResult<Uint8Array>> {
+  ): Promise<ReadResult> {
     return new Promise((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
@@ -538,6 +544,16 @@ function isTerminalPayload(payload: string): boolean {
   }
   // Anthropic: {type:'message_stop'}
   if (obj.type === 'message_stop') return true;
+  // OpenAI: choices[].finish_reason
+  const choices = obj.choices;
+  if (Array.isArray(choices)) {
+    for (const c of choices) {
+      if (c && typeof c === 'object') {
+        const fr = (c as Record<string, unknown>).finish_reason;
+        if (typeof fr === 'string' && fr !== '') return true;
+      }
+    }
+  }
   // Google: candidates[].finishReason
   const candidates = obj.candidates;
   if (Array.isArray(candidates)) {
