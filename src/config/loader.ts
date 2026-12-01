@@ -17,18 +17,74 @@
  * are tolerated. Unknown keys are collected into `invalidKeys` rather than
  * aborting, so a typo in one key never bricks the CLI.
  */
+import { readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { ArgoError, Codes } from '../core/errors';
-import type {
-  AgentConfig,
-  ArgoConfig,
-  McpServerConfig,
-  PermissionMode,
-  PermissionRule,
-  ProviderConfig,
-} from './schema';
+// ---- Structural types mirroring src/config/schema.ts. Kept local so this
+// ---- module compiles before/without its sibling (shared contract §schema).
+type PermissionMode = 'ask' | 'accept-edits' | 'plan' | 'dont-ask' | 'yolo';
+interface PermissionRule {
+  action: string;
+  pattern: string;
+  effect: 'allow' | 'ask' | 'deny';
+}
+interface ProviderConfig {
+  type?: string;
+  baseURL?: string;
+  apiKey?: string;
+  headers?: Record<string, string>;
+  body?: Record<string, unknown>;
+  timeouts?: { headersMs?: number; chunkMs?: number };
+  models?: Record<string, Record<string, unknown>>;
+}
+interface AgentConfig {
+  description?: string;
+  mode?: 'primary' | 'subagent' | 'all';
+  model?: string;
+  tools?: string[];
+  disallowed_tools?: string[];
+  permissions?: PermissionRule[];
+  steps?: number;
+  color?: string;
+  hidden?: boolean;
+  background?: boolean;
+}
+interface McpServerConfig {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  enabled?: boolean;
+  timeoutMs?: number;
+}
+interface ArgoConfig {
+  model?: string;
+  small_model?: string;
+  default_agent?: string;
+  providers?: Record<string, ProviderConfig>;
+  agents?: Record<string, AgentConfig>;
+  permissions?: {
+    rules?: PermissionRule[];
+    managed_denies?: PermissionRule[];
+    mode?: PermissionMode;
+    external_directory?: 'ask' | 'deny' | 'allow';
+  };
+  mode?: PermissionMode;
+  instructions?: string[];
+  compaction?: { bufferPct?: number; keepTokens?: number };
+  snapshots?: { keepPerSession?: number; retentionDays?: number };
+  tool_output?: { max_lines?: number; max_bytes?: number };
+  shell?: { defaultTimeoutMs?: number; maxTimeoutMs?: number };
+  mcp?: { servers?: Record<string, McpServerConfig> };
+  theme?: string;
+  keybinds?: Record<string, string>;
+  telemetry?: boolean;
+  update?: { auto?: boolean };
+  debug?: string;
+  experimental?: Record<string, unknown>;
+}
 
 export interface LoadedConfig {
   config: ArgoConfig;
@@ -36,7 +92,7 @@ export interface LoadedConfig {
   invalidKeys: Array<{ path: string; key: string; reason: string }>;
 }
 
-export interface LoadConfigOptions {
+interface LoadConfigOptions {
   cwd: string;
   cliSettings?: string | object;
   env?: NodeJS.ProcessEnv;
@@ -148,7 +204,6 @@ export function expandSecrets(s: string): string {
     const target = isAbsolute(raw) ? raw : resolve(process.cwd(), raw);
     try {
       // Synchronous read keeps `expandSecrets` a pure string→string function.
-      const { readFileSync } = require('node:fs') as typeof import('node:fs');
       return readFileSync(target, 'utf8').trim();
     } catch {
       return '';
