@@ -5,7 +5,7 @@ import { ArgoError } from '../core/errors';
  *
  * IDs are `<prefix>_<uuidv7-ish>`: a 48-bit big-endian millisecond timestamp
  * followed by a version nibble (`7`), a 12-bit monotonic counter, the RFC 4122
- * variant bits and 62 bits of CSPRNG entropy. Because the timestamp leads the
+ * variant bits and 60 bits of CSPRNG entropy. Because the timestamp leads the
  * payload, plain lexicographic sorting of IDs reproduces creation order, which
  * lets storage layers use IDs as tie-breakers without a separate sequence.
  *
@@ -28,10 +28,15 @@ function randomBytes(length: number): Uint8Array {
   return buf;
 }
 
+/** Single random byte in `0..255`. */
+function randomByte(): number {
+  return randomBytes(1)[0] ?? 0;
+}
+
 function toHex(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, '0');
+    out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
   }
   return out;
 }
@@ -60,7 +65,7 @@ function nextStamp(): { ms: number; seq: number } {
     lastMs = now;
     // Random start keeps IDs from different processes from colliding in the
     // counter space; increments keep them ordered within this process.
-    counter = ((randomBytes(2)[0] << 4) | (randomBytes(1)[0] & 0x0f)) & MAX_COUNTER;
+    counter = ((randomByte() << 4) | (randomByte() & 0x0f)) & MAX_COUNTER;
   } else {
     counter += 1;
     if (counter > MAX_COUNTER) {
@@ -83,7 +88,7 @@ export function newId(prefix: string): string {
 
   const time = ms.toString(16).padStart(12, '0');
   const seqHex = seq.toString(16).padStart(3, '0');
-  const variant = (0x8 | (randomBytes(1)[0] & 0x3)).toString(16);
+  const variant = (0x8 | (randomByte() & 0x3)).toString(16);
   const tail = toHex(randomBytes(8)).slice(0, 15);
 
   return `${p}_${time}7${seqHex}${variant}${tail}`;
