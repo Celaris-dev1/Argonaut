@@ -347,197 +347,321 @@ Tables: sessions, messages, parts, permissions, todos, snapshots_index.
 ```ts
 export class SessionStore {
   constructor(db:Db)
-  create(meta:Omit<SessionMeta,'createdAt'|'updatedAt'>):Promise<SessionMeta>
-  appendMessage(m:Message):Promise<void>; appendPart(messageId:string, part:Part):Promise<void>
-  getMessages(sessionId:string):Promise<Message[]>
-  list(projectDir:string, opts?:{archived?:boolean}):Promise<SessionMeta[]>
-  rename(id:string,title:string):Promise<void>; archive(id:string):Promise<void>; delete(id:string):Promise<void>
-  fork(id:string):Promise<SessionMeta>; children(parentId:string):Promise<SessionMeta[]>
-  markRead(sessionId:string, path:string, hash:string):Promise<void>; readHash(sessionId:string, path:string):Promise<string|null>
+  create(meta:Omit<SessionMeta,'createdAt'|'updatedAt'>):Promise<Sessi
+
+# Wave 2
+
+# Wave 2
+
+# Argonaut — Wave 2 Contract (TUI)
+
+Appended to the Wave 1 contract. All Wave 1 interfaces remain frozen except where a wave-2 module is explicitly assigned ownership of a wave-1 file (grep, walk, run, args, instructions, agents, commands, skills). New code lives under `src/tui/`. Everything is offline-testable via the virtual terminal + fake provider.
+
+## Architecture
+
+```
+cli.ts (scaffold) ──► tui/main.ts (openTui)
+  └─► tui/app.ts (App: screens, dialogs, focus, keybind dispatch)
+       ├─► tui/client.ts (TuiClient: in-process wrapper over agent-loop, sessions, permissions, config)
+       ├─► tui/runloop.ts (prompt → agent loop → events → UI; interrupt, steering)
+       ├─► tui/term/* (raw mode, key/mouse/paste parsing, cell buffer, renderer, virtual terminal)
+       ├─► tui/components/* (timeline, messages, toolcalls, statusbar, sidebar, tabs, editor)
+       ├─► tui/dialogs/* (permission, question, model, sessions, rewind, palette, which-key)
+       ├─► tui/input/* (editor, emacs, history, mentions, chips, shell mode, slash completion)
+       ├─► tui/commands/* (all / commands, §6)
+       ├─► tui/md/* + highlight.ts + diff.ts + layout.ts (rendering pipeline)
+       └─► theme.ts / keybinds.ts / tuiconfig.ts (tui.jsonc)
+```
+
+Rendering pipeline per frame: Component.render(ctx) → CellBuffer → diff vs previous → ANSI to tty (or virtual terminal in tests). 60 fps cap, dirty-flag driven.
+
+## Wave 1 fixes (owned by named modules)
+
+- grep: `output_mode:'files'` must return file paths only (one per line), and both grep+glob must honor `.gitignore` via `lib/walk.ts` walker (walk skips ignored paths unless `hidden:true`/`noIgnore` option).
+- `--help` / `--version` in args + cli wiring.
+- Wave-1 exit test (`test/run.test.ts`) green: `argonaut run` fixes a bug in the fixture repo.
+
+## Module: term-key-events (src/tui/term/keys.ts)
+
+```ts
+export type KeyMod = 'ctrl'|'alt'|'shift';
+export interface KeyEvent { key:string;            // 'a','enter','esc','tab','up','f2','backspace','delete','home','end','pageup','pagedown','char'
+  char?:string; mods:KeyMod[]; raw?:string }
+export class KeyParser { push(data:Uint8Array):KeyEvent[] }   // incremental escape-sequence parser; Esc alone emits after 25ms flush() via idle timer owned by caller
+export function keyId(e:KeyEvent):string          // 'ctrl+x','shift+tab','alt+t','esc esc' composed at dispatch layer
+```
+
+## Module: term-raw (src/tui/term/raw.ts)
+
+```ts
+export interface TermSize { cols:number; rows:number }
+export class RawTerm {
+  constructor(input?:NodeJS.ReadStream, output?:NodeJS.WriteStream)
+  enter():Promise<void>          // raw mode, alt screen, bracketed paste, mouse on
+  exit():Promise<void>           // restore; idempotent; auto-registered on process exit
+  size():TermSize
+  onResize(fn:(s:TermSize)=>void):()=>void
+  onData(fn:(d:Uint8Array)=>void):()=>void
+  write(s:string):void
+  isTty():boolean
 }
 ```
 
-### session-ops (src/storage/session-ops.ts)
+## Module: term-caps (src/tui/term/caps.ts)
 
 ```ts
-export async function exportSession(store:SessionStore, id:string, format:'markdown'|'json'):Promise<string>
-export async function importSession(store:SessionStore, data:string):Promise<SessionMeta>
-export function resolveSession(store:SessionStore, arg?:string):Promise<SessionMeta|null>  // -c latest / -r id|name
+export interface TermCaps { trueColor:boolean; color256:boolean; images:'kitty'|'iterm'|'sixel'|'none'; osc8:boolean; mouse:boolean; screenReader:boolean }
+export function detectCaps(env?:NodeJS.ProcessEnv, term?:string):TermCaps
 ```
 
-### blob-store (src/storage/blobs.ts)
+## Module: term-buffer / renderer (src/tui/term/buffer.ts, src/tui/term/renderer.ts)
 
 ```ts
-export class BlobStore { constructor(dir:string); put(data:Uint8Array):Promise<string /* sha256 */>; get(hash:string):Promise<Uint8Array> }
-```
-
-## Instructions & agents
-
-### instructions-loader (src/core/instructions.ts)
-
-```ts
-export async function loadInstructions(cwd:string, cfg:LoadedConfig):Promise<string[]>  // AGENTS.md fallback CLAUDE.md: user dir then ancestors root→cwd; @path imports ≤4 hops; strip HTML comments; config instructions (files/globs/URLs 5s timeout); AGENTS.local.md overrides
-```
-
-### agents-registry (src/core/agents.ts)
-
-```ts
-export interface ResolvedAgent extends AgentConfig { name:string; builtin?:boolean }
-export class AgentRegistry {
-  constructor(cfg:LoadedConfig, cwd:string)
-  resolve(name:string):ResolvedAgent                       // built-ins build/plan/general/explore + hidden compaction/title/summary; custom from .argonaut/agents/*.md frontmatter or JSON, nested → team/reviewer
-  list():ResolvedAgent[]
+export interface Style { fg?:string; bg?:string; bold?:boolean; italic?:boolean; underline?:boolean; dim?:boolean; inverse?:boolean; link?:string }  // colors: hex or 'ansiN'
+export interface Cell { ch:string; style:Style; wide?:boolean }
+export class CellBuffer {
+  constructor(cols:number, rows:number)
+  set(x:number, y:number, ch:string, style?:Style):void
+  fill(x:number, y:number, w:number, h:number, ch:string, style?:Style):void
+  text(x:number, y:number, s:string, style?:Style):void   // wide-char aware
+  clear(style?:Style):void
+}
+export class Renderer {
+  constructor(term:RawTerm, caps:TermCaps)
+  frame(buf:CellBuffer):void      // diffs vs previous, writes minimal ANSI; caps at 60fps
+  toAnsi(buf:CellBuffer):string   // full frame (used by virtual terminal tests)
 }
 ```
 
-### commands-loader (src/core/commands.ts)
+## Module: term-virtual (src/tui/term/virtual.ts)
 
 ```ts
-export interface CustomCommand { name:string; description?:string; agent?:string; model?:string; subagent?:boolean; argumentHint?:string; allowedTools?:string[]; body:string }
-export async function loadCommands(cwd:string):Promise<CustomCommand[]>  // .argonaut/commands/**/*.md + user level; nested → /team/review; placeholders $ARGUMENTS $1 $2 $name; !`cmd` shell expansion; @file inclusion
-export function expandCommand(cmd:CustomCommand, args:string[], cwd:string):Promise<string>
-```
-
-### skills-loader (src/core/skills.ts)
-
-```ts
-export interface Skill { name:string; description?:string; whenToUse?:string; allowedTools?:string[]; model?:string; contextFork?:boolean; userInvocable?:boolean; body:string; dir:string }
-export async function loadSkills(cwd:string):Promise<Skill[]>   // .argonaut/skills/<name>/SKILL.md; compat readers for .claude/skills and .opencode/skills
-```
-
-## Agent loop
-
-### context-builder (src/core/context.ts)
-
-```ts
-export interface BuiltContext { system:string[]; messages:Message[]; tools:ToolSchema[]; approxTokens:number }
-export async function buildContext(args:{session:SessionMeta; agent:ResolvedAgent; store:SessionStore; cfg:LoadedConfig; instructions:string[]; skills:Skill[]; cwd:string}):Promise<BuiltContext>
-```
-
-### compaction (src/core/compaction.ts)
-
-```ts
-export async function maybeCompact(args:{sessionId:string; store:SessionStore; chain:ResolvedModel[]; cfg:LoadedConfig; bus:EventBus}):Promise<boolean>
-// triggers when free context < compaction.bufferPct(15%); keeps last keepTokens(15k) verbatim; hidden 'compaction' agent summarizes older messages; re-injects project rules after compaction
-export async function compactNow(args:{sessionId:string; focus?:string; ...same}):Promise<void>   // /compact
-```
-
-### title-summary (src/core/title.ts)
-
-```ts
-export async function generateTitle(sessionId:string, smallChain:ResolvedModel[], store:SessionStore):Promise<string>
-export async function generateSummary(sessionId:string, smallChain:ResolvedModel[], store:SessionStore):Promise<string>
-```
-
-### effort (src/core/effort.ts)
-`export function mapEffort(provider:string, level:EffortLevel):Record<string,unknown>` — provider-specific body extras.
-
-### budget (src/core/budget.ts)
-
-```ts
-export interface Limits { maxTurns?:number; maxBudgetUsd?:number }
-export class TurnBudget { constructor(limits:Limits); turns:number; cost:CostTracker; beforeTurn():void; afterTurn(c:number):void /* throws TurnLimit / BudgetExceeded */ }
-```
-
-### steering (src/core/steering.ts)
-
-```ts
-export class SteeringQueue {
-  inject(text:string):void           // Enter during turn: delivered after current tool batch
-  queue(text:string):void            // Ctrl+X Enter: end of turn
-  pop():string|null; peek():string[]; retrieve(index:number):string|null  // Up retrieves queued
-  interrupt():void                   // cancels via AbortController, keeps partial output
-  signal:AbortSignal
+export class VirtualTerm {                       // test double; same surface as RawTerm
+  constructor(cols?:number, rows?:number)
+  feedKey(id:string):void                        // 'ctrl+x','enter','a'... dispatches KeyEvents
+  feedText(s:string):void
+  paste(s:string):void                           // bracketed paste
+  frames():string[]                              // rendered text snapshots
+  text():string                                  // current screen as plain text
+  resize(cols:number, rows:number):void
 }
 ```
 
-### agent-loop (src/core/loop.ts)
+## Module: term-mouse / term-paste / term-title / term-images
 
 ```ts
-export interface LoopOptions {
-  session:SessionMeta; agent:ResolvedAgent; chain:ResolvedModel[];
-  store:SessionStore; tools:ToolRegistry; permissions:PermissionEngine; prompter:Prompter;
-  snapshot:SnapshotStore; cfg:LoadedConfig; bus:EventBus; steering:SteeringQueue; budget:TurnBudget; effort?:EffortLevel
+// mouse.ts
+export interface MouseEvent { kind:'down'|'up'|'scroll-up'|'scroll-down'|'drag'; x:number; y:number; button:number }
+export function parseMouse(seq:string):MouseEvent|null
+// paste.ts
+export interface PasteEvent { text?:string; image?:{ mime:string; data:Uint8Array } }
+export class PasteParser { push(d:Uint8Array):PasteEvent[] }   // bracketed paste; image data via OSC52/clipboard read is caps-gated
+// title.ts
+export function setTitle(t:string):void; export function bell():void; export function notify(title:string, body:string):Promise<void>  // OSC 9/777 where supported, else bell
+// images.ts
+export function encodeImage(img:{mime:string;data:Uint8Array}, caps:TermCaps, maxCells:{w:number;h:number}):string|null  // escape sequence or null
+```
+
+## Module: ui-core (src/tui/ui/component.ts)
+
+```ts
+export interface RenderCtx { buf:CellBuffer; theme:Theme; focused:boolean; now:number }
+export interface Rect { x:number; y:number; w:number; h:number }
+export abstract class Component {
+  rect:Rect
+  visible:boolean
+  abstract render(ctx:RenderCtx):void
+  onKey?(e:KeyEvent):boolean|'bubble'      // true = consumed
+  onMouse?(e:MouseEvent):boolean
+  onPaste?(p:PasteEvent):boolean
+  invalidate():void
 }
-export interface LoopResult { lastMessageId:string; usage:Usage; costUsd:number; permissionDenials:PermissionRequest[]; stopReason:'end'|'step_cap'|'interrupt'|'budget'|'turn_limit'|'error' }
-export async function runLoop(opts:LoopOptions):Promise<LoopResult>
-// §1: build context → stream (parallel independent tool calls) → results → repeat; step cap strips tools on last step; retries via provider-fallback; compaction each turn; emits all bus events
+export interface Dialog extends Component { dismiss():void; result?:Promise<unknown> }
+export type ScreenName = 'chat'
 ```
 
-## Headless
-
-### cli-args (src/cli/args.ts)
+## Module: theme (src/tui/theme.ts)
 
 ```ts
-export interface CliArgs { command?:string; prompt?:string; flags:{ model?:string; agent?:string; mode?:PermissionMode; allowedTools?:string[]; disallowedTools?:string[]; tools?:string[]; addDir?:string[]; settings?:string; mcpConfig?:string; strictMcpConfig?:boolean; maxTurns?:number; maxBudgetUsd?:number; systemPrompt?:string; systemPromptFile?:string; appendSystemPrompt?:string; appendSystemPromptFile?:string; bare?:boolean; verbose?:boolean; debug?:string; outputFormat?:'text'|'json'|'stream-json'; inputFormat?:'stream-json'; includePartialMessages?:boolean; jsonSchema?:string; continueSession?:boolean; resume?:string; forkSession?:string; sessionId?:string; name?:string; noSessionPersistence?:boolean; fallbackModel?:string; print?:boolean } }
-export function parseArgs(argv:string[]):CliArgs   // supports run, -p, -c, -r, auth, mcp, debug, doctor, update, uninstall subcommands (stubbed where out of wave)
+export interface Theme { name:string; mode:'dark'|'light'|'high-contrast'; colors:Record<string,string> }  // keys: bg,fg,muted,accent,error,warn,success,diffAdd,diffDel,diffWord,codeBg,user,assistant,tool,thinking,perm,border,sel
+export const BUILTIN_THEMES:Theme[]
+export function loadTheme(nameOrPath:string, systemDark?:boolean):Theme    // custom JSON from file path
+export function detectSystemMode():'dark'|'light'
 ```
 
-### headless-run (src/cli/run.ts)
+## Module: keybinds (src/tui/keybinds.ts)
 
 ```ts
-export async function headlessMain(args:CliArgs):Promise<number>   // exit codes §8: 0/1/2/3/143; stdin piping ≤10MB; --bare skips instructions/skills/commands; wires everything from scaffold
-```
-
-### output-formats (src/cli/output.ts)
-
-```ts
-export interface StreamJsonEvent { type:'system'|'assistant'|'user'|'tool_use'|'tool_result'|'stream_event'|'api_retry'|'permission_denied'|'result'; subtype?:string; [k:string]:unknown }
-export class OutputWriter {
-  constructor(format:'text'|'json'|'stream-json', includePartial:boolean)
-  attach(bus:EventBus, sessionId:string):void
-  final(r:{result:string; session_id:string; cost:number; usage:Usage; permission_denials:PermissionRequest[]}):void
+export type Action = 'palette'|'interrupt'|'rewind'|'cycle_mode'|'cycle_agent'|'model_picker'|'model_cycle'|'new_session'|'session_list'|'undo'|'redo'|'compact'|'background_tool'|'todo_panel'|'transcript'|'sidebar'|'diff_viewer'|'find'|'toggle_thinking'|'which_key'|'quit'|'external_editor'|'stash'
+export const DEFAULT_KEYBINDS:Record<Action,string[]>   // per §6 table; leader sequences 'ctrl+x u' supported
+export class KeybindMap {
+  constructor(overrides?:Record<string,string|string[]>)   // from tui.jsonc `keybinds`
+  match(seq:KeyEvent[]):Action|null
 }
 ```
 
-### stream-json-input (src/cli/stream-input.ts)
+## Module: tuiconfig (src/tui/tuiconfig.ts)
 
 ```ts
-export async function* readStreamJsonInput(readable:NodeJS.ReadableStream):AsyncIterable<{type:'user'; text:string}|{type:'interrupt'}|{type:'permission_reply'; requestId:string; reply:PermissionReply}>
+export interface TuiConfig { theme?:string; keybinds?:Record<string,string|string[]>; mouse?:boolean; scroll?:{speed:number}; diffs?:'unified'|'split'; notifications?:boolean; sidebar?:boolean }
+export function loadTuiConfig(env?:NodeJS.ProcessEnv):Promise<TuiConfig>   // ~/.config/argonaut/tui.jsonc, hot reload via watcher
 ```
 
-### structured-output (src/cli/structured.ts)
+## Module: tui-client (src/tui/client.ts)
 
 ```ts
-export function applyJsonSchema(schema:Record<string,unknown>, tools:ToolRegistry):Tool   // injects a `structured_output` tool; model must call it; loop validates output vs schema (hand-rolled validator, subset of JSON schema: object/typed props/required/enum/array)
-```
-
-### doctor (src/cli/doctor.ts)
-
-```ts
-export async function doctor(cfg:LoadedConfig):Promise<Array<{check:string; ok:boolean; detail?:string}>>  // rejected config keys, missing provider creds, broken MCP config (wave-1: validate only), missing ripgrep
-```
-
-### auth-cmd (src/cli/auth.ts)
-
-```ts
-export async function authMain(sub:'login'|'logout'|'list', provider?:string):Promise<number>  // device-flow OAuth where supported; stores via keychain
-```
-
-## Fake provider & fixtures
-
-### fake-provider (src/providers/fake.ts)
-
-```ts
-export interface TranscriptStep { type:'text'|'reasoning'|'tool_calls'|'cut'|'http_error'; text?:string; calls?:Array<{name:string; input:Record<string,unknown>}>; status?:number }
-export class FakeProvider implements Provider {
-  constructor(public id:string, private script:TranscriptStep[][] /* one array per call, cycles */)
-  listModels():Promise<ModelInfo[]>; stream(req:PromptRequest):AsyncIterable<StreamDelta>
-  recordedRequests:PromptRequest[]   // assertions
+export interface TuiClient {
+  createSession(opts:{agent?:string; model?:string; parentId?:string}):Promise<SessionMeta>
+  resumeSession(id:string):Promise<{meta:SessionMeta; messages:Message[]}>
+  listSessions():Promise<SessionMeta[]>; archiveSession(id:string):Promise<void>; renameSession(id:string,title:string):Promise<void>; deleteSession(id:string):Promise<void>
+  forkSession(id:string):Promise<SessionMeta>; exportSession(id:string, fmt:'markdown'|'json'):Promise<string>
+  prompt(sessionId:string, text:string, images?:ImagePart[]):Promise<void>   // async; events on bus
+  interrupt(sessionId:string):void; steer(sessionId:string, text:string):void; queueMessage(sessionId:string, text:string):void; queued(sessionId:string):string[]
+  undo():Promise<string[]|null>; redo():Promise<string[]|null>; rewind(messageId:string, mode:'both'|'conversation'|'code'):Promise<void>
+  compact(focus?:string):Promise<void>
+  setModel(spec:string):void; setAgent(name:string):void; setMode(m:PermissionMode):void; setEffort(e:EffortLevel):void
+  state():{ model:string; agent:string; mode:PermissionMode; sessionCost:number; contextUsedPct:number; tokens:Usage; gitBranch:string }
+  replyPermission(requestId:string, reply:PermissionReply):void
+  answerQuestion(callId:string, answer:QuestionAnswer):void
+  readFile(p:string):Promise<string>; listFiles(q:string, limit?:number):Promise<string[]>   // for @mentions
+  bus:EventBus; config:LoadedConfig; registry:ProviderRegistry
 }
-export function fakeFromFile(path:string):FakeProvider
+export interface QuestionRequest { header:string; text:string; options?:string[]; multi?:boolean }
+export interface QuestionAnswer { selected:string[]; freeText?:string }
+export function createLocalClient(opts:{cwd:string; sessionId?:string; continueLast?:boolean}):Promise<TuiClient>   // wires wave-1 core in-process
 ```
 
-### fixture harness (src/testkit/fixture.ts)
+## Module: app (src/tui/app.ts)
 
 ```ts
-export async function makeFixtureRepo(name:string, files:Record<string,string>):Promise<{dir:string; cleanup():Promise<void>}>
-export async function runHeadless(args:string[], opts:{cwd:string; env?:Record<string,string>}):Promise<{code:number; stdout:string; stderr:string}>
+export class App {
+  constructor(client:TuiClient, term:RawTerm, caps:TermCaps, tui:TuiConfig)
+  run():Promise<number>                        // exit code; owns frame loop, key dispatch, dialogs
+  openDialog(d:Dialog):void; closeDialog():void
+  pushComponent(c:Component):void
+  toast(msg:string, kind?:'info'|'error'):void
+}
+```
+Dispatch order: focused dialog → focused component → global keybinds → input editor.
+
+## Module: runloop / stream (src/tui/runloop.ts, src/tui/stream.ts)
+
+```ts
+export class TuiRunLoop {                      // drives client.prompt; maps bus events to component updates
+  constructor(client:TuiClient, app:App)
+  submit(text:string, images?:ImagePart[]):Promise<void>
+  cancel():void                                // Esc
+}
+export class StreamAccumulator {               // folds StreamDelta/message.part events into render-ready Message objects
+  push(delta:StreamDelta|{part:Part; delta?:string}):void
+  current():Message|null
+}
 ```
 
-## Scaffold module (owns package.json, tsconfig.json, src/cli.ts, fixtures/, vendor/ripgrep binaries, test/fixture.test.ts)
+## Module: markdown / highlight / diff / layout
 
-`src/cli.ts`: parse args → dispatch: `run|-p`→headless-run; `auth`→auth-cmd; `debug paths`→paths; `doctor`→doctor; others → exit code 1 with 'not in wave 1'. Wires Db, SessionStore, registries, loads config.
+```ts
+// md/parser.ts
+export type MdNode = {type:'paragraph'|'code'|'heading'|'list'|'quote'|'hr'|'table'; text?:string; lang?:string; children?:MdNode[]; depth?:number}
+export class StreamingMdParser { push(chunk:string):MdNode[]; flush():MdNode[] }
+// md/render.ts
+export function renderMarkdown(nodes:MdNode[], width:number, theme:Theme):Array<Array<{text:string; style:Style}>>
+// highlight.ts
+export function highlight(code:string, lang:string, theme:Theme):Array<Array<{text:string; style:Style}>>   // pure-TS tokenizer for ~20 common langs, graceful fallback
+// diff.ts
+export interface DiffLine { kind:'add'|'del'|'ctx'|'hunk'; text:string; oldNo?:number; newNo?:number; words?:Array<{text:string;changed:boolean}> }
+export function computeDiff(oldText:string, newText:string, opts:{split:boolean; width:number}):DiffLine[]
+// layout.ts
+export function wrapText(s:string, width:number):string[]                     // wide-char + ANSI-safe
+export function stringWidth(s:string):number
+```
 
-## Wave-1 exit test
-`test/e2e.test.ts` (owned by e2e module): fixture repo contains `src/math.ts` with a deliberate bug (add returns a*b) + failing test file; fake provider scripted to read→edit→run `bun test`→done; assert headless exit code 0 and the file is fixed.
+## Components (src/tui/components/*.ts)
+
+```ts
+export class Timeline extends Component {      // virtualized; messages + toolcalls; 60fps scroll, scrollbars, mouse
+  append(m:Message):void; update(m:Message):void; scrollToBottom():void; messages():Message[]
+}
+export class ThinkingBlock extends Component { toggle():void; visible:boolean }    // Alt+T
+export class ToolCallView extends Component { collapsed:boolean; toggle():void }
+export class StatusBar extends Component {     // model, agent, mode, tokens, context %, cost, git branch — from client.state()
+}
+export class Sidebar extends Component { setTodos(t:TodoItem[]):void; setFilesChanged(f:string[]):void; toggle():void }
+export interface TodoItem { content:string; status:'pending'|'in_progress'|'completed'; activeForm?:string }
+export class TabBar extends Component { add(t:{id:string;title:string}):void; activate(id:string):void }
+export class ScrollBar extends Component {}
+```
+
+## Input editor (src/tui/input/*.ts)
+
+```ts
+export class Editor extends Component {        // multiline buffer; Shift/Ctrl/Alt+Enter, Ctrl+J, \-Enter insert newline
+  value():string; setValue(s:string):void; clear():void
+  onSubmit?:(text:string, images:ImagePart[])=>void
+}
+export class EmacsBindings { handle(e:KeyEvent, ed:Editor):boolean }   // Ctrl+A/E/K/U/W/Y
+export class InputHistory { add(s:string):void; prev(cur:string):string|null; search(q:string):string[] /*Ctrl+R*/; stash(s:string):void; popStash():string|null /*Ctrl+S*/ }
+export class MentionPopup extends Component { open(trigger:'@'|'/'|'!'):void; setItems(i:Array<{label:string;insert:string}>):void }
+export function fuzzyFilter(q:string, items:string[], limit:number):string[]
+export class ChipTray { addImage(img:ImagePart):number /*[Image #N]*/; collapsePaste(text:string):string /*[Pasted text #N +X lines] when >10 lines*/ }
+```
+
+## Dialogs (src/tui/dialogs/*.ts)
+
+```ts
+export class PermissionDialog implements Dialog {   // §3: once / always / reject-with-feedback
+  constructor(req:PermissionRequest, onReply:(r:PermissionReply, feedback?:string)=>void)
+}
+export class QuestionDialog implements Dialog { constructor(req:QuestionRequest, cb:(a:QuestionAnswer)=>void) }   // free-text always allowed
+export class ModelPickerDialog implements Dialog { constructor(models:ModelInfo[], recent:string[], cb:(spec:string)=>void) }
+export class SessionListDialog implements Dialog { constructor(sessions:SessionMeta[], cb:(id:string|null)=>void) }  // search, archive, delete, rename, children indented
+export class RewindDialog implements Dialog { constructor(messages:Message[], cb:(messageId:string, mode:'both'|'conversation'|'code'|'summarize-from'|'summarize-to')=>void) }
+export class PaletteDialog implements Dialog {}    // Ctrl+P: all slash commands + actions, fuzzy
+export class WhichKeyDialog implements Dialog {}   // '?' on empty input
+```
+
+## Slash commands (src/tui/commands/*.ts)
+
+```ts
+export interface SlashCommand { name:string; description:string; args?:string; run(args:string, ctx:SlashCtx):Promise<void>|void }
+export interface SlashCtx { app:App; client:TuiClient; print(text:string):void }
+export class SlashRegistry { register(c:SlashCommand):void; get(name:string):SlashCommand|undefined; list():SlashCommand[] }
+```
+Each commands module registers its set per §6 list; wave-3+ commands (`/mcp /plugins /hooks /share /loop`) register as stubs printing "available in wave 3".
+
+## Instructions / agents / commands / skills upgrades (§9–11)
+
+```ts
+// instructions.ts (owned by instructions-v2) — adds:
+export interface InstructionBundle { text:string; files:string[] }
+export async function loadInstructions(opts:{cwd:string; config:LoadedConfig}):Promise<InstructionBundle>   // AGENTS.md→CLAUDE.md fallback, user→ancestors root→cwd, AGENTS.local.md, @path imports (4 hops), HTML comments stripped, config `instructions` incl. URLs (5s timeout)
+// rules.ts
+export interface ScopedRule { paths:string[]; body:string; file:string }
+export async function loadRules(cwd:string):Promise<ScopedRule[]>          // .argonaut/rules/*.md with paths: frontmatter
+export function rulesForPath(rules:ScopedRule[], relPath:string):string[]
+// init.ts
+export async function generateAgentsMd(cwd:string, client:Pick<TuiClient,'prompt'>):Promise<string>  // /init
+// agents.ts (agents-v2) — adds markdown frontmatter loading:
+export interface LoadedAgent extends AgentConfig { name:string; body?:string; source:'builtin'|'project'|'user' }
+export async function loadAgents(cwd:string, config:LoadedConfig):Promise<LoadedAgent[]>  // nested → team/reviewer; builtins: build/plan/general/explore + hidden compaction/title/summary
+// tools/subagent.ts
+export const subagentTool:Tool; export const sendMessageTool:Tool    // §2/§10: child session via agent loop, depth 3, concurrency 20, background default, fork mode shares messages
+// commands.ts (commands-v2) — adds $ARGUMENTS/$1/$name, !`cmd` expansion, @file inclusion; skills.ts (skills-v2) — adds when_to_use auto-invocation metadata, context:fork, .claude/skills + .opencode/skills compat readers
+```
+
+## Entry (src/tui/main.ts)
+
+```ts
+export async function openTui(opts:{cwd:string; sessionId?:string; continueLast?:boolean; model?:string; agent?:string; mode?:PermissionMode}):Promise<number>
+```
+
+## Exit test (owned by tui-exit-test)
+
+`test/tui-exit.test.ts`: boots `openTui` on a VirtualTerm with the fake provider; asserts (1) TUI renders prompt within budget, (2) submitting a prompt streams a fake-provider reply into the timeline, (3) a scripted `edit` tool call triggers the PermissionDialog and approving it (choose `once`) applies the edit.
+
+## Conventions for wave 2
+
+- No runtime deps; ANSI emitted by renderer only. All colors through Theme. No color-only status (a11y): status glyphs paired with labels.
+- Components never do I/O; they read from TuiClient/bus subscriptions.
+- Every module: one source file (or its declared extra) + exactly one test file; tests offline via VirtualTerm + fake provider.
+- Failing wave-1 test fixes must land in module 01/02 before dependent UI work merges.
