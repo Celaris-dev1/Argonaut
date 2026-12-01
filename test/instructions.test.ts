@@ -56,6 +56,12 @@ describe('loadInstructions', () => {
     expect(await loadInstructions(root, cfg())).toEqual(['claude rules']);
   });
 
+  test('falls back to CLAUDE.md when AGENTS.md is empty', async () => {
+    await write(join(root, 'AGENTS.md'), '');
+    await write(join(root, 'CLAUDE.md'), 'claude rules');
+    expect(await loadInstructions(root, cfg())).toEqual(['claude rules']);
+  });
+
   test('prefers AGENTS.md over CLAUDE.md in the same directory', async () => {
     await write(join(root, 'AGENTS.md'), 'agents');
     await write(join(root, 'CLAUDE.md'), 'claude');
@@ -122,8 +128,35 @@ describe('loadInstructions', () => {
     expect(await loadInstructions(root, cfg(['rules/*.md']))).toEqual(['one', 'two']);
   });
 
+  test('expands character-class globs', async () => {
+    await write(join(root, 'rules', 'a.md'), 'a');
+    await write(join(root, 'rules', 'b.md'), 'b');
+    await write(join(root, 'rules', 'c.md'), 'c');
+    expect(await loadInstructions(root, cfg(['rules/[ab].md']))).toEqual(['a', 'b']);
+    expect(await loadInstructions(root, cfg(['rules/[!b].md']))).toEqual(['a', 'c']);
+  });
+
+  test('expands parent-relative globs', async () => {
+    await write(join(root, 'rules', 'one.md'), 'one');
+    await write(join(root, 'rules', 'two.md'), 'two');
+    const nested = join(root, 'sub');
+    await mkdir(nested, { recursive: true });
+    expect(await loadInstructions(nested, cfg(['../rules/*.md']))).toEqual(['one', 'two']);
+  });
+
+  test('expands absolute globs', async () => {
+    await write(join(root, 'rules', 'one.md'), 'one');
+    await write(join(root, 'rules', 'two.md'), 'two');
+    expect(await loadInstructions(root, cfg([join(root, 'rules', '*.md')]))).toEqual(['one', 'two']);
+  });
+
   test('ignores missing configured files', async () => {
     expect(await loadInstructions(root, cfg(['nope.md', 'nope/*.md']))).toEqual([]);
+  });
+
+  test('tolerates a malformed instructions value', async () => {
+    const malformed = { config: { instructions: { a: 1 } }, layers: [], invalidKeys: [] } as unknown as LoadedConfig;
+    expect(await loadInstructions(root, malformed)).toEqual([]);
   });
 
   test('reads file:// URLs', async () => {
