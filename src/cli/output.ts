@@ -50,6 +50,50 @@ function shortJson(value: unknown): string {
 }
 
 /**
+ * Work out the *incremental* text for a `message.part` event.
+ *
+ * Providers differ: some emit cumulative snapshots (`part.text` grows, `delta`
+ * is the new suffix), others emit bare chunks (`part.text` is just the chunk).
+ * We treat `part.text` as authoritative when it extends what we have already
+ * seen, and fall back to `delta` otherwise. This keeps text output free of
+ * duplicated fragments regardless of provider style.
+ */
+function advance(prev: string, full: string, delta?: string): { chunk: string; next: string } {
+  if (full.length >= prev.length && full.startsWith(prev)) {
+    return { chunk: full.slice(prev.length), next: full };
+  }
+  if (typeof delta === 'string' && delta.length > 0) {
+    return { chunk: delta, next: prev + delta };
+  }
+  if (full.length > 0) {
+    return { chunk: full, next: prev + full };
+  }
+  return { chunk: '', next: prev };
+}
+
+/**
+ * Append a part to a message's part list, collapsing consecutive text /
+ * reasoning snapshots so a cumulative stream does not produce duplicate parts.
+ */
+function mergePart(parts: Part[], part: Part): void {
+  const last = parts[parts.length - 1];
+  if (last && last.type === 'text' && part.type === 'text' && part.text.startsWith(last.text)) {
+    parts[parts.length - 1] = part;
+    return;
+  }
+  if (
+    last &&
+    last.type === 'reasoning' &&
+    part.type === 'reasoning' &&
+    part.text.startsWith(last.text)
+  ) {
+    parts[parts.length - 1] = part;
+    return;
+  }
+  parts.push(part);
+}
+
+/**
  * Renders the event stream produced by the agent loop in one of the three
  * headless output formats.
  *
@@ -69,11 +113,14 @@ export class OutputWriter {
   private sessionId: string | null = null;
   private finished = false;
 
-  private streamedText = '';
+  /** Text streamed for the *current* assistant message (used to de-dupe final()). */
+  private lastAssistantText = '';
   private assistantTurns = 0;
   private readonly toolNames = new Map<string, string>();
   private readonly pendingMessages = new Map<string, PendingMessage>();
   private readonly permissionRequests = new Map<string, PermissionRequest>();
+  private readonly textByMessage = new Map<string, string>();
+  private readonly reasoningByMessage = new Map<string, string>();
 
   constructor(format: OutputFormat, includePartial: boolean) {
     this.format = format;
@@ -82,6 +129,7 @@ export class OutputWriter {
 
   attach(bus: EventBus, sessionId: string): void {
     this.detach();
+    this.resetState();
     this.sessionId = sessionId;
 
     if (this.format === 'json') {
@@ -110,17 +158,22 @@ export class OutputWriter {
 
     sub('message.start', (p) => {
       this.pendingMessages.set(p.messageId, { role: p.role, parts: [] });
+      this.textByMessage.delete(p.messageId);
+      this.reasoningByMessage.delete(p.messageId);
+      if (p.role === 'assistant') this.lastAssistantText = '';
     });
 
     sub('message.part', (p) => {
       const rec = this.pendingMessages.get(p.messageId);
-      if (rec) rec.parts.push(p.part);
+      if (rec) mergePart(rec.parts, p.part);
       this.onPart(p.messageId, p.part, p.delta);
     });
 
     sub('message.end', (p) => {
       const rec = this.pendingMessages.get(p.messageId);
       this.pendingMessages.delete(p.messageId);
+      this.textByMessage.delete(p.messageId);
+      this.reasoningByMessage.delete(p.messageId);
       const role = rec?.role ?? 'assistant';
       const parts = rec?.parts ?? [];
       if (role === 'assistant') this.assistantTurns += 1;
@@ -254,7 +307,9 @@ export class OutputWriter {
 
   private finishText(r: FinalResult): void {
     const result = typeof r.result === 'string' ? r.result : '';
-    const streamed = this.streamedText;
+    // Compare against the *last* assistant message only: `result` is the final
+    // assistant text, so earlier turns must not make it look un-streamed.
+    const streamed = this.lastAssistantText;
 
     if (result.length > 0 && result.trim() !== streamed.trim()) {
       if (streamed.length > 0 && !streamed.endsWith('\n')) this.write('\n');
@@ -270,22 +325,25 @@ export class OutputWriter {
     const role = this.pendingMessages.get(messageId)?.role;
 
     if (part.type === 'text') {
-      const chunk = typeof delta === 'string' && delta.length > 0 ? delta : part.text;
-      if (typeof chunk !== 'string' || chunk.length === 0) return;
       if (role !== undefined && role !== 'assistant') return;
+      const full = typeof part.text === 'string' ? part.text : '';
+      const prev = this.textByMessage.get(messageId) ?? '';
+      const { chunk, next } = advance(prev, full, delta);
+      this.textByMessage.set(messageId, next);
+      if (chunk.length === 0) return;
 
       if (this.format === 'text') {
-        this.streamedText += chunk;
+        this.lastAssistantText += chunk;
         this.write(chunk);
         return;
       }
-      if (this.format === 'stream-json' && this.includePartial && typeof delta === 'string' && delta.length > 0) {
+      if (this.format === 'stream-json' && this.includePartial) {
         this.emitJson({
           type: 'stream_event',
           session_id: this.sessionId,
           event: {
             type: 'content_block_delta',
-            delta: { type: 'text_delta', text: delta },
+            delta: { type: 'text_delta', text: chunk },
           },
         });
       }
@@ -293,17 +351,32 @@ export class OutputWriter {
     }
 
     if (part.type === 'reasoning') {
-      if (this.format === 'stream-json' && this.includePartial && typeof delta === 'string' && delta.length > 0) {
+      const full = typeof part.text === 'string' ? part.text : '';
+      const prev = this.reasoningByMessage.get(messageId) ?? '';
+      const { chunk, next } = advance(prev, full, delta);
+      this.reasoningByMessage.set(messageId, next);
+      if (this.format === 'stream-json' && this.includePartial && chunk.length > 0) {
         this.emitJson({
           type: 'stream_event',
           session_id: this.sessionId,
           event: {
             type: 'content_block_delta',
-            delta: { type: 'thinking_delta', thinking: delta },
+            delta: { type: 'thinking_delta', thinking: chunk },
           },
         });
       }
     }
+  }
+
+  private resetState(): void {
+    this.finished = false;
+    this.lastAssistantText = '';
+    this.assistantTurns = 0;
+    this.toolNames.clear();
+    this.pendingMessages.clear();
+    this.permissionRequests.clear();
+    this.textByMessage.clear();
+    this.reasoningByMessage.clear();
   }
 
   private emitJson(ev: StreamJsonEvent): void {
