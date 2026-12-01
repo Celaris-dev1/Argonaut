@@ -280,7 +280,13 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     return EXIT.usage;
   }
 
-  const command = args.command ?? (args.flags.print ? 'run' : undefined);
+  // A bare positional that is not a known subcommand is an unknown command, not
+  // a prompt: the contract only treats `run` / `-p` as prompt-bearing. The real
+  // parser folds such a token into `prompt`, so recover it here.
+  const barePositional =
+    args.command === undefined && !args.flags.print ? args.prompt : undefined;
+  const command =
+    args.command ?? (args.flags.print ? 'run' : barePositional);
 
   // `debug paths` is handled before any config/storage wiring so it works even
   // in a broken environment.
