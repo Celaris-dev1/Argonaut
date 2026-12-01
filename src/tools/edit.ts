@@ -106,8 +106,8 @@ function hashBytes(data: Uint8Array): string {
 
 /**
  * Candidate spellings of `old` to try against the file. Models routinely emit
- * `\n` while the file on disk uses CRLF; we accept that without rewriting the
- * rest of the file.
+ * `\n` while the file on disk uses CRLF (and vice versa); we accept that
+ * without rewriting the rest of the file.
  */
 function oldCandidates(old: string, content: string): string[] {
   const out = [old];
@@ -419,11 +419,21 @@ export const editTool: Tool<EditInput> = {
       );
     }
 
+    // When we adapted `old` to the file's line endings, adapt `new` the same
+    // way so the replacement does not mix CRLF and LF in one file.
+    const fileCrlf = file.text.includes('\r\n');
+    const replacement =
+      needle !== edit.old
+        ? fileCrlf
+          ? edit.new.replace(/\r?\n/g, '\r\n')
+          : edit.new.replace(/\r\n/g, '\n')
+        : edit.new;
+
     // --- apply ------------------------------------------------------------
     const count = edit.replaceAll ? hits.length : 1;
     const nextText = edit.replaceAll
-      ? file.text.split(needle).join(edit.new)
-      : file.text.slice(0, hits[0]!) + edit.new + file.text.slice(hits[0]! + needle.length);
+      ? file.text.split(needle).join(replacement)
+      : file.text.slice(0, hits[0]!) + replacement + file.text.slice(hits[0]! + needle.length);
 
     if (nextText === file.text) fail(`edit: ${absPath} was not changed`);
 
@@ -435,7 +445,7 @@ export const editTool: Tool<EditInput> = {
 
     // --- report -----------------------------------------------------------
     const startLine = lineNumberAt(file.text, hits[0]!);
-    const diff = capDiff(renderDiff(needle, edit.new));
+    const diff = capDiff(renderDiff(needle, replacement));
     const header =
       count === 1
         ? `edited ${absPath} (1 replacement at line ${startLine})`
