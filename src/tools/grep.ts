@@ -2,11 +2,11 @@
  * grep tool (contract §2).
  *
  * Thin, deterministic wrapper around the ripgrep binary that ships in
- * `vendor/ripgrep/<platform>-<arch>/rg`. The tool never shells out through a
- * shell: the binary is spawned directly with an argv array, so model supplied
- * patterns are not subject to shell expansion (§21).
+ * `vendor/ripgrep/<platform>-<arch>/rg`. The binary is spawned directly with an
+ * argv array — never through a shell — so model supplied patterns are not
+ * subject to shell expansion (§21).
  *
- * Supported parameters (contract §2):
+ * Parameters (contract §2):
  *   pattern      required regex (ripgrep syntax)
  *   path         file or directory to search (defaults to ctx.cwd)
  *   include      glob filter for file names, e.g. "*.ts"
@@ -18,9 +18,9 @@
  *   head_limit   max result rows (default 250, 0 = unlimited)
  *   offset       rows to skip before applying head_limit
  *
- * Output is produced by asking ripgrep for `--json` and parsing the event
- * stream, which keeps paths/line numbers/columns exact and avoids parsing
- * human oriented text output.
+ * `content` mode consumes ripgrep's `--json` event stream so paths, line
+ * numbers and columns stay exact. `files` and `count` modes use the plain
+ * `--null` separated output, which is already unambiguous.
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -67,8 +67,7 @@ const CASES: readonly GrepCase[] = ['sensitive', 'insensitive', 'smart'];
 
 function platformDir(): string {
   const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
-  const platform = process.platform;
-  return `${platform}-${arch}`;
+  return `${process.platform}-${arch}`;
 }
 
 function binaryName(): string {
@@ -158,21 +157,17 @@ function normalize(input: GrepInput, cwd: string): NormalizedInput {
   const caseMode = (optionalString(input.case, 'case') ?? 'smart') as GrepCase;
   if (!CASES.includes(caseMode)) fail(`"case" must be one of ${CASES.join(', ')}`);
 
-  const context = optionalInt(input.context, 'context', 0, MAX_CONTEXT) ?? 0;
-  const headLimit = optionalInt(input.head_limit, 'head_limit', 0, 100_000) ?? DEFAULT_HEAD_LIMIT;
-  const offset = optionalInt(input.offset, 'offset', 0, 1_000_000) ?? 0;
-
   return {
     pattern,
     path,
     include: optionalString(input.include, 'include'),
     type: optionalString(input.type, 'type'),
     outputMode,
-    context,
+    context: optionalInt(input.context, 'context', 0, MAX_CONTEXT) ?? 0,
     case: caseMode,
     multiline: optionalBool(input.multiline, 'multiline') ?? false,
-    headLimit,
-    offset,
+    headLimit: optionalInt(input.head_limit, 'head_limit', 0, 100_000) ?? DEFAULT_HEAD_LIMIT,
+    offset: optionalInt(input.offset, 'offset', 0, 1_000_000) ?? 0,
   };
 }
 
@@ -181,7 +176,7 @@ function normalize(input: GrepInput, cwd: string): NormalizedInput {
 /* ------------------------------------------------------------------ */
 
 function buildArgs(input: NormalizedInput): string[] {
-  const args: string[] = ['--json', '--no-config', '--no-messages', '--hidden'];
+  const args: string[] = ['--no-config'];
 
   switch (input.case) {
     case 'insensitive':
@@ -199,11 +194,12 @@ function buildArgs(input: NormalizedInput): string[] {
   if (input.type) args.push('--type', input.type);
 
   if (input.outputMode === 'files') {
-    args.push('--files-with-matches');
+    args.push('--files-with-matches', '--null');
   } else if (input.outputMode === 'count') {
-    args.push('--count-matches');
-  } else if (input.context > 0) {
-    args.push('--context', String(input.context));
+    args.push('--count-matches', '--null');
+  } else {
+    args.push('--json');
+    if (input.context > 0) args.push('--context', String(input.context));
   }
 
   // `--` terminates option parsing so patterns starting with `-` are safe.
@@ -212,48 +208,8 @@ function buildArgs(input: NormalizedInput): string[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* ripgrep JSON event parsing                                          */
+/* Output parsing                                                      */
 /* ------------------------------------------------------------------ */
-
-interface RgText {
-  text?: string;
-}
-
-interface RgMatch {
-  path?: RgText;
-  lines?: RgText;
-  line_number?: number;
-  absolute_offset?: number;
-  submatches?: Array<{ start?: number; end?: number }>;
-}
-
-interface RgEvent {
-  type?: string;
-  data?: {
-    path?: RgText;
-    lines?: RgText;
-    line_number?: number;
-    absolute_offset?: number;
-    submatches?: Array<{ start?: number; end?: number }>;
-    stats?: { matched_lines?: number; matches?: number };
-    binary_offset?: number | null;
-  };
-}
-
-function textOf(value: RgText | undefined): string {
-  return typeof value?.text === 'string' ? value.text : '';
-}
-
-/** Strip the single trailing newline ripgrep appends to each line payload. */
-function trimLine(text: string): string {
-  return text.endsWith('\n') ? text.slice(0, -1) : text;
-}
-
-function relativeTo(path: string, cwd: string): string {
-  if (!isAbsolute(path)) return path;
-  const base = cwd.endsWith('/') ? cwd : `${cwd}/`;
-  return path.startsWith(base) ? path.slice(base.length) : path;
-}
 
 interface Row {
   path: string;
@@ -267,16 +223,45 @@ interface ParseResult {
   binaryFiles: string[];
 }
 
+function relativeTo(path: string, cwd: string): string {
+  if (!isAbsolute(path)) return path;
+  const base = cwd.endsWith('/') ? cwd : `${cwd}/`;
+  return path.startsWith(base) ? path.slice(base.length) : path;
+}
+
+/** Strip the single trailing newline ripgrep appends to each line payload. */
+function trimLine(text: string): string {
+  return text.endsWith('\n') ? text.slice(0, -1) : text;
+}
+
+/** ripgrep escapes NUL bytes as the literal text `\x00` in JSON payloads. */
+function looksBinary(text: string): boolean {
+  return text.includes('\\x00');
+}
+
+interface RgEvent {
+  type?: string;
+  data?: {
+    path?: { text?: string };
+    lines?: { text?: string };
+    line_number?: number;
+  };
+}
+
+function textOf(value: { text?: string } | undefined): string {
+  return typeof value?.text === 'string' ? value.text : '';
+}
+
 /**
- * Parse the ripgrep JSON stream into flat rows.
+ * Parse the ripgrep `--json` stream into flat rows.
  *
- * `--json` emits one JSON object per line; malformed lines are skipped rather
- * than failing the whole search (ripgrep can interleave diagnostics).
+ * One JSON object is emitted per line; malformed lines are skipped rather than
+ * failing the whole search (ripgrep can interleave diagnostics).
  */
-function parseEvents(stdout: string, cwd: string, mode: GrepOutputMode): ParseResult {
+function parseJsonEvents(stdout: string, cwd: string): ParseResult {
   const rows: Row[] = [];
   const binaryFiles: string[] = [];
-  const seenFiles = new Set<string>();
+  const seenBinary = new Set<string>();
 
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
@@ -289,54 +274,43 @@ function parseEvents(stdout: string, cwd: string, mode: GrepOutputMode): ParseRe
     }
     const data = event.data;
     if (!data) continue;
+    if (event.type !== 'match' && event.type !== 'context') continue;
 
-    if (event.type === 'begin') {
-      if (data.binary_offset !== undefined && data.binary_offset !== null) {
-        const p = textOf(data.path);
-        if (p) binaryFiles.push(relativeTo(p, cwd));
-      }
-      continue;
+    const path = relativeTo(textOf(data.path), cwd);
+    const text = trimLine(textOf(data.lines));
+    if (looksBinary(text) && !seenBinary.has(path)) {
+      seenBinary.add(path);
+      binaryFiles.push(path);
     }
-
-    if (event.type === 'match') {
-      const path = relativeTo(textOf(data.path), cwd);
-      if (mode === 'files') {
-        if (!seenFiles.has(path)) {
-          seenFiles.add(path);
-          rows.push({ path });
-        }
-        continue;
-      }
-      if (mode === 'count') continue;
-      rows.push({ path, line: data.line_number ?? 0, text: trimLine(textOf(data.lines)) });
-      continue;
-    }
-
-    if (event.type === 'context') {
-      if (mode !== 'content') continue;
-      const path = relativeTo(textOf(data.path), cwd);
-      rows.push({ path, line: data.line_number ?? 0, text: trimLine(textOf(data.lines)) });
-      continue;
-    }
-
-    if (event.type === 'end') {
-      if (mode === 'count') {
-        const path = relativeTo(textOf(data.path), cwd);
-        const count = data.stats?.matches ?? 0;
-        if (count > 0) rows.push({ path, count });
-      }
-      continue;
-    }
+    rows.push({ path, line: data.line_number ?? 0, text });
   }
 
   return { rows, binaryFiles };
+}
+
+/** Parse `--null` separated `path\0count\n` (count) or `path\0` (files) output. */
+function parseNullSeparated(stdout: string, cwd: string, mode: GrepOutputMode): ParseResult {
+  const rows: Row[] = [];
+  for (const chunk of stdout.split('\n')) {
+    if (chunk === '') continue;
+    const sep = chunk.indexOf('\0');
+    if (sep === -1) continue;
+    const path = relativeTo(chunk.slice(0, sep), cwd);
+    if (mode === 'files') {
+      rows.push({ path });
+    } else {
+      const count = Number.parseInt(chunk.slice(sep + 1), 10);
+      if (Number.isFinite(count) && count > 0) rows.push({ path, count });
+    }
+  }
+  return { rows, binaryFiles: [] };
 }
 
 /* ------------------------------------------------------------------ */
 /* Rendering                                                           */
 /* ------------------------------------------------------------------ */
 
-function render(rows: Row[], mode: GrepOutputMode, total: number, offset: number, headLimit: number): string {
+function render(rows: Row[], mode: GrepOutputMode, total: number, offset: number): string {
   if (rows.length === 0) return 'No matches found.';
 
   const lines: string[] = [];
@@ -362,12 +336,11 @@ function render(rows: Row[], mode: GrepOutputMode, total: number, offset: number
     }
   }
 
-  const shown = rows.length;
-  if (offset > 0 || shown < total) {
-    const end = offset + shown;
+  if (offset > 0 || rows.length < total) {
+    const end = offset + rows.length;
     lines.push('');
     lines.push(
-      `[showing ${offset + 1}-${end} of ${total}${shown < total ? `; use offset=${end} for more` : ''}]`,
+      `[showing ${offset + 1}-${end} of ${total}${rows.length < total ? `; use offset=${end} for more` : ''}]`,
     );
   }
   return lines.join('\n');
@@ -485,7 +458,6 @@ export const grepTool: Tool<GrepInput> = {
       result = await runRipgrep(bin, args, ctx.cwd, ctx.signal);
     } catch (err) {
       if (ctx.signal.aborted) throw new ArgoError(Codes.Abort, 'grep aborted');
-      const message = err instanceof Error ? err.message : String(err);
       if ((err as { code?: string }).code === 'ENOENT') {
         throw new ArgoError(
           Codes.ToolFailed,
@@ -493,6 +465,7 @@ export const grepTool: Tool<GrepInput> = {
           err,
         );
       }
+      const message = err instanceof Error ? err.message : String(err);
       throw new ArgoError(Codes.ToolFailed, `grep: failed to run ripgrep: ${message}`, err);
     }
 
@@ -508,20 +481,22 @@ export const grepTool: Tool<GrepInput> = {
       throw new ArgoError(Codes.ToolFailed, `grep: ${detail}`);
     }
 
-    const parsed = parseEvents(result.stdout, ctx.cwd, normalized.outputMode);
+    const parsed =
+      normalized.outputMode === 'content'
+        ? parseJsonEvents(result.stdout, ctx.cwd)
+        : parseNullSeparated(result.stdout, ctx.cwd, normalized.outputMode);
+
     const total = parsed.rows.length;
     const sliced =
       normalized.headLimit === 0
         ? parsed.rows.slice(normalized.offset)
         : parsed.rows.slice(normalized.offset, normalized.offset + normalized.headLimit);
 
-    const body = render(sliced, normalized.outputMode, total, normalized.offset, normalized.headLimit);
-    const notes: string[] = [];
-    if (parsed.binaryFiles.length > 0) {
-      notes.push(`binary files skipped: ${parsed.binaryFiles.join(', ')}`);
-    }
+    const body = render(sliced, normalized.outputMode, total, normalized.offset);
+    if (parsed.binaryFiles.length === 0) return { text: body };
 
-    return { text: notes.length > 0 ? `${body}\n\n${notes.join('\n')}` : body };
+    const unique = [...new Set(parsed.binaryFiles)];
+    return { text: `${body}\n\n[binary files matched: ${unique.join(', ')}]` };
   },
 };
 
