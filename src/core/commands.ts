@@ -16,9 +16,9 @@
 
 import { execSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export interface CustomCommand {
   name: string;
@@ -63,11 +63,11 @@ interface Frontmatter {
 
 function parseFrontmatter(raw: string): Frontmatter {
   const lines = raw.split(/\r?\n/);
-  if (lines.length === 0 || lines[0].trim() !== '---') return { data: {}, body: raw };
+  if (lines.length === 0 || (lines[0] ?? '').trim() !== '---') return { data: {}, body: raw };
 
   let end = -1;
   for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
+    if ((lines[i] ?? '').trim() === '---') {
       end = i;
       break;
     }
@@ -78,20 +78,21 @@ function parseFrontmatter(raw: string): Frontmatter {
   let listKey: string | null = null;
 
   for (let i = 1; i < end; i++) {
-    const line = lines[i];
+    const line = lines[i] ?? '';
     if (!line.trim() || line.trim().startsWith('#')) continue;
 
     const item = /^\s*-\s+(.*)$/.exec(line);
     if (item && listKey) {
-      (data[listKey] as string[]).push(unquote(item[1].trim()));
+      const bucket = data[listKey];
+      if (Array.isArray(bucket)) bucket.push(unquote((item[1] ?? '').trim()));
       continue;
     }
 
     const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
     if (!kv) continue;
 
-    const key = normalizeKey(kv[1]);
-    const value = kv[2].trim();
+    const key = normalizeKey(kv[1] ?? '');
+    const value = (kv[2] ?? '').trim();
 
     if (value === '') {
       data[key] = [];
@@ -155,10 +156,16 @@ function userCommandDirs(env: NodeJS.ProcessEnv): string[] {
   return dirs;
 }
 
+interface DirEntry {
+  name: string;
+  isDirectory(): boolean;
+  isFile(): boolean;
+}
+
 async function walkMarkdown(dir: string, prefix: string, out: string[]): Promise<void> {
-  let entries: Awaited<ReturnType<typeof readdir>>;
+  let entries: DirEntry[];
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    entries = (await readdir(dir, { withFileTypes: true })) as unknown as DirEntry[];
   } catch {
     return;
   }
@@ -263,7 +270,8 @@ function namedArgumentNames(hint: string | undefined): string[] {
   const re = /<([A-Za-z_][\w-]*)>|\[([A-Za-z_][\w-]*)\]/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(hint)) !== null) {
-    names.push(m[1] ?? m[2]);
+    const name = m[1] ?? m[2];
+    if (name) names.push(name);
   }
   return names;
 }
@@ -274,13 +282,15 @@ function buildNamedArgs(args: string[], hint: string | undefined): Map<string, s
 
   for (const arg of args) {
     const kv = /^([A-Za-z_][\w-]*)=(.*)$/s.exec(arg);
-    if (kv) named.set(kv[1], kv[2]);
+    if (kv && kv[1] !== undefined && kv[2] !== undefined) named.set(kv[1], kv[2]);
     else positional.push(arg);
   }
 
   const names = namedArgumentNames(hint);
   for (let i = 0; i < names.length && i < positional.length; i++) {
-    if (!named.has(names[i])) named.set(names[i], positional[i]);
+    const name = names[i];
+    const value = positional[i];
+    if (name !== undefined && value !== undefined && !named.has(name)) named.set(name, value);
   }
 
   return named;
@@ -290,19 +300,18 @@ function substitutePlaceholders(body: string, args: string[], hint: string | und
   const named = buildNamedArgs(args, hint);
   const positional = args.filter((a) => !/^[A-Za-z_][\w-]*=/s.test(a));
 
-  let out = body.split('$ARGUMENTS').join(args.join(' '));
-
-  out = out.replace(/\$(\d+)/g, (_m, digits: string) => {
-    const index = Number(digits) - 1;
-    return index >= 0 && index < positional.length ? positional[index] : '';
-  });
-
-  out = out.replace(/\$([A-Za-z_][\w-]*)/g, (match, name: string) => {
-    const value = named.get(name);
+  // Single pass so that text inserted for one placeholder is never
+  // re-scanned as another placeholder.
+  return body.replace(/\$(ARGUMENTS|\d+|[A-Za-z_][\w-]*)/g, (match, token: string) => {
+    if (token === 'ARGUMENTS') return args.join(' ');
+    if (/^\d+$/.test(token)) {
+      const index = Number(token) - 1;
+      const value = index >= 0 && index < positional.length ? positional[index] : '';
+      return value ?? '';
+    }
+    const value = named.get(token);
     return value === undefined ? match : value;
   });
-
-  return out;
 }
 
 function includeFiles(body: string, cwd: string): string {
@@ -311,16 +320,15 @@ function includeFiles(body: string, cwd: string): string {
     try {
       if (!existsSync(target) || !statSync(target).isFile()) return match;
       if (statSync(target).size > MAX_INCLUDE_BYTES) return match;
-      return `${lead}${require_read(target)}`;
+      return `${lead}${readIncluded(target)}`;
     } catch {
       return match;
     }
   });
 }
 
-function require_read(path: string): string {
+function readIncluded(path: string): string {
   // Synchronous read keeps the include pass simple and ordered.
-  const { readFileSync } = require('node:fs') as typeof import('node:fs');
   return readFileSync(path, 'utf8');
 }
 
@@ -357,6 +365,3 @@ export async function expandCommand(cmd: CustomCommand, args: string[], cwd: str
   const withFiles = includeFiles(withArgs, root);
   return runShell(withFiles, root);
 }
-
-/** Exported for tests: the directory separator used when nesting. */
-export const COMMAND_NAME_SEPARATOR = sep === '\\' ? '/' : '/';
