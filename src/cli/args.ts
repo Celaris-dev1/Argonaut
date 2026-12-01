@@ -180,6 +180,13 @@ function isFlagToken(tok: string): boolean {
   return tok.length > 1 && tok.startsWith('-');
 }
 
+/**
+ * Strict decimal number grammar. `Number()` alone is too permissive: it maps
+ * `''` and `'   '` to 0 and accepts hex (`0x10`) / binary (`0b11`) literals,
+ * which would silently turn a missing value into a bogus number.
+ */
+const NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 /** Pull a flag's value from `--flag=value` or the following argv token. */
 function takeValue(
   inline: string | undefined,
@@ -237,7 +244,11 @@ function applyFlag(
 
     case 'number': {
       const { value, next } = takeValue(inline, argv, index, display);
-      const parsed = Number(value);
+      const trimmed = value.trim();
+      if (trimmed.length === 0 || !NUMBER_RE.test(trimmed)) {
+        throw new Error(`flag ${display} expects a number (got "${value}")`);
+      }
+      const parsed = Number(trimmed);
       if (!Number.isFinite(parsed)) {
         throw new Error(`flag ${display} expects a number (got "${value}")`);
       }
@@ -308,10 +319,13 @@ export function parseArgs(argv: string[]): CliArgs {
     }
 
     if (isFlagToken(tok)) {
-      const name = tok.slice(1);
+      // Short flags also accept the attached `-m=value` form.
+      const eq = tok.indexOf('=');
+      const name = eq === -1 ? tok.slice(1) : tok.slice(1, eq);
+      const inline = eq === -1 ? undefined : tok.slice(eq + 1);
       const spec = SHORT_FLAGS[name];
       if (!spec) throw new Error(`unknown flag: -${name}`);
-      index = applyFlag(spec, `-${name}`, undefined, argv, index, flags);
+      index = applyFlag(spec, `-${name}`, inline, argv, index, flags);
       continue;
     }
 
