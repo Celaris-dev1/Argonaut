@@ -28,7 +28,7 @@
  */
 const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/y;
 
-/** True when `s` starts with an ANSI escape sequence at `i`. */
+/** Return the ANSI escape sequence starting at `i`, or null. */
 function ansiAt(s: string, i: number): string | null {
   ANSI_RE.lastIndex = i;
   const m = ANSI_RE.exec(s);
@@ -40,10 +40,12 @@ export function stripAnsi(s: string): string {
   let out = '';
   let i = 0;
   while (i < s.length) {
-    const esc = s.charCodeAt(i) === 0x1b ? ansiAt(s, i) : null;
-    if (esc) {
-      i += esc.length;
-      continue;
+    if (s.charCodeAt(i) === 0x1b) {
+      const esc = ansiAt(s, i);
+      if (esc) {
+        i += esc.length;
+        continue;
+      }
     }
     out += s[i];
     i += 1;
@@ -54,6 +56,33 @@ export function stripAnsi(s: string): string {
 /** True when `seq` is an SGR (Select Graphic Rendition) sequence. */
 function isSgr(seq: string): boolean {
   return seq.startsWith('\x1b[') && seq.endsWith('m');
+}
+
+/**
+ * Fold every SGR escape found in `text` into the running `active` state.
+ *
+ * A reset (`\x1b[0m` / `\x1b[m`) clears the state; any other SGR is appended.
+ * This is enough to re-emit styling on continuation lines without a full SGR
+ * interpreter.
+ */
+function foldSgr(active: string, text: string): string {
+  let state = active;
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 0x1b) {
+      const esc = ansiAt(text, i);
+      if (esc) {
+        if (isSgr(esc)) {
+          const body = esc.slice(2, -1);
+          state = body === '' || body === '0' ? '' : state + esc;
+        }
+        i += esc.length;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return state;
 }
 
 /* ------------------------------------------------------------------ */
@@ -143,7 +172,7 @@ export function stringWidth(s: string): number {
 /* ------------------------------------------------------------------ */
 
 interface Token {
-  /** Raw text including any leading ANSI escapes. */
+  /** Raw text including any attached ANSI escapes. */
   text: string;
   /** Visible width of the token. */
   width: number;
@@ -152,9 +181,9 @@ interface Token {
 }
 
 /**
- * Split `s` into wrap tokens: words, whitespace runs, and ANSI escapes.
- * ANSI escapes are attached to the following visible token (or emitted as a
- * standalone zero-width token when trailing).
+ * Split `s` into wrap tokens: words, whitespace runs, and standalone ANSI
+ * escapes. ANSI escapes are attached to the following visible token (or
+ * emitted as a standalone zero-width token when trailing).
  */
 function tokenize(s: string): Token[] {
   const tokens: Token[] = [];
@@ -180,9 +209,8 @@ function tokenize(s: string): Token[] {
 
     const cp = s.codePointAt(i)!;
     const ch = cp > 0xffff ? s.slice(i, i + 2) : s[i]!;
-    const isSpace = ch === ' ' || ch === '\t';
 
-    if (isSpace) {
+    if (ch === ' ' || ch === '\t') {
       flushAnsi();
       let run = '';
       while (i < s.length) {
@@ -255,6 +283,13 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
   // Active SGR sequences, re-emitted at the start of continuation lines.
   let activeSgr = '';
 
+  /** Append raw text to the current line, folding any SGR state it carries. */
+  const append = (text: string, w: number) => {
+    line += text;
+    lineWidth += w;
+    activeSgr = foldSgr(activeSgr, text);
+  };
+
   const pushLine = () => {
     out.push(line);
     line = activeSgr;
@@ -264,18 +299,14 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
   for (const tok of tokens) {
     if (tok.width === 0) {
       // ANSI-only token: append and track SGR state.
-      line += tok.text;
-      if (isSgr(tok.text)) {
-        activeSgr = updateSgrState(activeSgr, tok.text);
-      }
+      append(tok.text, 0);
       continue;
     }
 
     if (tok.space) {
       // Whitespace: keep if it fits, otherwise break (dropping the space).
       if (lineWidth + tok.width <= width) {
-        line += tok.text;
-        lineWidth += tok.width;
+        append(tok.text, tok.width);
       } else if (lineWidth > 0) {
         pushLine();
       }
@@ -284,9 +315,7 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
 
     // A word. If it fits on the current line, append it.
     if (lineWidth + tok.width <= width) {
-      line += tok.text;
-      lineWidth += tok.width;
-      if (isSgr(tok.text)) activeSgr = updateSgrState(activeSgr, tok.text);
+      append(tok.text, tok.width);
       continue;
     }
 
@@ -301,19 +330,12 @@ function wrapParagraph(paragraph: string, width: number, out: string[]): void {
       for (let k = 0; k < pieces.length; k++) {
         const piece = pieces[k]!;
         const isLast = k === pieces.length - 1;
-        if (isLast) {
-          line += piece.text;
-          lineWidth = piece.width;
-        } else {
-          line += piece.text;
-          pushLine();
-        }
+        append(piece.text, piece.width);
+        if (!isLast) pushLine();
       }
     } else {
-      line += tok.text;
-      lineWidth = tok.width;
+      append(tok.text, tok.width);
     }
-    if (isSgr(tok.text)) activeSgr = updateSgrState(activeSgr, tok.text);
   }
 
   out.push(line);
@@ -358,17 +380,4 @@ function breakWord(word: string, width: number): Piece[] {
     pieces.push({ text: cur, width: curWidth });
   }
   return pieces;
-}
-
-/**
- * Fold a new SGR sequence into the running "active" state.
- *
- * We keep it simple: a reset (`\x1b[0m` or `\x1b[m`) clears the state, any
- * other SGR is appended. This is enough to re-emit styling on continuation
- * lines without a full SGR interpreter.
- */
-function updateSgrState(active: string, seq: string): string {
-  const body = seq.slice(2, -1); // strip ESC[ and m
-  if (body === '' || body === '0') return '';
-  return active + seq;
 }
