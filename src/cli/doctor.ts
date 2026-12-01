@@ -13,7 +13,7 @@
  * exit 1.
  */
 
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 import type { LoadedConfig } from '../config/loader';
@@ -25,7 +25,13 @@ interface DoctorCheck {
   detail?: string;
 }
 
-/** Provider type -> environment variables that satisfy its credentials. */
+/**
+ * Provider type -> environment variables that satisfy its credentials.
+ *
+ * These are *alternatives*: any one of them being set is enough (e.g. Google
+ * accepts GEMINI_API_KEY, GOOGLE_API_KEY or GOOGLE_GENERATIVE_AI_API_KEY).
+ * Types listed in `REQUIRED_ALL` instead need every listed variable.
+ */
 const PROVIDER_ENV: Record<string, string[]> = {
   anthropic: ['ANTHROPIC_API_KEY'],
   openai: ['OPENAI_API_KEY'],
@@ -42,6 +48,9 @@ const PROVIDER_ENV: Record<string, string[]> = {
   local: [],
   fake: [],
 };
+
+/** Provider types whose env vars must *all* be present (not alternatives). */
+const REQUIRED_ALL = new Set(['bedrock']);
 
 /** Provider types that never require credentials. */
 const CREDENTIAL_FREE = new Set(['ollama', 'lmstudio', 'vllm', 'local', 'fake']);
@@ -98,11 +107,62 @@ function checkInvalidKeys(cfg: LoadedConfig): DoctorCheck {
 
 function checkCredentials(cfg: LoadedConfig): DoctorCheck {
   const env = process.env;
-  const providers = cfg?.config?.providers ?? {};
+  const rawProviders = cfg?.config?.providers;
+  if (rawProviders !== undefined && rawProviders !== null && !isPlainObject(rawProviders)) {
+    return {
+      check: 'providers.credentials',
+      ok: false,
+      detail: 'providers must be an object keyed by provider name',
+    };
+  }
+  const providers: Record<string, ProviderConfig> = isPlainObject(rawProviders)
+    ? (rawProviders as Record<string, ProviderConfig>)
+    : {};
   const names = Object.keys(providers);
 
-  if (names.length === 0) {
-    // Nothing declared: fall back to probing the environment for any known key.
+  const problems: string[] = [];
+  const okList: string[] = [];
+
+  for (const name of names) {
+    const raw = providers[name];
+    const providerCfg: ProviderConfig = isPlainObject(raw) ? (raw as ProviderConfig) : {};
+    const type = inferType(name, providerCfg);
+    const verdict = credentialVerdict(type, providerCfg, env);
+    if (verdict.ok) {
+      okList.push(`${name}${verdict.via ? ` (${verdict.via})` : ''}`);
+    } else {
+      problems.push(`${name}${type ? ` [${type}]` : ''}: ${verdict.reason}`);
+    }
+  }
+
+  // The default model's provider must also be usable — even when no providers
+  // are declared explicitly (the model spec alone names the provider).
+  const defaultModel = cfg?.config?.model;
+  let defaultModelChecked = false;
+  if (typeof defaultModel === 'string' && defaultModel.length > 0) {
+    const specProvider = defaultModel.split('/')[0];
+    if (specProvider && specProvider !== defaultModel && !names.includes(specProvider)) {
+      defaultModelChecked = true;
+      const verdict = credentialVerdict(inferType(specProvider, {}), {}, env);
+      if (verdict.ok) {
+        okList.push(`default model ${defaultModel}${verdict.via ? ` (${verdict.via})` : ''}`);
+      } else {
+        problems.push(`default model "${defaultModel}": ${verdict.reason}`);
+      }
+    }
+  }
+
+  if (problems.length > 0) {
+    return {
+      check: 'providers.credentials',
+      ok: false,
+      detail: problems.join('; '),
+    };
+  }
+
+  if (names.length === 0 && !defaultModelChecked) {
+    // Nothing declared and no default model: fall back to probing the
+    // environment for any known key.
     const found = ALL_PROVIDER_ENV.filter((name) => isSet(env[name]));
     if (found.length > 0) {
       return {
@@ -119,41 +179,6 @@ function checkCredentials(cfg: LoadedConfig): DoctorCheck {
     };
   }
 
-  const problems: string[] = [];
-  const okList: string[] = [];
-
-  for (const name of names) {
-    const providerCfg = providers[name] ?? {};
-    const type = inferType(name, providerCfg);
-    const verdict = credentialVerdict(type, providerCfg, env);
-    if (verdict.ok) {
-      okList.push(`${name}${verdict.via ? ` (${verdict.via})` : ''}`);
-    } else {
-      problems.push(`${name}${type ? ` [${type}]` : ''}: ${verdict.reason}`);
-    }
-  }
-
-  // The default model's provider must also be usable.
-  const defaultModel = cfg?.config?.model;
-  if (typeof defaultModel === 'string' && defaultModel.length > 0) {
-    const specProvider = defaultModel.split('/')[0];
-    if (specProvider && !names.includes(specProvider) && specProvider !== defaultModel) {
-      const verdict = credentialVerdict(inferType(specProvider, {}), {}, env);
-      if (!verdict.ok) {
-        problems.push(
-          `default model "${defaultModel}": ${verdict.reason}`,
-        );
-      }
-    }
-  }
-
-  if (problems.length > 0) {
-    return {
-      check: 'providers.credentials',
-      ok: false,
-      detail: problems.join('; '),
-    };
-  }
   return {
     check: 'providers.credentials',
     ok: true,
@@ -191,16 +216,20 @@ function credentialVerdict(
     };
   }
 
-  const envNames = PROVIDER_ENV[resolvedType] ?? [];
+  const envNames = ownEnvNames(resolvedType);
   if (envNames.length > 0) {
-    const missing = envNames.filter((name) => !isSet(env[name]));
-    if (missing.length === 0) {
-      return { ok: true, via: envNames.join(' + ') };
+    const present = envNames.filter((name) => isSet(env[name]));
+    const satisfied = REQUIRED_ALL.has(resolvedType)
+      ? present.length === envNames.length
+      : present.length > 0;
+    if (satisfied) {
+      return { ok: true, via: present.join(' + ') };
     }
     // A custom baseURL pointing at localhost is treated as a local proxy.
     if (isLocalBaseUrl(providerCfg?.baseURL)) {
       return { ok: true, via: 'local baseURL' };
     }
+    const missing = envNames.filter((name) => !isSet(env[name]));
     return {
       ok: false,
       reason: `missing ${missing.join(', ')} (or set providers.${resolvedType}.apiKey)`,
@@ -226,7 +255,7 @@ function inferType(name: string, providerCfg: ProviderConfig): string | undefine
     return providerCfg.type;
   }
   const lowered = name.toLowerCase();
-  if (lowered in PROVIDER_ENV) return lowered;
+  if (Object.prototype.hasOwnProperty.call(PROVIDER_ENV, lowered)) return lowered;
   // Common aliases: "openai-compat", "anthropic-main", "google-vertex", ...
   for (const known of Object.keys(PROVIDER_ENV)) {
     if (lowered.startsWith(known)) return known;
@@ -258,14 +287,18 @@ function resolveSecret(value: unknown, env: NodeJS.ProcessEnv): string | null {
 
   const envMatch = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(trimmed);
   if (envMatch) {
-    const resolved = env[envMatch[1]];
+    const name = envMatch[1];
+    if (name === undefined) return null;
+    const resolved = env[name];
     return isSet(resolved) ? (resolved as string) : null;
   }
 
   const fileMatch = /^\{file:(.+)\}$/.exec(trimmed);
   if (fileMatch) {
+    const target = fileMatch[1];
+    if (target === undefined) return null;
     try {
-      const contents = require('node:fs').readFileSync(fileMatch[1], 'utf8').trim();
+      const contents = readFileSync(target, 'utf8').trim();
       return contents.length > 0 ? contents : null;
     } catch {
       return null;
@@ -275,8 +308,23 @@ function resolveSecret(value: unknown, env: NodeJS.ProcessEnv): string | null {
   return trimmed;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function isSet(value: unknown): boolean {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * Env vars for a provider type, guarded against prototype keys ("constructor",
+ * "toString", ...) so a provider literally named after one never crashes the
+ * doctor with a non-array lookup.
+ */
+function ownEnvNames(type: string): string[] {
+  if (!Object.prototype.hasOwnProperty.call(PROVIDER_ENV, type)) return [];
+  const names = PROVIDER_ENV[type];
+  return Array.isArray(names) ? names : [];
 }
 
 /* ------------------------------------------------------------------ */
@@ -284,7 +332,15 @@ function isSet(value: unknown): boolean {
 /* ------------------------------------------------------------------ */
 
 function checkMcpServers(cfg: LoadedConfig): DoctorCheck {
-  const servers = cfg?.config?.mcp?.servers;
+  const mcp = cfg?.config?.mcp;
+  if (mcp !== undefined && mcp !== null && !isPlainObject(mcp)) {
+    return {
+      check: 'mcp.servers',
+      ok: false,
+      detail: 'mcp must be an object with a servers map',
+    };
+  }
+  const servers = isPlainObject(mcp) ? (mcp as { servers?: unknown }).servers : undefined;
   if (servers === undefined || servers === null) {
     return { check: 'mcp.servers', ok: true };
   }
