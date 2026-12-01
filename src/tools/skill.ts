@@ -8,7 +8,7 @@
  * transcript exactly once and only when needed.
  *
  * Contract (§2 / §11):
- *   input:  { id: string, args?: string | Record<string, unknown> }
+ *   input:  { id: string, args?: string | string[] | Record<string, unknown> }
  *   output: ToolOutput whose `text` is the rendered SKILL.md body.
  *
  * Model invocation can be disabled per skill. The skills loader surfaces that
@@ -24,7 +24,13 @@
  *   - `{{name}}`              → named argument from an object payload
  * If the body contains no placeholder, the arguments are appended under an
  * `## Arguments` heading so nothing is silently dropped.
+ *
+ * Substitution is a single pass: text inserted for one placeholder is never
+ * rescanned, so an argument value that happens to contain `$1` or `{{x}}` is
+ * emitted verbatim instead of being expanded again.
  */
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ArgoError, Codes } from '../core/errors';
 import type { ToolOutput } from '../core/types';
 import type { Tool, ToolCtx } from './interface';
@@ -90,7 +96,7 @@ async function defaultLoadSkills(cwd: string): Promise<SkillLike[]> {
   }
 }
 
-/** Normalise a model-supplied id: trim, drop a leading slash, lowercase key. */
+/** Normalise a model-supplied id: trim and drop a leading slash. */
 function normaliseId(raw: unknown): string {
   if (typeof raw !== 'string') {
     throw new ArgoError(Codes.ToolFailed, 'skill: "id" must be a string');
@@ -110,10 +116,37 @@ function findSkill(skills: readonly SkillLike[], id: string): SkillLike | undefi
   return skills.find((s) => s.name.toLowerCase() === lower);
 }
 
-/** True when the model is not allowed to invoke this skill. */
-function isModelInvocationDisabled(skill: SkillLike): boolean {
+/**
+ * True when the model is not allowed to invoke this skill.
+ *
+ * The skills loader maps `user-invocable: false` onto `userInvocable`; the
+ * Claude-compatible `disable-model-invocation: true` key is not part of the
+ * `Skill` shape, so when neither flag is present we sniff the skill's own
+ * SKILL.md frontmatter. A missing or unreadable file simply means "enabled".
+ */
+async function isModelInvocationDisabled(skill: SkillLike): Promise<boolean> {
   if (skill.disableModelInvocation === true) return true;
-  return skill.userInvocable === false;
+  if (skill.userInvocable === false) return true;
+  if (skill.userInvocable === true || skill.disableModelInvocation === false) return false;
+  return sniffDisableFlag(skill.dir);
+}
+
+/** Read `disable-model-invocation` from a skill directory's SKILL.md. */
+async function sniffDisableFlag(dir: string): Promise<boolean> {
+  if (typeof dir !== 'string' || dir === '') return false;
+  let raw: string;
+  try {
+    raw = await readFile(join(dir, 'SKILL.md'), 'utf8');
+  } catch {
+    return false;
+  }
+  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(raw);
+  if (!match) return false;
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const kv = /^\s*disable[-_ ]?model[-_ ]?invocation\s*:\s*(.+?)\s*$/.exec(line);
+    if (kv) return /^(true|yes|on|1)$/i.test(kv[1]!.replace(/^["']|["']$/g, ''));
+  }
+  return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -164,6 +197,18 @@ function tokenize(input: string): string[] {
   return tokens;
 }
 
+/** Coerce an arbitrary argument value to the string shown in the body. */
+function stringifyArgValue(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  try {
+    const json = JSON.stringify(value);
+    return json === undefined ? String(value) : json;
+  } catch {
+    return String(value);
+  }
+}
+
 function normaliseArgs(raw: unknown): NormalisedArgs {
   if (raw === undefined || raw === null) {
     return { raw: '', positional: [], named: {} };
@@ -172,17 +217,18 @@ function normaliseArgs(raw: unknown): NormalisedArgs {
     return { raw, positional: tokenize(raw), named: {} };
   }
   if (Array.isArray(raw)) {
-    const positional = raw.map((v) => String(v));
+    const positional = raw.map((v) => stringifyArgValue(v));
     return { raw: positional.join(' '), positional, named: {} };
   }
   if (typeof raw === 'object') {
     const named: Record<string, string> = {};
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      named[key] = typeof value === 'string' ? value : JSON.stringify(value);
+      named[key] = stringifyArgValue(value);
     }
     let rawText: string;
     try {
-      rawText = JSON.stringify(raw);
+      const json = JSON.stringify(raw);
+      rawText = json === undefined ? String(raw) : json;
     } catch {
       rawText = String(raw);
     }
@@ -191,30 +237,38 @@ function normaliseArgs(raw: unknown): NormalisedArgs {
   throw new ArgoError(Codes.ToolFailed, 'skill: "args" must be a string, array or object');
 }
 
+/** One combined pattern so every placeholder is expanded exactly once. */
+const PLACEHOLDER_RE = /\$ARGUMENTS\b|\$([1-9]\d?)\b|\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
+
 /**
  * Replace placeholders in the body. Returns the rendered text plus whether any
  * placeholder was consumed, so callers can decide to append the raw arguments.
+ *
+ * A single `replace` pass guarantees that substituted values are not scanned
+ * again for further placeholders.
  */
 function substitute(body: string, args: NormalisedArgs): { text: string; used: boolean } {
   let used = false;
 
-  let text = body.replace(/\$ARGUMENTS\b/g, () => {
-    used = true;
-    return args.raw;
-  });
-
-  text = text.replace(/\$(\d+)\b/g, (_match, digits: string) => {
-    const index = Number(digits) - 1;
-    if (index < 0 || index >= args.positional.length) return '';
-    used = true;
-    return args.positional[index]!;
-  });
-
-  text = text.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (match, key: string) => {
-    if (!Object.prototype.hasOwnProperty.call(args.named, key)) return match;
-    used = true;
-    return args.named[key]!;
-  });
+  const text = body.replace(
+    PLACEHOLDER_RE,
+    (match: string, digits: string | undefined, key: string | undefined): string => {
+      if (digits !== undefined) {
+        const index = Number(digits) - 1;
+        if (index < 0 || index >= args.positional.length) return '';
+        used = true;
+        return args.positional[index]!;
+      }
+      if (key !== undefined) {
+        if (!Object.prototype.hasOwnProperty.call(args.named, key)) return match;
+        used = true;
+        return args.named[key]!;
+      }
+      // `$ARGUMENTS`
+      used = true;
+      return args.raw;
+    },
+  );
 
   return { text, used };
 }
@@ -291,7 +345,14 @@ export function createSkillTool(options: SkillToolOptions = {}): Tool<SkillToolI
       const id = normaliseId(input?.id);
       const args = normaliseArgs(input?.args);
 
-      const skills = await load(ctx.cwd);
+      let skills: SkillLike[];
+      try {
+        skills = await load(ctx.cwd);
+      } catch (err) {
+        if (err instanceof ArgoError) throw err;
+        throw new ArgoError(Codes.ToolFailed, `skill: failed to load skills from ${ctx.cwd}`, err);
+      }
+      if (!Array.isArray(skills)) skills = [];
 
       if (ctx?.signal?.aborted) {
         throw new ArgoError(Codes.Abort, 'skill: aborted while loading skills');
@@ -299,19 +360,24 @@ export function createSkillTool(options: SkillToolOptions = {}): Tool<SkillToolI
 
       const skill = findSkill(skills, id);
       if (!skill) {
-        const available = skills
-          .filter((s) => !isModelInvocationDisabled(s))
-          .map((s) => s.name)
-          .sort();
+        const available: string[] = [];
+        for (const candidate of skills) {
+          if (!(await isModelInvocationDisabled(candidate))) available.push(candidate.name);
+        }
+        available.sort();
         const suffix = available.length > 0 ? ` Available skills: ${available.join(', ')}.` : ' No skills are available.';
         throw new ArgoError(Codes.ToolFailed, `skill: unknown skill "${id}".${suffix}`);
       }
 
-      if (isModelInvocationDisabled(skill)) {
+      if (await isModelInvocationDisabled(skill)) {
         throw new ArgoError(
           Codes.ToolFailed,
           `skill: "${skill.name}" has model invocation disabled (disable-model-invocation)`,
         );
+      }
+
+      if (ctx?.signal?.aborted) {
+        throw new ArgoError(Codes.Abort, 'skill: aborted before rendering');
       }
 
       const text = renderSkill(skill, args);
