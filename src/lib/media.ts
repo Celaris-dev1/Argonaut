@@ -287,15 +287,21 @@ function parseGif(data: Uint8Array): ImageDimensions | null {
 }
 
 function parseWebp(data: Uint8Array): ImageDimensions | null {
-  if (data.length < 30) return null;
+  // RIFF(4) + size(4) + WEBP(4) + chunk tag(4) + chunk size(4) = 20 bytes of
+  // common header before any chunk payload.
+  if (data.length < 20) return null;
   const chunk = ascii(data, 12, 4);
   if (chunk === 'VP8X') {
+    // flags(1) + reserved(3) + canvasWidth-1(3) + canvasHeight-1(3) => 30 bytes.
+    if (data.length < 30) return null;
     const width = u24le(data, 24) + 1;
     const height = u24le(data, 27) + 1;
     if (width <= 0 || height <= 0) return null;
     return { width, height, format: 'webp' };
   }
   if (chunk === 'VP8 ') {
+    // frame tag(3) + start code(3) + width(2) + height(2) => 30 bytes.
+    if (data.length < 30) return null;
     if (!hasBytes(data, 23, [0x9d, 0x01, 0x2a])) return null;
     const width = u16le(data, 26) & 0x3fff;
     const height = u16le(data, 28) & 0x3fff;
@@ -303,6 +309,8 @@ function parseWebp(data: Uint8Array): ImageDimensions | null {
     return { width, height, format: 'webp' };
   }
   if (chunk === 'VP8L') {
+    // signature(1) + packed width/height(4) => 25 bytes.
+    if (data.length < 25) return null;
     if (data[20] !== 0x2f) return null;
     const bits = u32le(data, 21);
     const width = (bits & 0x3fff) + 1;
