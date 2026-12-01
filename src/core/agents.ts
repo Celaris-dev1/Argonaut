@@ -1,6 +1,5 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { ArgoError, Codes } from './errors';
 import type { AgentConfig, PermissionRule } from '../config/schema';
 import type { LoadedConfig } from '../config/loader';
@@ -32,7 +31,7 @@ const BUILTINS: ResolvedAgent[] = [
   },
   {
     name: 'general',
-    description: 'General purpose agent usable as a subagent for delegated work.',
+    description: 'General purpose agent, usable as a subagent for delegated work.',
     mode: 'all',
     tools: ['*'],
     steps: 40,
@@ -77,93 +76,16 @@ const BUILTINS: ResolvedAgent[] = [
   },
 ];
 
-const AGENT_FILE_EXT = '.md';
+const MD_EXT = '.md';
+const JSON_EXT = '.json';
+
+// ---------------------------------------------------------------------------
+// Frontmatter parsing
+// ---------------------------------------------------------------------------
 
 interface Frontmatter {
   data: Record<string, unknown>;
   body: string;
-}
-
-/**
- * Minimal YAML-ish frontmatter parser. Supports `key: value` scalars,
- * quoted strings, inline arrays (`[a, b]`), block arrays (`- item`) and
- * nested one-level maps. Anything it cannot understand is ignored rather
- * than throwing, so a malformed agent file never breaks the registry.
- */
-function parseFrontmatter(raw: string): Frontmatter {
-  const text = raw.replace(/^\uFEFF/, '');
-  if (!text.startsWith('---')) return { data: {}, body: text };
-  const lines = text.split(/\r?\n/);
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      end = i;
-      break;
-    }
-  }
-  if (end === -1) return { data: {}, body: text };
-  const body = lines.slice(end + 1).join('\n');
-  const data: Record<string, unknown> = {};
-  let currentKey: string | null = null;
-  let currentList: unknown[] | null = null;
-  let currentMap: Record<string, unknown> | null = null;
-
-  const flush = () => {
-    if (currentKey === null) return;
-    if (currentList) data[currentKey] = currentList;
-    else if (currentMap) data[currentKey] = currentMap;
-    currentList = null;
-    currentMap = null;
-  };
-
-  for (let i = 1; i < end; i++) {
-    const line = lines[i];
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    const indent = line.length - line.trimStart().length;
-    const trimmed = line.trim();
-
-    if (indent === 0) {
-      flush();
-      const idx = trimmed.indexOf(':');
-      if (idx === -1) {
-        currentKey = null;
-        continue;
-      }
-      const key = trimmed.slice(0, idx).trim();
-      const rest = trimmed.slice(idx + 1).trim();
-      currentKey = key;
-      if (rest === '') {
-        // Value may be a block list or nested map on following lines.
-        currentList = null;
-        currentMap = null;
-        // Peek next meaningful line to decide.
-        let j = i + 1;
-        while (j < end && !lines[j].trim()) j++;
-        if (j < end && lines[j].trim().startsWith('-')) currentList = [];
-        else if (j < end && (lines[j].length - lines[j].trimStart().length) > 0) currentMap = {};
-        else data[key] = undefined;
-      } else {
-        data[key] = parseScalar(rest);
-      }
-      continue;
-    }
-
-    if (currentKey === null) continue;
-    if (trimmed.startsWith('-')) {
-      if (!currentList) currentList = [];
-      currentList.push(parseScalar(trimmed.slice(1).trim()));
-      continue;
-    }
-    const idx = trimmed.indexOf(':');
-    if (idx !== -1) {
-      if (!currentMap) currentMap = {};
-      const k = trimmed.slice(0, idx).trim();
-      const v = trimmed.slice(idx + 1).trim();
-      currentMap[k] = parseScalar(v);
-    }
-  }
-  flush();
-  return { data, body };
 }
 
 function parseScalar(raw: string): unknown {
@@ -179,14 +101,120 @@ function parseScalar(raw: string): unknown {
     if (!inner) return [];
     return inner.split(',').map((s) => parseScalar(s));
   }
-  if (
-    (v.startsWith('"') && v.endsWith('"') && v.length >= 2) ||
-    (v.startsWith("'") && v.endsWith("'") && v.length >= 2)
-  ) {
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
     return v.slice(1, -1);
   }
   return v;
 }
+
+/**
+ * Minimal YAML-ish frontmatter parser. Supports `key: value` scalars, quoted
+ * strings, inline arrays (`[a, b]`), block arrays (`- item`), block arrays of
+ * maps (`- action: x` / `  pattern: y`) and one level of nested maps. Anything
+ * it cannot understand is skipped rather than throwing, so a malformed agent
+ * file never breaks the registry.
+ */
+function parseFrontmatter(raw: string): Frontmatter {
+  const text = raw.replace(/^\uFEFF/, '');
+  if (!text.startsWith('---')) return { data: {}, body: text };
+  const lines = text.split(/\r?\n/);
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) return { data: {}, body: text };
+  const body = lines.slice(end + 1).join('\n');
+  const data: Record<string, unknown> = {};
+
+  let key: string | null = null;
+  let list: unknown[] | null = null;
+  let map: Record<string, unknown> | null = null;
+  let item: Record<string, unknown> | null = null;
+
+  const flush = (): void => {
+    if (key === null) return;
+    if (list) data[key] = list;
+    else if (map) data[key] = map;
+    list = null;
+    map = null;
+    item = null;
+  };
+
+  const indentOf = (s: string): number => s.length - s.trimStart().length;
+
+  for (let i = 1; i < end; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = indentOf(line);
+    const trimmed = line.trim();
+
+    if (indent === 0) {
+      flush();
+      const idx = trimmed.indexOf(':');
+      if (idx === -1) {
+        key = null;
+        continue;
+      }
+      key = trimmed.slice(0, idx).trim();
+      const rest = trimmed.slice(idx + 1).trim();
+      if (rest !== '') {
+        data[key] = parseScalar(rest);
+        key = null;
+        continue;
+      }
+      // Empty value: decide from the next meaningful line whether this is a
+      // block list, a nested map, or just an empty value.
+      let j = i + 1;
+      while (j < end && !lines[j].trim()) j++;
+      if (j < end && indentOf(lines[j]) > 0 && lines[j].trim().startsWith('-')) list = [];
+      else if (j < end && indentOf(lines[j]) > 0) map = {};
+      else {
+        data[key] = undefined;
+        key = null;
+      }
+      continue;
+    }
+
+    if (key === null) continue;
+
+    if (trimmed.startsWith('-')) {
+      if (!list) list = [];
+      const rest = trimmed.slice(1).trim();
+      const idx = rest.indexOf(':');
+      if (idx !== -1) {
+        item = {};
+        const k = rest.slice(0, idx).trim();
+        const v = rest.slice(idx + 1).trim();
+        item[k] = parseScalar(v);
+        list.push(item);
+      } else {
+        item = null;
+        list.push(parseScalar(rest));
+      }
+      continue;
+    }
+
+    const idx = trimmed.indexOf(':');
+    if (idx === -1) continue;
+    const k = trimmed.slice(0, idx).trim();
+    const v = trimmed.slice(idx + 1).trim();
+    if (item) {
+      item[k] = parseScalar(v);
+    } else {
+      if (!map) map = {};
+      map[k] = parseScalar(v);
+    }
+  }
+  flush();
+  return { data, body };
+}
+
+// ---------------------------------------------------------------------------
+// Coercion helpers
+// ---------------------------------------------------------------------------
 
 function asStringArray(v: unknown): string[] | undefined {
   if (Array.isArray(v)) {
@@ -206,9 +234,9 @@ function asStringArray(v: unknown): string[] | undefined {
 function asPermissionRules(v: unknown): PermissionRule[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: PermissionRule[] = [];
-  for (const item of v) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
+  for (const entry of v) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
     const action = typeof rec.action === 'string' ? rec.action : undefined;
     const pattern = typeof rec.pattern === 'string' ? rec.pattern : undefined;
     const effect = rec.effect;
@@ -223,173 +251,52 @@ function asMode(v: unknown): AgentConfig['mode'] | undefined {
   return v === 'primary' || v === 'subagent' || v === 'all' ? v : undefined;
 }
 
+function asSteps(v: unknown): number | undefined {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return Math.floor(v);
+  if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+    const n = Number(v.trim());
+    return n > 0 ? n : undefined;
+  }
+  return undefined;
+}
+
 /** Convert a raw frontmatter/JSON record into an AgentConfig. */
 function toAgentConfig(raw: Record<string, unknown>): AgentConfig {
   const cfg: AgentConfig = {};
   if (typeof raw.description === 'string') cfg.description = raw.description;
   const mode = asMode(raw.mode);
   if (mode) cfg.mode = mode;
-  if (typeof raw.model === 'string') cfg.model = raw.model;
+  if (typeof raw.model === 'string' && raw.model.trim()) cfg.model = raw.model.trim();
   const tools = asStringArray(raw.tools);
   if (tools) cfg.tools = tools;
   const disallowed = asStringArray(raw.disallowed_tools ?? raw.disallowedTools);
   if (disallowed) cfg.disallowed_tools = disallowed;
   const perms = asPermissionRules(raw.permissions);
   if (perms) cfg.permissions = perms;
-  const steps = raw.steps;
-  if (typeof steps === 'number' && Number.isFinite(steps) && steps > 0) cfg.steps = Math.floor(steps);
-  else if (typeof steps === 'string' && /^\d+$/.test(steps)) cfg.steps = Number(steps);
+  const steps = asSteps(raw.steps);
+  if (steps !== undefined) cfg.steps = steps;
   if (typeof raw.color === 'string') cfg.color = raw.color;
   if (typeof raw.hidden === 'boolean') cfg.hidden = raw.hidden;
   if (typeof raw.background === 'boolean') cfg.background = raw.background;
   return cfg;
 }
 
-async function readDirSafe(dir: string): Promise<string[]> {
-  try {
-    const entries = await readdir(dir, { withFileTypes: true });
-    return entries.map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
-  } catch {
-    return [];
-  }
-}
+// ---------------------------------------------------------------------------
+// Discovery
+// ---------------------------------------------------------------------------
 
-async function isDirectory(p: string): Promise<boolean> {
-  try {
-    return (await stat(p)).isDirectory();
-  } catch {
-    return false;
-  }
+interface AgentFile {
+  name: string;
+  path: string;
+  kind: 'md' | 'json';
 }
 
 /**
- * Recursively walk `.argonaut/agents` collecting `*.md` files.
+ * Recursively walk `.argonaut/agents` collecting `*.md` / `*.json` files.
  * Nested directories become part of the agent name: `team/reviewer`.
  */
-async function collectAgentFiles(root: string): Promise<Array<{ name: string; path: string }>> {
-  const out: Array<{ name: string; path: string }> = [];
-  async function walk(dir: string, prefix: string[]): Promise<void> {
-    const entries = await readDirSafe(dir);
-    for (const entry of entries) {
-      if (entry.startsWith('.')) continue;
-      if (entry.endsWith('/')) {
-        const seg = entry.slice(0, -1);
-        await walk(join(dir, seg), [...prefix, seg]);
-        continue;
-      }
-      if (!entry.endsWith(AGENT_FILE_EXT)) continue;
-      const base = entry.slice(0, -AGENT_FILE_EXT.length);
-      if (!base) continue;
-      out.push({ name: [...prefix, base].join('/'), path: join(dir, entry) });
-    }
-  }
-  await walk(root, []);
-  return out;
-}
-
-function mergeAgent(base: ResolvedAgent, override: AgentConfig): ResolvedAgent {
-  const merged: ResolvedAgent = { ...base, ...override, name: base.name };
-  if (base.builtin) merged.builtin = true;
-  return merged;
-}
-
-export class AgentRegistry {
-  private readonly cfg: LoadedConfig;
-  private readonly cwd: string;
-  private agents: Map<string, ResolvedAgent> | null = null;
-
-  constructor(cfg: LoadedConfig, cwd: string) {
-    this.cfg = cfg;
-    this.cwd = resolve(cwd);
-  }
-
-  /** Resolve an agent by name, falling back to `general` for unknown names. */
-  resolve(name: string): ResolvedAgent {
-    const agents = this.load();
-    const direct = agents.get(name);
-    if (direct) return direct;
-    const fallback = agents.get('general');
-    if (fallback) return fallback;
-    // Should be unreachable: built-ins always include `general`.
-    throw new ArgoError(Codes.ConfigInvalid, `unknown agent: ${name}`);
-  }
-
-  /** All agents, built-ins first, then custom ones sorted by name. */
-  list(): ResolvedAgent[] {
-    const agents = this.load();
-    const builtinOrder = new Map(BUILTINS.map((b, i) => [b.name, i]));
-    return [...agents.values()].sort((a, b) => {
-      const ai = builtinOrder.get(a.name);
-      const bi = builtinOrder.get(b.name);
-      if (ai !== undefined && bi !== undefined) return ai - bi;
-      if (ai !== undefined) return -1;
-      if (bi !== undefined) return 1;
-      return a.name.localeCompare(b.name);
-    });
-  }
-
-  private load(): Map<string, ResolvedAgent> {
-    if (this.agents) return this.agents;
-    const map = new Map<string, ResolvedAgent>();
-    for (const b of BUILTINS) map.set(b.name, { ...b });
-
-    // Config-declared agents (lowest custom precedence).
-    const configured = this.cfg?.config?.agents;
-    if (configured && typeof configured === 'object') {
-      for (const [name, raw] of Object.entries(configured)) {
-        if (!raw || typeof raw !== 'object') continue;
-        const cfg = toAgentConfig(raw as Record<string, unknown>);
-        const existing = map.get(name);
-        if (existing) map.set(name, mergeAgent(existing, cfg));
-        else map.set(name, { ...cfg, name });
-      }
-    }
-
-    // File-declared agents, loaded synchronously from a pre-scanned cache.
-    for (const [name, cfg] of this.fileAgents()) {
-      const existing = map.get(name);
-      if (existing) map.set(name, mergeAgent(existing, cfg));
-      else map.set(name, { ...cfg, name });
-    }
-
-    this.agents = map;
-    return map;
-  }
-
-  /**
-   * Synchronously discover `.argonaut/agents/**/*.md` files. `resolve`/`list`
-   * are synchronous per the contract, so we use a small sync scan here.
-   */
-  private fileAgents(): Array<[string, AgentConfig]> {
-    const out: Array<[string, AgentConfig]> = [];
-    const roots = [join(this.cwd, '.argonaut', 'agents')];
-    for (const root of roots) {
-      if (!existsSync(root)) continue;
-      for (const file of syncCollect(root)) {
-        try {
-          const raw = readFileSyncUtf8(file.path);
-          const { data } = parseFrontmatter(raw);
-          const cfg = toAgentConfig(data);
-          out.push([file.name, cfg]);
-        } catch {
-          // Ignore unreadable agent files.
-        }
-      }
-    }
-    return out;
-  }
-}
-
-// --- synchronous helpers (kept separate so async helpers stay pure) ---
-
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-
-function readFileSyncUtf8(path: string): string {
-  return readFileSync(path, 'utf8');
-}
-
-function syncCollect(root: string): Array<{ name: string; path: string }> {
-  const out: Array<{ name: string; path: string }> = [];
+function collectAgentFiles(root: string): AgentFile[] {
+  const out: AgentFile[] = [];
   const walk = (dir: string, prefix: string[]): void => {
     let entries: string[];
     try {
@@ -410,17 +317,120 @@ function syncCollect(root: string): Array<{ name: string; path: string }> {
         walk(full, [...prefix, entry]);
         continue;
       }
-      if (!entry.endsWith(AGENT_FILE_EXT)) continue;
-      const base = entry.slice(0, -AGENT_FILE_EXT.length);
-      if (!base) continue;
-      out.push({ name: [...prefix, base].join('/'), path: full });
+      let base: string | null = null;
+      let kind: 'md' | 'json' | null = null;
+      if (entry.endsWith(MD_EXT)) {
+        base = entry.slice(0, -MD_EXT.length);
+        kind = 'md';
+      } else if (entry.endsWith(JSON_EXT)) {
+        base = entry.slice(0, -JSON_EXT.length);
+        kind = 'json';
+      }
+      if (!base || !kind) continue;
+      out.push({ name: [...prefix, base].join('/'), path: full, kind });
     }
   };
   walk(root, []);
   return out;
 }
 
-// Keep unused async helpers referenced so tree-shaking/type-check stays honest.
-void collectAgentFiles;
-void isDirectory;
-void sep;
+function readAgentFile(file: AgentFile): AgentConfig | null {
+  let raw: string;
+  try {
+    raw = readFileSync(file.path, 'utf8');
+  } catch {
+    return null;
+  }
+  if (file.kind === 'json') {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      return toAgentConfig(parsed as Record<string, unknown>);
+    } catch {
+      return null;
+    }
+  }
+  const { data } = parseFrontmatter(raw);
+  return toAgentConfig(data);
+}
+
+function mergeAgent(base: ResolvedAgent, override: AgentConfig): ResolvedAgent {
+  const merged: ResolvedAgent = { ...base, ...override, name: base.name };
+  if (base.builtin) merged.builtin = true;
+  return merged;
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+
+export class AgentRegistry {
+  private readonly cfg: LoadedConfig;
+  private readonly cwd: string;
+  private agents: Map<string, ResolvedAgent> | null = null;
+
+  constructor(cfg: LoadedConfig, cwd: string) {
+    this.cfg = cfg;
+    this.cwd = resolve(cwd);
+  }
+
+  /**
+   * Resolve an agent by name. Unknown names fall back to `general` so a stale
+   * `default_agent` or a typo in a subagent call never hard-fails a session.
+   */
+  resolve(name: string): ResolvedAgent {
+    const agents = this.load();
+    const direct = agents.get(name);
+    if (direct) return direct;
+    const fallback = agents.get('general');
+    if (fallback) return fallback;
+    throw new ArgoError(Codes.ConfigInvalid, `unknown agent: ${name}`);
+  }
+
+  /** All agents: built-ins in declaration order, then custom ones by name. */
+  list(): ResolvedAgent[] {
+    const agents = this.load();
+    const order = new Map(BUILTINS.map((b, i) => [b.name, i]));
+    return [...agents.values()].sort((a, b) => {
+      const ai = order.get(a.name);
+      const bi = order.get(b.name);
+      if (ai !== undefined && bi !== undefined) return ai - bi;
+      if (ai !== undefined) return -1;
+      if (bi !== undefined) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  private load(): Map<string, ResolvedAgent> {
+    if (this.agents) return this.agents;
+    const map = new Map<string, ResolvedAgent>();
+    for (const b of BUILTINS) map.set(b.name, { ...b });
+
+    // 1. Config-declared agents (lowest custom precedence).
+    const configured = this.cfg?.config?.agents;
+    if (configured && typeof configured === 'object') {
+      for (const [name, raw] of Object.entries(configured)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const cfg = toAgentConfig(raw as Record<string, unknown>);
+        const existing = map.get(name);
+        if (existing) map.set(name, mergeAgent(existing, cfg));
+        else map.set(name, { ...cfg, name });
+      }
+    }
+
+    // 2. File-declared agents (`.argonaut/agents/**`), which win over config.
+    const root = join(this.cwd, '.argonaut', 'agents');
+    if (existsSync(root)) {
+      for (const file of collectAgentFiles(root)) {
+        const cfg = readAgentFile(file);
+        if (!cfg) continue;
+        const existing = map.get(file.name);
+        if (existing) map.set(file.name, mergeAgent(existing, cfg));
+        else map.set(file.name, { ...cfg, name: file.name });
+      }
+    }
+
+    this.agents = map;
+    return map;
+  }
+}
