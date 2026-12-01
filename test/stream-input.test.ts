@@ -2,13 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { PassThrough, Readable } from 'node:stream';
 import { readStreamJsonInput } from '../src/cli/stream-input';
 
-function collect(
-  readable: NodeJS.ReadableStream,
-): Promise<Array<{ type: string; text?: string; requestId?: string; reply?: string }>> {
-  void readable;
-  return [];
-}
-
 async function drain(
   readable: NodeJS.ReadableStream,
 ): Promise<Array<{ type: string; text?: string; requestId?: string; reply?: string }>> {
@@ -103,6 +96,40 @@ describe('readStreamJsonInput', () => {
     expect(events).toEqual([{ type: 'user', text: 'emitter' }]);
   });
 
+  test('completes when an emitter-style stream already ended before iteration', async () => {
+    const stream = new Readable({ read() {} });
+    Object.defineProperty(stream, Symbol.asyncIterator, { value: undefined });
+    stream.push('{"type":"user","text":"early"}\n');
+    stream.push(null);
+    stream.resume();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stream.readableEnded).toBe(true);
+
+    const events = await drain(stream);
+    expect(events).toEqual([]);
+  });
+
+  test('completes when an emitter-style stream is destroyed without end', async () => {
+    const stream = new PassThrough();
+    Object.defineProperty(stream, Symbol.asyncIterator, { value: undefined });
+    stream.write('{"type":"user","text":"x"}\n');
+    await new Promise((r) => setTimeout(r, 5));
+    stream.destroy();
+
+    const events = await drain(stream);
+    expect(events).toEqual([{ type: 'user', text: 'x' }]);
+  });
+
+  test('surfaces an error that fired before iteration started', async () => {
+    const stream = new PassThrough();
+    Object.defineProperty(stream, Symbol.asyncIterator, { value: undefined });
+    stream.on('error', () => {});
+    stream.destroy(new Error('early-boom'));
+    await new Promise((r) => setTimeout(r, 20));
+
+    await expect(drain(stream)).rejects.toThrow('early-boom');
+  });
+
   test('rejects when the source stream errors', async () => {
     const stream = new PassThrough();
     stream.write('{"type":"user","text":"ok"}\n');
@@ -112,9 +139,5 @@ describe('readStreamJsonInput', () => {
       for await (const ev of readStreamJsonInput(stream)) events.push(ev);
     }).toThrow('boom');
     expect(events).toEqual([{ type: 'user', text: 'ok' }]);
-  });
-
-  test('collect helper unused placeholder', () => {
-    expect(collect(new PassThrough())).toEqual([]);
   });
 });

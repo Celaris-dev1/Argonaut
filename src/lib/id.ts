@@ -63,9 +63,10 @@ function nextStamp(): { ms: number; seq: number } {
   const now = Date.now();
   if (now > lastMs) {
     lastMs = now;
-    // Random start keeps IDs from different processes from colliding in the
-    // counter space; increments keep them ordered within this process.
-    counter = ((randomByte() << 4) | (randomByte() & 0x0f)) & MAX_COUNTER;
+    // Reset the counter deterministically so a burst of ids inside one
+    // millisecond always fits before the counter has to borrow a millisecond.
+    // Cross-process collisions are already prevented by the 60-bit random tail.
+    counter = 0;
   } else {
     counter += 1;
     if (counter > MAX_COUNTER) {

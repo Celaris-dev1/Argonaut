@@ -50,9 +50,21 @@ describe('glob matching', () => {
     expect(matchGlobPattern('./build/', join(dir, 'buildx/y.js'), dir)).toBe(false);
   });
 
+  test('~/ anchor expands to home', () => {
+    const home = process.env.HOME ?? process.env.USERPROFILE ?? '~';
+    expect(matchGlobPattern('~/.config/**', `${home}/.config/x/y.toml`, dir)).toBe(true);
+    expect(matchGlobPattern('~/.config/**', join(dir, '.config/x'), dir)).toBe(false);
+  });
+
   test('single star does not cross segments', () => {
     expect(matchGlobPattern('./src/*.ts', join(dir, 'src/a/b.ts'), dir)).toBe(false);
     expect(matchGlobPattern('./src/*.ts', join(dir, 'src/a.ts'), dir)).toBe(true);
+  });
+
+  test('single leading slash is filesystem-absolute', () => {
+    expect(matchGlobPattern('/etc/hosts', '/etc/hosts', dir)).toBe(true);
+    expect(matchGlobPattern('/etc/**', '/etc/ssh/sshd_config', dir)).toBe(true);
+    expect(matchGlobPattern('/etc/**', join(dir, 'etc/hosts'), dir)).toBe(false);
   });
 });
 
@@ -91,6 +103,52 @@ describe('precedence', () => {
     const d = e.check('write', join(dir, '.git/config'), MODE);
     expect(d.effect).toBe('deny');
     expect(d.managed).toBe(true);
+  });
+
+  test('negation re-includes a denied subtree', () => {
+    const e = new PermissionEngine(
+      cfg([
+        { action: 'write', pattern: './**', effect: 'deny' },
+        { action: 'write', pattern: '!./src/**', effect: 'allow' },
+      ]),
+      dir,
+    );
+    expect(e.check('write', join(dir, 'src/a.ts'), MODE).effect).toBe('allow');
+    expect(e.check('write', join(dir, 'docs/a.md'), MODE).effect).toBe('deny');
+  });
+
+  test('negated rule keeps its own effect (ask stays ask)', () => {
+    const e = new PermissionEngine(
+      cfg([
+        { action: 'write', pattern: './**', effect: 'deny' },
+        { action: 'write', pattern: '!./src/**', effect: 'ask' },
+      ]),
+      dir,
+    );
+    expect(e.check('write', join(dir, 'src/a.ts'), MODE).effect).toBe('ask');
+  });
+
+  test('negated deny overrides a broader allow', () => {
+    const e = new PermissionEngine(
+      cfg([
+        { action: 'write', pattern: './**', effect: 'allow' },
+        { action: 'write', pattern: '!./secret/**', effect: 'deny' },
+      ]),
+      dir,
+    );
+    expect(e.check('write', join(dir, 'secret/x.ts'), MODE).effect).toBe('deny');
+    expect(e.check('write', join(dir, 'ok.ts'), MODE).effect).toBe('allow');
+  });
+
+  test('negation cannot override a managed deny', () => {
+    const e = new PermissionEngine(
+      cfg(
+        [{ action: 'write', pattern: '!./.git/**', effect: 'allow' }],
+        [{ action: 'write', pattern: './.git/**', effect: 'deny' }],
+      ),
+      dir,
+    );
+    expect(e.check('write', join(dir, '.git/HEAD'), MODE).effect).toBe('deny');
   });
 
   test('managed deny wins even in yolo mode', () => {
@@ -133,9 +191,36 @@ describe('defaults', () => {
     expect(e.check('read', join(dir, 'x.ts'), { mode: 'plan', toolName: 'read' }).effect).toBe('allow');
   });
 
+  test('accept-edits allows writes but asks for shell', () => {
+    const e = new PermissionEngine(cfg(), dir);
+    expect(e.check('write', join(dir, 'x.ts'), { mode: 'accept-edits', toolName: 'write' }).effect).toBe('allow');
+    expect(e.check('shell', 'ls', { mode: 'accept-edits', toolName: 'shell' }).effect).toBe('ask');
+  });
+
+  test('reading .env still asks by default', () => {
+    const e = new PermissionEngine(cfg(), dir);
+    expect(e.check('read', join(dir, '.env'), { mode: 'ask', toolName: 'read' }).effect).toBe('ask');
+  });
+
+  test('dont-ask defers to rules (prompter rejects the ask)', () => {
+    const e = new PermissionEngine(cfg(), dir);
+    expect(e.check('write', join(dir, 'x.ts'), { mode: 'dont-ask', toolName: 'write' }).effect).toBe('ask');
+  });
+
+  test('addDirs are not treated as external', () => {
+    const e = new PermissionEngine(cfg([], [], { external_directory: 'deny' }), dir);
+    e.addDirs = ['/tmp/extra'];
+    expect(e.check('read', '/tmp/extra/x.ts', { mode: 'ask', toolName: 'read' }).effect).toBe('ask');
+  });
+
   test('external directory policy is honored', () => {
     const e = new PermissionEngine(cfg([], [], { external_directory: 'deny' }), dir);
     expect(e.check('read', '/tmp/other/x.ts', { mode: 'ask', toolName: 'read' }).effect).toBe('deny');
+  });
+
+  test('plan mode denies writes even when external policy allows', () => {
+    const e = new PermissionEngine(cfg([], [], { external_directory: 'allow' }), dir);
+    expect(e.check('write', '/tmp/other/x.ts', { mode: 'plan', toolName: 'write' }).effect).toBe('deny');
   });
 });
 
@@ -157,6 +242,12 @@ describe('structured targets', () => {
     const e = new PermissionEngine(cfg([{ action: 'shell', pattern: 'shell(git push *)', effect: 'allow' }]), dir);
     expect(e.check('shell', 'git push origin main', { mode: 'ask', toolName: 'shell' }).effect).toBe('allow');
     expect(e.check('shell', 'git pull', { mode: 'ask', toolName: 'shell' }).effect).toBe('ask');
+  });
+
+  test('shell prefix respects word boundaries', () => {
+    const e = new PermissionEngine(cfg([{ action: 'shell', pattern: 'shell(git push *)', effect: 'allow' }]), dir);
+    expect(e.check('shell', 'git push', { mode: 'ask', toolName: 'shell' }).effect).toBe('allow');
+    expect(e.check('shell', 'git pushy', { mode: 'ask', toolName: 'shell' }).effect).toBe('ask');
   });
 
   test('mcp / subagent / skill targets', () => {
@@ -196,8 +287,17 @@ describe('buildPattern', () => {
   });
 
   test('file actions propose a project-relative glob', () => {
-    const p = buildPattern('write', join(process.cwd(), 'src/a/b.ts'));
-    expect(p).toBe('./src/a/**');
+    expect(buildPattern('write', join(dir, 'src/a/b.ts'), dir)).toBe('./src/a/**');
+    expect(buildPattern('write', join(dir, 'top.ts'), dir)).toBe('./*');
+  });
+
+  test('file actions outside the project propose an absolute path', () => {
+    expect(buildPattern('write', '/etc/hosts', dir)).toBe('/etc/hosts');
+  });
+
+  test('absolute proposal round-trips through the matcher', () => {
+    const p = buildPattern('write', '/etc/hosts', dir);
+    expect(matchGlobPattern(p, '/etc/hosts', dir)).toBe(true);
   });
 });
 
@@ -209,9 +309,53 @@ describe('recordAlways', () => {
 
     await e.recordAlways({ action: 'shell', pattern: 'shell(git push *)', effect: 'allow' });
 
-    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.json'), 'utf8'));
+    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
     expect(raw.permissions.rules).toEqual([{ action: 'shell', pattern: 'shell(git push *)', effect: 'allow' }]);
     expect(e.check('shell', 'git push origin main', { mode: 'ask', toolName: 'shell' }).effect).toBe('allow');
+  });
+
+  test('creates the .argonaut directory when missing', async () => {
+    const e = new PermissionEngine(cfg(), dir);
+    await e.recordAlways({ action: 'mcp', pattern: 'mcp(x)', effect: 'allow' });
+    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
+    expect(raw.permissions.rules).toHaveLength(1);
+  });
+
+  test('recovers from a corrupt settings file', async () => {
+    await mkdir(join(dir, '.argonaut'), { recursive: true });
+    await Bun.write(join(dir, '.argonaut/settings.local.jsonc'), '{ not json');
+    const e = new PermissionEngine(cfg(), dir);
+    await e.recordAlways({ action: 'mcp', pattern: 'mcp(y)', effect: 'allow' });
+    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
+    expect(raw.permissions.rules).toHaveLength(1);
+  });
+
+  test('rejects an invalid effect', async () => {
+    const e = new PermissionEngine(cfg(), dir);
+    await expect(
+      e.recordAlways({ action: 'mcp', pattern: 'mcp(x)', effect: 'nope' as never }),
+    ).rejects.toMatchObject({ code: 'config.invalid' });
+  });
+
+  test('throws an ArgoError instance for an invalid effect', async () => {
+    const { ArgoError } = await import('../src/core/errors');
+    const e = new PermissionEngine(cfg(), dir);
+    let caught: unknown;
+    try {
+      await e.recordAlways({ action: 'mcp', pattern: 'mcp(x)', effect: 'nope' as never });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ArgoError);
+    expect((caught as { code: string }).code).toBe('config.invalid');
+  });
+
+  test('does not mutate the caller config rules array', async () => {
+    const rules: PermissionRule[] = [];
+    const e = new PermissionEngine(cfg(rules), dir);
+    await e.recordAlways({ action: 'mcp', pattern: 'mcp(z)', effect: 'allow' });
+    expect(rules).toHaveLength(0);
+    expect(e.check('mcp', 'z', { mode: 'ask', toolName: 'mcp' }).effect).toBe('allow');
   });
 
   test('does not duplicate an identical rule', async () => {
@@ -220,16 +364,29 @@ describe('recordAlways', () => {
     const rule = { action: 'mcp', pattern: 'mcp(github)', effect: 'allow' as const };
     await e.recordAlways(rule);
     await e.recordAlways(rule);
-    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.json'), 'utf8'));
+    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
+    expect(raw.permissions.rules).toHaveLength(1);
+  });
+
+  test('tolerates JSONC comments and trailing commas in the settings file', async () => {
+    await mkdir(join(dir, '.argonaut'), { recursive: true });
+    await Bun.write(
+      join(dir, '.argonaut/settings.local.jsonc'),
+      '{\n  // existing\n  "model": "x/y",\n  "permissions": { "rules": [], },\n}\n',
+    );
+    const e = new PermissionEngine(cfg(), dir);
+    await e.recordAlways({ action: 'mcp', pattern: 'mcp(q)', effect: 'allow' });
+    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
+    expect(raw.model).toBe('x/y');
     expect(raw.permissions.rules).toHaveLength(1);
   });
 
   test('preserves unrelated existing config keys', async () => {
     await mkdir(join(dir, '.argonaut'), { recursive: true });
-    await Bun.write(join(dir, '.argonaut/settings.local.json'), JSON.stringify({ model: 'x/y', permissions: { rules: [] } }));
+    await Bun.write(join(dir, '.argonaut/settings.local.jsonc'), JSON.stringify({ model: 'x/y', permissions: { rules: [] } }));
     const e = new PermissionEngine(cfg(), dir);
     await e.recordAlways({ action: 'skill', pattern: 'skill(deploy)', effect: 'allow' });
-    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.json'), 'utf8'));
+    const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
     expect(raw.model).toBe('x/y');
     expect(raw.permissions.rules).toHaveLength(1);
   });

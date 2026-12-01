@@ -169,6 +169,26 @@ describe('doctor', () => {
     expect(byCheck(checks, 'providers.credentials').ok).toBe(true);
   });
 
+  test('google accepts any one of its alternative env vars', async () => {
+    useVendorDir(true);
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'g-key';
+    const checks = await doctor(
+      makeCfg({ config: { providers: { google: { type: 'google' } } } }),
+    );
+    expect(byCheck(checks, 'providers.credentials').ok).toBe(true);
+  });
+
+  test('bedrock requires both AWS env vars', async () => {
+    useVendorDir(true);
+    process.env.AWS_ACCESS_KEY_ID = 'id';
+    const checks = await doctor(
+      makeCfg({ config: { providers: { bedrock: { type: 'bedrock' } } } }),
+    );
+    const check = byCheck(checks, 'providers.credentials');
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain('AWS_SECRET_ACCESS_KEY');
+  });
+
   test('credentials fail when the env var is missing', async () => {
     useVendorDir(true);
     const checks = await doctor(
@@ -284,6 +304,45 @@ describe('doctor', () => {
     expect(check.detail).toContain('google/gemini-2.5-pro');
   });
 
+  test('default model provider is checked even with no providers declared', async () => {
+    useVendorDir(true);
+    process.env.OPENROUTER_API_KEY = 'sk-or';
+    const checks = await doctor(
+      makeCfg({ config: { model: 'google/gemini-2.5-pro' } }),
+    );
+    const check = byCheck(checks, 'providers.credentials');
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain('default model');
+    expect(check.detail).toContain('google/gemini-2.5-pro');
+  });
+
+  test('default model provider passes when its own env var is set', async () => {
+    useVendorDir(true);
+    process.env.GEMINI_API_KEY = 'g-key';
+    const checks = await doctor(
+      makeCfg({ config: { model: 'google/gemini-2.5-pro' } }),
+    );
+    expect(byCheck(checks, 'providers.credentials').ok).toBe(true);
+  });
+
+  test('a provider named after a prototype key does not crash', async () => {
+    useVendorDir(true);
+    const checks = await doctor(
+      makeCfg({ config: { providers: { constructor: { type: 'constructor' } } } }),
+    );
+    const check = byCheck(checks, 'providers.credentials');
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain('constructor');
+  });
+
+  test('providers that are not an object are reported', async () => {
+    useVendorDir(true);
+    const checks = await doctor(makeCfg({ config: { providers: ['anthropic'] } }));
+    const check = byCheck(checks, 'providers.credentials');
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain('providers must be an object');
+  });
+
   test('unknown provider type without apiKey or baseURL fails', async () => {
     useVendorDir(true);
     const checks = await doctor(
@@ -394,6 +453,14 @@ describe('doctor', () => {
     const check = byCheck(checks, 'mcp.servers');
     expect(check.ok).toBe(false);
     expect(check.detail).toContain('must be an object');
+  });
+
+  test('mcp that is not an object is reported', async () => {
+    useVendorDir(true);
+    const checks = await doctor(makeCfg({ config: { mcp: 'nope' } }));
+    const check = byCheck(checks, 'mcp.servers');
+    expect(check.ok).toBe(false);
+    expect(check.detail).toContain('mcp must be an object');
   });
 
   test('mcp.servers reports every broken server', async () => {

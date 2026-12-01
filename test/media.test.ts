@@ -82,6 +82,25 @@ function webpVp8x(width: number, height: number): Uint8Array {
   );
 }
 
+function webpVp8(width: number, height: number): Uint8Array {
+  return bytes(
+    'RIFF',
+    u32le(30),
+    'WEBP',
+    'VP8 ',
+    u32le(20),
+    [0, 0, 0],
+    [0x9d, 0x01, 0x2a],
+    u16le(width),
+    u16le(height),
+  );
+}
+
+function webpVp8l(width: number, height: number): Uint8Array {
+  const bits = (width - 1) | ((height - 1) << 14);
+  return bytes('RIFF', u32le(30), 'WEBP', 'VP8L', u32le(10), [0x2f], u32le(bits));
+}
+
 function bmp(width: number, height: number): Uint8Array {
   return bytes('BM', u32le(54), [0, 0, 0, 0], u32le(54), u32le(40), u32le(width), u32le(height), [1, 0, 24, 0]);
 }
@@ -150,6 +169,14 @@ describe('imageDimensions', () => {
 
   test('parses WEBP VP8X canvas size', () => {
     expect(imageDimensions(webpVp8x(1000, 500))).toEqual({ width: 1000, height: 500, format: 'webp' });
+  });
+
+  test('parses WEBP VP8 lossy frame size', () => {
+    expect(imageDimensions(webpVp8(640, 480))).toEqual({ width: 640, height: 480, format: 'webp' });
+  });
+
+  test('parses WEBP VP8L lossless size from a 25-byte header', () => {
+    expect(imageDimensions(webpVp8l(1000, 500))).toEqual({ width: 1000, height: 500, format: 'webp' });
   });
 
   test('parses BMP header', () => {

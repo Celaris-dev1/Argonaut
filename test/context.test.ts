@@ -301,4 +301,65 @@ describe('buildContext', () => {
     expect(ctx.approxTokens).toBeGreaterThan(0);
     expect(ctx.messages.length).toBe(1);
   });
+
+  test('supports wildcard disallow patterns', async () => {
+    const ctx = await buildContext({
+      session: session(),
+      agent: agent({ disallowed_tools: ['task_*'] }),
+      store: store([]),
+      cfg: cfg(),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([tool('task_output'), tool('task_stop'), tool('read')]),
+    });
+    expect(ctx.tools.map((t) => t.name)).toEqual(['read']);
+  });
+
+  test('includes managed denies in the permission block', async () => {
+    const ctx = await buildContext({
+      session: session(),
+      agent: agent(),
+      store: store([]),
+      cfg: cfg({
+        permissions: {
+          managed_denies: [{ action: 'shell', pattern: 'rm -rf *', effect: 'deny' }],
+          rules: [{ action: 'shell', pattern: 'ls', effect: 'allow' }],
+        },
+      }),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([]),
+    });
+    const rules = ctx.system[1]!;
+    expect(rules).toContain('deny: shell(rm -rf *)');
+    // managed denies are listed before ordinary rules
+    expect(rules.indexOf('rm -rf')).toBeLessThan(rules.indexOf('shell(ls)'));
+  });
+
+  test('counts tool schemas toward the token estimate', async () => {
+    const big = tool('read', 'r'.repeat(400));
+    const withoutTools = await buildContext({
+      session: session(),
+      agent: agent(),
+      store: store([]),
+      cfg: cfg(),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([]),
+    });
+    const withTools = await buildContext({
+      session: session(),
+      agent: agent(),
+      store: store([]),
+      cfg: cfg(),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([big]),
+    });
+    expect(withTools.approxTokens).toBeGreaterThan(withoutTools.approxTokens);
+  });
 });

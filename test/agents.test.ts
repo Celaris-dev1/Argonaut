@@ -3,40 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// ---------------------------------------------------------------------------
-// Stub `src/core/errors.ts` — it is owned by another module and may not exist
-// yet. The registry only needs `ArgoError` (with `.code`) and `Codes`.
-// ---------------------------------------------------------------------------
-const errorsPath = join(import.meta.dir, '..', 'src', 'core', 'errors.ts');
-mock.module(errorsPath, () => {
-  class ArgoError extends Error {
-    constructor(
-      public code: string,
-      message: string,
-      public cause?: unknown,
-    ) {
-      super(message);
-      this.name = 'ArgoError';
-    }
-  }
-  return {
-    ArgoError,
-    Codes: {
-      ConfigInvalid: 'config.invalid',
-      ProviderHttp: 'provider.http',
-      ProviderStreamCut: 'provider.stream_cut',
-      ProviderAuth: 'provider.auth',
-      PermissionDenied: 'permission.denied',
-      BudgetExceeded: 'budget.exceeded',
-      TurnLimit: 'turn_limit.exceeded',
-      ToolFailed: 'tool.failed',
-      StaleFile: 'tool.stale_file',
-      Abort: 'abort',
-    },
-  };
-});
-
-const { AgentRegistry } = await import('../src/core/agents');
+const { AgentRegistry, loadAgents } = await import('../src/core/agents');
 type AgentRegistryType = InstanceType<typeof AgentRegistry>;
 
 // ---------------------------------------------------------------------------
@@ -378,5 +345,157 @@ describe('robustness', () => {
     const reg = new AgentRegistry(loaded(), dir);
     expect(reg.resolve('s').steps).toBeUndefined();
     expect(reg.resolve('t').steps).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Wave 2: LoadedAgent / loadAgents / user directory
+// ---------------------------------------------------------------------------
+
+describe('wave-2 agent loading', () => {
+  test('loadAgents returns builtins plus custom agents with source tags', async () => {
+    const dir = await project({
+      '.argonaut/agents/reviewer.md': '---\ndescription: Reviews code\n---\nYou review code carefully.',
+    });
+    const agents = await loadAgents(dir, loaded());
+    const byName = new Map(agents.map((a) => [a.name, a]));
+
+    expect(byName.get('build')!.source).toBe('builtin');
+    expect(byName.get('reviewer')!.source).toBe('project');
+    expect(byName.get('reviewer')!.description).toBe('Reviews code');
+    expect(byName.get('reviewer')!.body).toBe('You review code carefully.');
+    // LoadedAgent has no legacy `builtin` flag.
+    expect('builtin' in byName.get('reviewer')!).toBe(false);
+  });
+
+  test('markdown body is captured and survives overrides', async () => {
+    const dir = await project({
+      '.argonaut/agents/helper.md': '---\ndescription: helper\n---\nLine one.\n\nLine two.',
+      '.argonaut/agents/over.md': '---\ndescription: base body here\n---\nProject body.',
+    });
+    const reg = new AgentRegistry(loaded(), dir);
+    expect(reg.resolve('helper').body).toBe('Line one.\n\nLine two.');
+
+    // A file override of a built-in keeps the built-in flag; a config override
+    // of a file agent keeps the file body when the config has none.
+    const reg2 = new AgentRegistry(
+      loaded({ over: { steps: 3 } }),
+      join(dir, 'nonexistent-project'),
+    );
+    // config agents are tagged user; the file body only applies within the
+    // project dir, so here `over` is config-only.
+    expect(reg2.resolve('over').steps).toBe(3);
+  });
+
+  test('user-directory agents load and are overridden by project agents', async () => {
+    const userDir = join(root, `u${seq++}`, 'argonaut', 'agents');
+    await mkdir(userDir, { recursive: true });
+    await writeFile(
+      join(userDir, 'shared.md'),
+      '---\ndescription: From user dir\nsteps: 5\n---\nUser body.',
+      'utf8',
+    );
+    await writeFile(
+      join(userDir, 'useronly.md'),
+      '---\ndescription: Only in user dir\n---\nbody',
+      'utf8',
+    );
+
+    const prev = process.env.ARGO_CONFIG_HOME;
+    process.env.ARGO_CONFIG_HOME = join(userDir, '..');
+    try {
+      const dir = await project({
+        '.argonaut/agents/shared.md': '---\ndescription: From project\nsteps: 9\n---\nProject body.',
+      });
+      const agents = await loadAgents(dir, loaded());
+      const byName = new Map(agents.map((a) => [a.name, a]));
+
+      expect(byName.get('useronly')!.source).toBe('user');
+      expect(byName.get('shared')!.source).toBe('project');
+      expect(byName.get('shared')!.description).toBe('From project');
+      expect(byName.get('shared')!.steps).toBe(9);
+      expect(byName.get('shared')!.body).toBe('Project body.');
+    } finally {
+      if (prev === undefined) delete process.env.ARGO_CONFIG_HOME;
+      else process.env.ARGO_CONFIG_HOME = prev;
+    }
+  });
+
+  test('user agents can override built-ins while keeping builtin flag', async () => {
+    const userDir = join(root, `u${seq++}`, 'argonaut', 'agents');
+    await mkdir(userDir, { recursive: true });
+    await writeFile(join(userDir, 'build.md'), '---\nsteps: 11\n---\nbody', 'utf8');
+
+    const prev = process.env.ARGO_CONFIG_HOME;
+    process.env.ARGO_CONFIG_HOME = join(userDir, '..');
+    try {
+      const dir = await project({});
+      const reg = new AgentRegistry(loaded(), dir);
+      const a = reg.resolve('build');
+      expect(a.steps).toBe(11);
+      expect(a.builtin).toBe(true);
+      expect(a.source).toBe('user');
+    } finally {
+      if (prev === undefined) delete process.env.ARGO_CONFIG_HOME;
+      else process.env.ARGO_CONFIG_HOME = prev;
+    }
+  });
+
+  test('nested team/reviewer agents load from the project dir', async () => {
+    const dir = await project({
+      '.argonaut/agents/team/reviewer.md': '---\ndescription: Team reviewer\nmode: subagent\n---\nReview body.',
+    });
+    const agents = await loadAgents(dir, loaded());
+    const reviewer = agents.find((a) => a.name === 'team/reviewer');
+    expect(reviewer).toBeDefined();
+    expect(reviewer!.mode).toBe('subagent');
+    expect(reviewer!.body).toBe('Review body.');
+  });
+
+  test('all AgentConfig keys are honored from markdown frontmatter', async () => {
+    const dir = await project({
+      '.argonaut/agents/full.md': [
+        '---',
+        'description: Full keys',
+        'mode: all',
+        'model: google/gemini-x',
+        'tools: [read, write]',
+        'disallowed_tools: [shell]',
+        'steps: 7',
+        'color: red',
+        'hidden: true',
+        'background: true',
+        'permissions:',
+        '  - action: write',
+        '    pattern: "src/**"',
+        '    effect: ask',
+        '---',
+        'body',
+      ].join('\n'),
+    });
+    const agents = await loadAgents(dir, loaded());
+    const a = agents.find((x) => x.name === 'full')!;
+    expect(a).toMatchObject({
+      description: 'Full keys',
+      mode: 'all',
+      model: 'google/gemini-x',
+      tools: ['read', 'write'],
+      disallowed_tools: ['shell'],
+      steps: 7,
+      color: 'red',
+      hidden: true,
+      background: true,
+      permissions: [{ action: 'write', pattern: 'src/**', effect: 'ask' }],
+    });
+  });
+
+  test('loadAgents is deterministic across calls', async () => {
+    const dir = await project({
+      '.argonaut/agents/b.md': '---\ndescription: b\n---\nbody',
+      '.argonaut/agents/a.md': '---\ndescription: a\n---\nbody',
+    });
+    const one = await loadAgents(dir, loaded());
+    const two = await loadAgents(dir, loaded());
+    expect(one).toEqual(two);
   });
 });

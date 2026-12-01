@@ -6,7 +6,15 @@
  * `emitProgress` are read) and asserts on the resulting files.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
@@ -418,7 +426,6 @@ describe('patch tool failures', () => {
       { patch: `${BEGIN}\n*** Update File: a.txt\n@@\n-one\n+two\n${END}` },
       ctx(),
     );
-    const { readdirSync } = require('node:fs') as typeof import('node:fs');
     const leftovers = readdirSync(dir).filter((f) => f.includes('.argo-patch-'));
     expect(leftovers).toEqual([]);
   });

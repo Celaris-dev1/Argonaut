@@ -1,0 +1,25 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                 ┌─ permission ──────────────────────────────────────┐
+                                 │ edit: src/util.ts lines 17-17                     │
+                                 │                                                   │
+                                 │ ❯ allow once                                      │
+                                 │   always allow edit in this session               │
+                                 │   reject with feedback                            │
+                                 │                                                   │
+                                 │                                                   │
+                                 │ enter confirm · esc reject                        │
+                                 └───────────────────────────────────────────────────┘

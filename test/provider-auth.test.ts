@@ -222,9 +222,9 @@ describe('storeApiKey / deleteApiKey', () => {
   test('round-trips through the keychain', async () => {
     const kc = new MemoryKeychain();
     await storeApiKey(kc, 'anthropic', '  sk-ant  ');
-    expect(await kc.get(KEYCHAIN_SERVICE, 'anthropic')).toBe('sk-ant');
+    expect(await kc.get(KEYCHAIN_SERVICE, 'provider:anthropic')).toBe('sk-ant');
     await deleteApiKey(kc, 'anthropic');
-    expect(await kc.get(KEYCHAIN_SERVICE, 'anthropic')).toBeNull();
+    expect(await kc.get(KEYCHAIN_SERVICE, 'provider:anthropic')).toBeNull();
   });
 
   test('rejects empty keys', async () => {
@@ -350,11 +350,14 @@ describe('pollForToken', () => {
       tokenResponse(),
     ]);
     const start = Date.now();
-    const token = await pollForToken(CFG, t, auth, noopSignal(), { interval: 0.001 });
+    const token = await pollForToken(CFG, t, auth, noopSignal(), {
+      interval: 0.001,
+      slowDownIncrementMs: 40,
+    });
     expect(token.accessToken).toBe('tok-xyz');
-    // slow_down adds 5s to the interval; the second poll must wait ~5s.
-    expect(Date.now() - start).toBeGreaterThanOrEqual(4900);
-  }, 10_000);
+    // slow_down adds the increment to the interval; the second poll must wait.
+    expect(Date.now() - start).toBeGreaterThanOrEqual(35);
+  });
 
   test('throws ProviderAuth on access_denied', async () => {
     const t = new ScriptedTransport([{ status: 400, body: { error: 'access_denied' } }]);
@@ -464,7 +467,7 @@ describe('token persistence', () => {
   };
 
   test('oauthAccount is distinct from the plain provider account', () => {
-    expect(oauthAccount('anthropic')).toBe('anthropic:oauth');
+    expect(oauthAccount('anthropic')).toBe('oauth:anthropic');
     expect(oauthAccount('anthropic')).not.toBe('anthropic');
   });
 

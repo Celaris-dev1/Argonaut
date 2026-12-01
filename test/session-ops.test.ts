@@ -161,7 +161,11 @@ describe('exportSession', () => {
       model: 'm',
       archived: false,
     });
-    await store.appendMessage(msg(s.id, 'user', [{ type: 'text', text: '```js\ncode\n```' }]));
+    await store.appendMessage(
+      msg(s.id, 'user', [
+        { type: 'tool_result', callId: 'c1', output: { text: '```js\ncode\n```' } },
+      ]),
+    );
     const md = await exportSession(store, s.id, 'markdown');
     expect(md).toContain('````');
     expect(md).toContain('```js\ncode\n```');
@@ -285,6 +289,60 @@ describe('importSession', () => {
     expect(badRole.message).toContain('unknown role');
   });
 
+  test('preserves binary payloads, attachments and parent links', async () => {
+    const s = await store.create({
+      id: 'ses_rich',
+      projectDir: '/proj',
+      title: 'Rich',
+      agent: 'build',
+      model: 'm',
+      archived: false,
+    });
+    await store.appendMessage(
+      msg(s.id, 'user', [{ type: 'text', text: 'look' }], { id: 'msg_root' }),
+    );
+    await store.appendMessage(
+      msg(
+        s.id,
+        'assistant',
+        [
+          {
+            type: 'tool_result',
+            callId: 'c1',
+            output: {
+              text: 'read ok',
+              attachments: [
+                { type: 'file', path: 'a.txt', mime: 'text/plain', blobHash: 'h1' },
+                { type: 'image', mime: 'image/png', data: new Uint8Array([1, 2, 3]) },
+              ],
+            },
+          },
+          { type: 'file', path: 'b.bin', mime: 'application/octet-stream', data: new Uint8Array([9, 8, 7]) },
+        ],
+        { id: 'msg_child', parentMessageId: 'msg_root' },
+      ),
+    );
+
+    const json = await exportSession(store, s.id, 'json');
+    const imported = await importSession(store, json);
+    const messages = await store.getMessages(imported.id);
+
+    const root = messages[0]!;
+    const child = messages[1]!;
+    expect(child.parentMessageId).toBe(root.id);
+
+    const result = child.parts[0]!;
+    if (result.type !== 'tool_result') throw new Error('expected tool_result');
+    expect(result.output.attachments).toHaveLength(2);
+    const image = result.output.attachments![1]!;
+    expect(image.type).toBe('image');
+    expect(Array.from(image.data ?? [])).toEqual([1, 2, 3]);
+
+    const file = child.parts[1]!;
+    if (file.type !== 'file') throw new Error('expected file');
+    expect(Array.from(file.data ?? [])).toEqual([9, 8, 7]);
+  });
+
   test('tolerates missing optional fields', async () => {
     const payload = {
       format: 'argonaut.session',
@@ -350,7 +408,7 @@ describe('resolveSession', () => {
     const live = await seed(store, 'live');
     const dead = await seed(store, 'dead');
     await store.archive(dead.id);
-    store.sessions.get(dead.id)!.updatedAt = 999;
+    store.sessions.get(dead.id)!.updatedAt = Date.now() + 100_000;
 
     expect((await resolveSession(store))?.id).toBe(live.id);
     // archived still reachable by exact id
@@ -378,7 +436,8 @@ describe('session-ops with the real SessionStore', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'argo-ops-'));
     db = new Db(join(dir, 'test.db'));
-    db.migrate();
+    // SessionStore creates its own schema; the shared migrations table differs
+    // on `parts`, so we let the store own it here.
     store = new SessionStore(db);
   });
 

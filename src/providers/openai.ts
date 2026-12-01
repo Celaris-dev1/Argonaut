@@ -413,6 +413,12 @@ function buildResponsesInput(messages: Message[]): {
 /* Provider                                                            */
 /* ------------------------------------------------------------------ */
 
+/** Per-stream bookkeeping for chat-completions tool-call reassembly. */
+interface ChatStreamState {
+  calls: Map<number, string>;
+  finishReason: StreamDelta['finishReason'] | undefined;
+}
+
 class OpenAIProvider implements Provider {
   readonly id: string;
 
@@ -616,6 +622,7 @@ class OpenAIProvider implements Provider {
     const decoder = new TextDecoder();
     let buffer = '';
     let sawTerminal = false;
+    const state: ChatStreamState = { calls: new Map(), finishReason: undefined };
 
     try {
       for await (const chunk of chunks) {
@@ -642,11 +649,13 @@ class OpenAIProvider implements Provider {
           const deltas =
             mode === 'responses'
               ? this.translateResponsesEvent(parsed as ResponsesEvent)
-              : this.translateChatChunk(parsed as ChatChunk);
+              : this.translateChatChunk(state, parsed as ChatChunk);
 
           for (const delta of deltas) {
             if (delta.type === 'done' || delta.type === 'error') sawTerminal = true;
             yield delta;
+            // An error delta is terminal: stop consuming the stream.
+            if (delta.type === 'error') return;
           }
         }
       }
@@ -667,6 +676,24 @@ class OpenAIProvider implements Provider {
       return;
     }
 
+    if (mode === 'chat') {
+      // Chat completions report `finish_reason` before the trailing usage
+      // frame, so the terminal `done` is deferred until the stream closes.
+      if (state.finishReason !== undefined || sawTerminal) {
+        yield {
+          type: 'done',
+          finishReason: state.finishReason ?? (state.calls.size > 0 ? 'tool_calls' : 'stop'),
+        };
+        return;
+      }
+      yield {
+        type: 'error',
+        error: `${this.id}: stream ended without a terminal event`,
+        finishReason: 'error',
+      };
+      return;
+    }
+
     if (!sawTerminal) {
       // The stream ended without a terminal frame: surface it as a cut so the
       // fallback layer can retry rather than silently truncating the answer.
@@ -680,7 +707,7 @@ class OpenAIProvider implements Provider {
 
   /* -------------------------------------------------- chat translation */
 
-  private translateChatChunk(chunk: ChatChunk): StreamDelta[] {
+  private translateChatChunk(state: ChatStreamState, chunk: ChatChunk): StreamDelta[] {
     const out: StreamDelta[] = [];
 
     if (chunk.error) {
@@ -704,7 +731,17 @@ class OpenAIProvider implements Provider {
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
           const index = typeof tc.index === 'number' ? tc.index : 0;
-          const callId = tc.id ?? `call_${index}`;
+          // The id only appears on the first fragment of a call; later
+          // fragments are keyed by `index` alone, so remember the mapping.
+          let callId = state.calls.get(index);
+          if (tc.id) {
+            callId = tc.id;
+            state.calls.set(index, tc.id);
+          }
+          if (callId === undefined) {
+            callId = `call_${index}`;
+            state.calls.set(index, callId);
+          }
           if (tc.function?.name) {
             out.push({ type: 'tool_call_start', callId, name: tc.function.name });
           }
@@ -715,7 +752,7 @@ class OpenAIProvider implements Provider {
       }
 
       if (choice.finish_reason) {
-        out.push({ type: 'done', finishReason: normalizeFinish(choice.finish_reason) });
+        state.finishReason = normalizeFinish(choice.finish_reason);
       }
     }
 
@@ -788,7 +825,11 @@ class OpenAIProvider implements Provider {
       case 'error':
         out.push({
           type: 'error',
-          error: event.error?.message ?? event.message ?? 'openai responses error',
+          error:
+            event.error?.message ??
+            event.response?.error?.message ??
+            event.message ??
+            'openai responses error',
           finishReason: 'error',
         });
         break;

@@ -175,8 +175,44 @@ function normalize(input: GrepInput, cwd: string): NormalizedInput {
 /* argv construction                                                   */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Escape `$` characters that ripgrep would otherwise read as an end-of-line
+ * anchor. A `$` is only an anchor at the end of the pattern or directly before
+ * `)` / `|`; anywhere else (`$HOME`, `a$b`) it is meant literally.
+ */
+export function escapeBareDollars(pattern: string): string {
+  let out = '';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === '\\') {
+      out += ch;
+      if (i + 1 < pattern.length) {
+        out += pattern[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '$') {
+      const next = pattern[i + 1];
+      const isAnchor = next === undefined || next === ')' || next === '|';
+      out += isAnchor ? '$' : '\\$';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** True when the pattern needs a newline to match (only valid in multiline mode). */
+export function patternNeedsNewline(pattern: string): boolean {
+  const stripped = pattern.replace(/\\\\/g, '');
+  return /\\[nrx]|\\x0[ad]/.test(stripped);
+}
+
 function buildArgs(input: NormalizedInput): string[] {
-  const args: string[] = ['--no-config'];
+  // `--no-require-git` keeps `.gitignore` filtering active outside git repos,
+  // and `--text` lets binary files be searched (they are flagged in the output).
+  const args: string[] = ['--no-config', '--no-require-git', '--text'];
 
   switch (input.case) {
     case 'insensitive':
@@ -203,7 +239,7 @@ function buildArgs(input: NormalizedInput): string[] {
   }
 
   // `--` terminates option parsing so patterns starting with `-` are safe.
-  args.push('--', input.pattern, input.path);
+  args.push('--', escapeBareDollars(input.pattern), input.path);
   return args;
 }
 
@@ -288,20 +324,29 @@ function parseJsonEvents(stdout: string, cwd: string): ParseResult {
   return { rows, binaryFiles };
 }
 
-/** Parse `--null` separated `path\0count\n` (count) or `path\0` (files) output. */
+/**
+ * Parse `--null` separated output.
+ *
+ * `files` mode emits a flat `path\0path\0` stream (no newlines), while `count`
+ * mode emits one `path\0count\n` record per line. Both are handled here so the
+ * caller never has to know which shape it is looking at.
+ */
 function parseNullSeparated(stdout: string, cwd: string, mode: GrepOutputMode): ParseResult {
   const rows: Row[] = [];
+  if (mode === 'files') {
+    for (const chunk of stdout.split('\0')) {
+      if (chunk === '') continue;
+      rows.push({ path: relativeTo(chunk.replace(/\n$/, ''), cwd) });
+    }
+    return { rows, binaryFiles: [] };
+  }
   for (const chunk of stdout.split('\n')) {
     if (chunk === '') continue;
     const sep = chunk.indexOf('\0');
     if (sep === -1) continue;
     const path = relativeTo(chunk.slice(0, sep), cwd);
-    if (mode === 'files') {
-      rows.push({ path });
-    } else {
-      const count = Number.parseInt(chunk.slice(sep + 1), 10);
-      if (Number.isFinite(count) && count > 0) rows.push({ path, count });
-    }
+    const count = Number.parseInt(chunk.slice(sep + 1), 10);
+    if (Number.isFinite(count) && count > 0) rows.push({ path, count });
   }
   return { rows, binaryFiles: [] };
 }
@@ -446,6 +491,13 @@ export const grepTool: Tool<GrepInput> = {
 
     if (!existsSync(normalized.path)) {
       fail(`path not found: ${normalized.path}`);
+    }
+
+    // A pattern containing a newline escape can never match a single line, and
+    // ripgrep rejects it outright unless `--multiline` is set.
+    if (!normalized.multiline && patternNeedsNewline(normalized.pattern)) {
+      ctx.emitProgress?.(`grep ${normalized.pattern}`);
+      return { text: 'No matches found.' };
     }
 
     const bin = resolveRipgrepBinary();

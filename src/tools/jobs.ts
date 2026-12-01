@@ -13,7 +13,7 @@
  * commands the caller asks us to run.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
+import { appendFileSync, createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { open, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -187,8 +187,11 @@ export class JobRegistry {
 
     try {
       mkdirSync(this.outputDir, { recursive: true });
+      // Create the log eagerly so callers can rely on `outputFile` existing
+      // even before the job has produced any output.
+      appendFileSync(outputFile, '');
     } catch (err) {
-      throw new ArgoError(Codes.ToolFailed, `cannot create job output dir ${this.outputDir}`, err);
+      throw new ArgoError(Codes.ToolFailed, `cannot create job output file ${outputFile}`, err);
     }
 
     const startedAt = Date.now();

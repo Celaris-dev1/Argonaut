@@ -144,6 +144,35 @@ describe('edit tool — happy path', () => {
     await editTool.execute({ path: 'crlf.txt', old: 'one\ntwo', new: 'ONE\nTWO' }, makeCtx(dir, sessions));
     expect(await readFile(join(dir, 'crlf.txt'), 'utf8')).toBe('ONE\r\nTWO\r\nthree\r\n');
   });
+
+  test('preserves a leading UTF-8 BOM', async () => {
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('hello world\n')]);
+    await writeFile(join(dir, 'bom.txt'), bom);
+    await markReadFromDisk(sessions, dir, 'bom.txt');
+
+    await editTool.execute({ path: 'bom.txt', old: 'world', new: 'there' }, makeCtx(dir, sessions));
+
+    const after = await readFile(join(dir, 'bom.txt'));
+    expect(after[0]).toBe(0xef);
+    expect(after[1]).toBe(0xbb);
+    expect(after[2]).toBe(0xbf);
+    expect(after.subarray(3).toString('utf8')).toBe('hello there\n');
+  });
+
+  test('keeps the read hash consistent with the BOM bytes it wrote', async () => {
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('one two\n')]);
+    await writeFile(join(dir, 'bom2.txt'), bom);
+    await markReadFromDisk(sessions, dir, 'bom2.txt');
+    const ctx = makeCtx(dir, sessions);
+
+    await editTool.execute({ path: 'bom2.txt', old: 'one', new: 'ONE' }, ctx);
+    // A follow-up edit must not be reported as stale.
+    await editTool.execute({ path: 'bom2.txt', old: 'two', new: 'TWO' }, ctx);
+
+    const after = await readFile(join(dir, 'bom2.txt'));
+    expect(after[0]).toBe(0xef);
+    expect(after.subarray(3).toString('utf8')).toBe('ONE TWO\n');
+  });
 });
 
 describe('edit tool — matching rules', () => {

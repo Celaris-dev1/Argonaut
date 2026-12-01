@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
 import { readTool } from '../src/tools/read';
@@ -203,13 +203,17 @@ describe('read tool — paths', () => {
     expect(out.text).toContain('literal');
   });
 
-  test('does not expand ~ inside a path segment', async () => {
-    await mkdir(join(dir, '~'), { recursive: true });
-    await writeFile(join(dir, '~', 'tilde.txt'), 'tilde\n');
-    const out = await readTool.execute({ path: '~/tilde.txt' }, makeCtx(dir, sessions));
-    // `~/tilde.txt` expands to the home directory, which has no tilde.txt here,
-    // so the tool must fail rather than silently reading the local `~` dir.
+  test('treats ~ as literal when it is not the leading segment', async () => {
+    await mkdir(join(dir, 'sub'), { recursive: true });
+    await writeFile(join(dir, 'sub', '~tilde.txt'), 'tilde\n');
+    const out = await readTool.execute({ path: 'sub/~tilde.txt' }, makeCtx(dir, sessions));
     expect(out.text).toContain('tilde');
+  });
+
+  test('expands a leading ~ to the home directory', async () => {
+    const out = await readTool.execute({ path: '~' }, makeCtx(dir, sessions));
+    expect(out.text).toContain('directory');
+    expect(out.text).toContain(homedir());
   });
 
   test('throws ToolFailed for a missing file', async () => {

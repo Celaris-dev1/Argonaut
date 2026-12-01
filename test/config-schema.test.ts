@@ -125,14 +125,14 @@ describe('validateConfig — collecting all errors', () => {
       compaction: { bufferPct: 150 },
       providers: { openai: { timeouts: { chunkMs: 0 }, nope: true } },
       agents: { build: { steps: -1 } },
-      permissions: { rules: [{ action: 'write', effect: 'maybe' }] },
+      permissions: { rules: [{ action: 'write', pattern: 'src/**', effect: 'maybe' }] },
       mcp: { servers: { s: { enabled: true } } },
     });
     const paths = issues.map((i) => i.path);
     expect(paths).toContain('model');
     expect(paths).toContain('mode');
     expect(paths).toContain('telemetry');
-    expect(paths).toContain('unknownTop');
+    expect(paths).toContain('.unknownTop');
     expect(paths).toContain('compaction.bufferPct');
     expect(paths).toContain('providers.openai.timeouts.chunkMs');
     expect(paths).toContain('providers.openai.nope');

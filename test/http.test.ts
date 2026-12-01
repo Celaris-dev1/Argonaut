@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { HttpClient, isRetryable } from '../src/lib/http';
 import { ArgoError, Codes } from '../src/core/errors';
 
@@ -380,6 +380,58 @@ describe('HttpClient.postStream', () => {
     }
   });
 
+  test('treats openai choices[].finish_reason as terminal', async () => {
+    const server = startServer(() =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+      ]),
+    );
+    try {
+      const client = new HttpClient({ ...fast, retries: 0 });
+      const text = await collect(
+        client.postStream(server.url, {
+          body: {},
+          signal: new AbortController().signal,
+        }),
+      );
+      expect(text).toContain('finish_reason');
+    } finally {
+      server.stop();
+    }
+  });
+
+  test('reassembles SSE frames split across byte chunks', async () => {
+    const server = startServer(() => {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"del'));
+          controller.enqueue(encoder.encode('ta":"split"}\n'));
+          controller.enqueue(encoder.encode('\ndata: [DONE]\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    });
+    try {
+      const client = new HttpClient({ ...fast, retries: 0 });
+      const text = await collect(
+        client.postStream(server.url, {
+          body: {},
+          signal: new AbortController().signal,
+        }),
+      );
+      expect(text).toContain('[DONE]');
+      expect(server.attempts()).toBe(1);
+    } finally {
+      server.stop();
+    }
+  });
+
   test('headers timeout produces ProviderHttp error', async () => {
     const server = startServer(async () => {
       await new Promise((r) => setTimeout(r, 200));
@@ -544,15 +596,36 @@ describe('HttpClient.get', () => {
     }
   });
 
-  test('requires a signal', async () => {
-    const client = new HttpClient(fast);
-    let error: unknown = null;
+  test('works without an explicit signal', async () => {
+    const server = startServer(() => new Response('ok', { status: 200 }));
     try {
-      // @ts-expect-error intentionally missing signal
-      await client.get('http://127.0.0.1:1/');
-    } catch (err) {
-      error = err;
+      const client = new HttpClient(fast);
+      const res = await client.get(server.url);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('ok');
+    } finally {
+      server.stop();
     }
-    expect((error as ArgoError).code).toBe(Codes.ProviderHttp);
+  });
+
+  test('honors abort', async () => {
+    const server = startServer(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+      return new Response('late', { status: 200 });
+    });
+    try {
+      const client = new HttpClient(fast);
+      const controller = new AbortController();
+      controller.abort();
+      let error: unknown = null;
+      try {
+        await client.get(server.url, { signal: controller.signal });
+      } catch (err) {
+        error = err;
+      }
+      expect((error as ArgoError).code).toBe(Codes.Abort);
+    } finally {
+      server.stop();
+    }
   });
 });

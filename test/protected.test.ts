@@ -53,6 +53,25 @@ describe('isProtectedPath', () => {
     expect(isProtectedPath(P('src', 'bashrc.ts'))).toBe(false);
   });
 
+  test('protects managed /etc agent config and hooks', () => {
+    expect(isProtectedPath(path.resolve('/etc/argonaut/settings.json'))).toBe(true);
+    expect(isProtectedPath(path.resolve('/etc/argonaut/hooks/pre-tool.sh'))).toBe(true);
+    expect(isProtectedPath(path.resolve('/etc/claude/hooks/notify.sh'))).toBe(true);
+  });
+
+  test('protects shell alias files and system csh config', () => {
+    expect(isProtectedPath(path.resolve('/home/u/.bash_aliases'))).toBe(true);
+    expect(isProtectedPath(path.resolve('/home/u/.zsh_aliases'))).toBe(true);
+    expect(isProtectedPath(path.resolve('/etc/csh.cshrc'))).toBe(true);
+    expect(isProtectedPath(path.resolve('/etc/csh.login'))).toBe(true);
+  });
+
+  test('does not mistake unrelated .ps1 files for PowerShell profiles', () => {
+    expect(isProtectedPath(P('src', 'myprofile.ps1'))).toBe(false);
+    expect(isProtectedPath(P('src', 'profile.ps1'))).toBe(true);
+    expect(isProtectedPath(P('src', 'foo_profile.ps1'))).toBe(true);
+  });
+
   test('protects git config files', () => {
     expect(isProtectedPath(path.resolve('/home/u/.gitconfig'))).toBe(true);
     expect(isProtectedPath(P('.gitmodules'))).toBe(true);

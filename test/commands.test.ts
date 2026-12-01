@@ -54,7 +54,7 @@ describe('loadCommands', () => {
 
     const cmds = await loadCommands(root);
     expect(cmds).toHaveLength(1);
-    const cmd = cmds[0];
+    const cmd = cmds[0]!;
     expect(cmd.name).toBe('review');
     expect(cmd.description).toBe('Review a diff');
     expect(cmd.agent).toBe('reviewer');
@@ -96,7 +96,7 @@ describe('loadCommands', () => {
 
   test('file without frontmatter uses filename and full body', async () => {
     await put('.argonaut/commands/plain.md', 'just text\n');
-    const [cmd] = await loadCommands(root);
+    const [cmd] = (await loadCommands(root)) as [CustomCommand];
     expect(cmd.name).toBe('plain');
     expect(cmd.body).toBe('just text');
     expect(cmd.description).toBeUndefined();
@@ -104,7 +104,74 @@ describe('loadCommands', () => {
 
   test('frontmatter name overrides the filename', async () => {
     await put('.argonaut/commands/file-name.md', '---\nname: real-name\n---\nbody');
-    expect((await loadCommands(root))[0].name).toBe('real-name');
+    expect((await loadCommands(root))[0]!.name).toBe('real-name');
+  });
+
+  test('tolerates a UTF-8 BOM before the frontmatter fence', async () => {
+    await put('.argonaut/commands/bom.md', '\uFEFF---\ndescription: has bom\n---\nbody');
+    const [cmd] = (await loadCommands(root)) as [CustomCommand];
+    expect(cmd.description).toBe('has bom');
+    expect(cmd.body).toBe('body');
+  });
+
+  test('accepts camelCase and spaced frontmatter keys', async () => {
+    await put(
+      '.argonaut/commands/keys.md',
+      ['---', 'argumentHint: <x>', 'allowedTools: read grep', '---', 'body'].join('\n'),
+    );
+    const [cmd] = (await loadCommands(root)) as [CustomCommand];
+    expect(cmd.argumentHint).toBe('<x>');
+    expect(cmd.allowedTools).toEqual(['read', 'grep']);
+  });
+
+  test('parses space-separated allowed-tools and on/off booleans', async () => {
+    await put(
+      '.argonaut/commands/tools.md',
+      ['---', 'allowed-tools: read grep bash', 'subagent: on', '---', 'body'].join('\n'),
+    );
+    const [cmd] = (await loadCommands(root)) as [CustomCommand];
+    expect(cmd.allowedTools).toEqual(['read', 'grep', 'bash']);
+    expect(cmd.subagent).toBe(true);
+  });
+
+  test('parses inline array allowed-tools', async () => {
+    await put('.argonaut/commands/arr.md', '---\nallowed-tools: [read, "grep"]\n---\nbody');
+    expect((await loadCommands(root))[0]!.allowedTools).toEqual(['read', 'grep']);
+  });
+
+  test('handles CRLF line endings in frontmatter', async () => {
+    await put('.argonaut/commands/crlf.md', '---\r\ndescription: win\r\n---\r\nbody line');
+    const [cmd] = (await loadCommands(root)) as [CustomCommand];
+    expect(cmd.description).toBe('win');
+    expect(cmd.body).toBe('body line');
+  });
+
+  test('reads commands from the ~/.claude compat directory', async () => {
+    delete process.env.ARGONAUT_CONFIG_DIR;
+    const claudeDir = join(home, '.claude', 'commands');
+    await mkdir(claudeDir, { recursive: true });
+    await writeFile(join(claudeDir, 'compat.md'), 'compat body', 'utf8');
+    const names = (await loadCommands(root)).map((c) => c.name);
+    expect(names).toContain('compat');
+  });
+
+  test('explicit ARGONAUT_CONFIG_DIR suppresses ~/.claude compat', async () => {
+    const claudeDir = join(home, '.claude', 'commands');
+    await mkdir(claudeDir, { recursive: true });
+    await writeFile(join(claudeDir, 'compat.md'), 'compat body', 'utf8');
+    expect((await loadCommands(root)).map((c) => c.name)).not.toContain('compat');
+  });
+
+  test('sanitizes whitespace in directory and file names', async () => {
+    await put('.argonaut/commands/my team/code review.md', 'body');
+    expect((await loadCommands(root))[0]!.name).toBe('my-team/code-review');
+  });
+
+  test('project .claude commands are discovered too', async () => {
+    await put('.claude/commands/legacy.md', 'legacy body');
+    const [cmd] = (await loadCommands(root)) as [CustomCommand];
+    expect(cmd.name).toBe('legacy');
+    expect(cmd.body).toBe('legacy body');
   });
 });
 
@@ -175,5 +242,46 @@ describe('expandCommand', () => {
     await put('b.txt', 'two');
     const out = await expandCommand(base('!`cat a.txt`/!`cat b.txt`'), [], root);
     expect(out).toBe('one/two');
+  });
+
+  test('$ARGUMENTS does not swallow a following word', async () => {
+    const out = await expandCommand(base('$ARGUMENTSsuffix'), ['x'], root);
+    expect(out).toBe('$ARGUMENTSsuffix');
+  });
+
+  test('@file reference tolerates trailing punctuation', async () => {
+    await put('note.txt', 'BODY');
+    expect(await expandCommand(base('see @note.txt.'), [], root)).toBe('see BODY.');
+    expect(await expandCommand(base('(@note.txt)'), [], root)).toBe('(BODY)');
+  });
+
+  test('does not treat email addresses as file includes', async () => {
+    expect(await expandCommand(base('mail user@example.com now'), [], root)).toBe('mail user@example.com now');
+  });
+
+  test('includes resolve before shell expansion (documented order)', async () => {
+    await put('cmd.txt', 'echo hi');
+    const out = await expandCommand(base('!`@cmd.txt`'), [], root);
+    expect(out).toBe('hi');
+  });
+
+  test('named args from argument-hint with bracket syntax', async () => {
+    const cmd = base('$target', { argumentHint: '[target]' });
+    expect(await expandCommand(cmd, ['dist'], root)).toBe('dist');
+  });
+
+  test('explicit key=value overrides positional hint binding', async () => {
+    const cmd = base('$file', { argumentHint: '<file>' });
+    expect(await expandCommand(cmd, ['file=explicit.ts', 'positional.ts'], root)).toBe('explicit.ts');
+  });
+
+  test('shell output trailing newline is trimmed', async () => {
+    await put('nl.txt', 'line\n');
+    const out = await expandCommand(base('!`cat nl.txt`'), [], root);
+    expect(out).toBe('line');
+  });
+
+  test('empty body expands to empty string', async () => {
+    expect(await expandCommand(base(''), [], root)).toBe('');
   });
 });

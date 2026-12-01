@@ -173,22 +173,19 @@ function displayPath(cwd: string, absPath: string): string {
  * line-ending variant that actually matches the file, and adapt `new` the same
  * way so a replacement never mixes CRLF and LF inside one file.
  */
-function matchVariant(
-  text: string,
-  old: string,
-): { needle: string; replacement: string } | null {
-  if (countOccurrences(text, old) > 0) return { needle: old, replacement: old };
+function matchVariant(text: string, old: string): string | null {
+  if (countOccurrences(text, old) > 0) return old;
 
   const fileCrlf = text.includes('\r\n');
   const oldCrlf = old.includes('\r\n');
 
   if (fileCrlf && !oldCrlf) {
     const crlf = old.replace(/\n/g, '\r\n');
-    if (countOccurrences(text, crlf) > 0) return { needle: crlf, replacement: crlf };
+    if (countOccurrences(text, crlf) > 0) return crlf;
   }
   if (!fileCrlf && oldCrlf) {
     const lf = old.replace(/\r\n/g, '\n');
-    if (countOccurrences(text, lf) > 0) return { needle: lf, replacement: lf };
+    if (countOccurrences(text, lf) > 0) return lf;
   }
   return null;
 }
@@ -216,12 +213,11 @@ function applyEdits(
     const edit = edits[i]!;
     const index = i + 1;
 
-    const variant = matchVariant(text, edit.old);
-    if (variant === null) {
+    const needle = matchVariant(text, edit.old);
+    if (needle === null) {
       fail(`edit ${index} of ${edits.length}: text to replace was not found in ${shown}`);
     }
 
-    const needle = variant.needle;
     const replacement = adaptReplacement(needle, edit.old, edit.new);
     const count = countOccurrences(text, needle);
 

@@ -33,3 +33,23 @@ const repo = await makeFixtureRepo('math-bug', {
 // ... run the agent against repo.dir ...
 await repo.cleanup();
 ```
+
+## Wave-2 fixtures
+
+Wave-2 TUI tests need a small repo fixture that exercises the full agent loop
+offline (fake provider + real tools). Two are provided:
+
+- `fixtures/wave2/math-bug/` — a tiny TypeScript project whose `add()` is
+  deliberately wrong (`a * b` instead of `a + b`). The wave-1 exit test
+  (`argonaut run` fixes a bug in the fixture repo) and the wave-2 TUI exit test
+  (submitting a prompt streams a reply, then a scripted `edit` tool call goes
+  through the PermissionDialog) both target this fixture. The bug is
+  deterministic and the fix is a one-character change, so the fake provider's
+  scripted `edit` tool call is stable across runs.
+- `fixtures/wave2/notes/` — a plain directory with a few text files and a
+  `.gitignore`. Used by grep/glob/walk tests that need to verify `.gitignore`
+  handling and file-only grep output without any git history.
+
+Both fixtures are plain static trees: tests copy them with
+`cp -R` / `fs.cp` into a temp dir, mutate the copy, and never touch the
+original. Keep them that way.

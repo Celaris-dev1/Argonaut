@@ -15,6 +15,12 @@
  * The loader is deliberately forgiving — a missing or unreadable source is
  * skipped rather than aborting the turn — because instructions are advisory
  * context, not a hard dependency.
+ *
+ * Wave-2 entry point: {@link loadInstructions} takes `{cwd, config}` and
+ * returns a single {@link InstructionBundle} — the concatenated prompt text
+ * plus the list of source files that contributed (for /context-style display
+ * and cache busting). The legacy per-document API remains available as
+ * {@link loadInstructionDocs}.
  */
 
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -35,27 +41,52 @@ const URL_TIMEOUT_MS = 5_000;
 /** Directories never descended into while expanding globs. */
 const WALK_SKIP = new Set(['node_modules', '.git', '.hg', '.svn']);
 
+/** Assembled instruction context handed to the model. */
+export interface InstructionBundle {
+  /** Concatenated documents, lowest priority first, joined by blank lines. */
+  text: string;
+  /** Absolute paths of every file that contributed content (URLs excluded). */
+  files: string[];
+}
+
 /* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
 
 /**
- * Load every instruction document that applies to `cwd`.
+ * Load every instruction document that applies to `cwd` and bundle it.
  *
- * Returns the documents in ascending priority order (lowest first). The caller
- * concatenates them into the system prompt.
+ * The bundle `text` is the documents joined in ascending priority order
+ * (lowest first) with blank-line separators; `files` lists the on-disk
+ * sources that contributed, in the same order.
  */
-export async function loadInstructions(cwd: string, cfg: LoadedConfig): Promise<string[]> {
-  return collect(resolve(cwd), resolve(cwd), cfg);
+export async function loadInstructions(opts: {
+  cwd: string;
+  config: LoadedConfig;
+}): Promise<InstructionBundle> {
+  const docs = await collect(resolve(opts.cwd), resolve(opts.cwd), opts.config, []);
+  const files: string[] = [];
+  for (const doc of docs) if (doc.file !== null) files.push(doc.file);
+  const text = docs.map((d) => d.body).join('\n\n');
+  return { text, files };
+}
+
+/**
+ * Legacy per-document loader: returns the sanitized documents in ascending
+ * priority order. Kept for wave-1 callers that inspect individual documents.
+ */
+export async function loadInstructionDocs(cwd: string, cfg: LoadedConfig): Promise<string[]> {
+  const docs = await collect(resolve(cwd), resolve(cwd), cfg, []);
+  return docs.map((d) => d.body);
 }
 
 /**
  * Load instructions for a nested subtree of the project.
  *
- * Identical to {@link loadInstructions} except that the ancestor walk stops at
- * `subtree` instead of `cwd`, so a subagent working in `packages/api` picks up
- * the rules of that subtree without the ones from sibling branches. `cwd` still
- * anchors relative config entries and the project boundary.
+ * Identical to {@link loadInstructionDocs} except that the ancestor walk stops
+ * at `subtree` instead of `cwd`, so a subagent working in `packages/api` picks
+ * up the rules of that subtree without the ones from sibling branches. `cwd`
+ * still anchors relative config entries and the project boundary.
  */
 export async function loadInstructionsForSubtree(
   cwd: string,
@@ -64,24 +95,36 @@ export async function loadInstructionsForSubtree(
 ): Promise<string[]> {
   const root = resolve(cwd);
   const target = resolve(root, subtree);
-  return collect(root, target, cfg);
+  const docs = await collect(root, target, cfg, []);
+  return docs.map((d) => d.body);
 }
 
 /* ------------------------------------------------------------------ */
 /* Collection                                                          */
 /* ------------------------------------------------------------------ */
 
-async function collect(root: string, target: string, cfg: LoadedConfig): Promise<string[]> {
-  const docs: string[] = [];
+interface LoadedDoc {
+  body: string;
+  /** Absolute source path, or `null` for URL-fetched documents. */
+  file: string | null;
+}
+
+async function collect(
+  root: string,
+  target: string,
+  cfg: LoadedConfig,
+  files: string[],
+): Promise<LoadedDoc[]> {
+  const docs: LoadedDoc[] = [];
   const seen = new Set<string>();
 
   // 1. User-level rules.
   const userDir = resolvePaths().config;
-  for (const doc of await readDirDocs(userDir, seen)) docs.push(doc);
+  docs.push(...(await readDirDocs(userDir, seen, files)));
 
   // 2. Ancestors, root → target (closest last).
   for (const dir of ancestors(target)) {
-    for (const doc of await readDirDocs(dir, seen)) docs.push(doc);
+    docs.push(...(await readDirDocs(dir, seen, files)));
   }
 
   // 3. Configured files, globs and URLs. Guard against malformed config so a
@@ -92,7 +135,7 @@ async function collect(root: string, target: string, cfg: LoadedConfig): Promise
       if (typeof entry !== 'string') continue;
       const spec = entry.trim();
       if (spec.length === 0) continue;
-      for (const doc of await readConfigured(spec, root, seen)) docs.push(doc);
+      docs.push(...(await readConfigured(spec, root, seen, files)));
     }
   }
 
@@ -113,10 +156,10 @@ function ancestors(target: string): string[] {
 }
 
 /** Read the tracked (or local-override) document of a single directory. */
-async function readDirDocs(dir: string, seen: Set<string>): Promise<string[]> {
+async function readDirDocs(dir: string, seen: Set<string>, files: string[]): Promise<LoadedDoc[]> {
   const local = join(dir, LOCAL_NAME);
   if (await isFile(local)) {
-    const doc = await readDocument(local, seen);
+    const doc = await readDocument(local, seen, files);
     return doc === null ? [] : [doc];
   }
   // Fall back to the next tracked name when a higher-priority file exists but
@@ -124,21 +167,26 @@ async function readDirDocs(dir: string, seen: Set<string>): Promise<string[]> {
   for (const name of TRACKED_NAMES) {
     const candidate = join(dir, name);
     if (!(await isFile(candidate))) continue;
-    const doc = await readDocument(candidate, seen);
+    const doc = await readDocument(candidate, seen, files);
     if (doc !== null) return [doc];
   }
   return [];
 }
 
 /** Resolve one `instructions` config entry into zero or more documents. */
-async function readConfigured(spec: string, root: string, seen: Set<string>): Promise<string[]> {
+async function readConfigured(
+  spec: string,
+  root: string,
+  seen: Set<string>,
+  files: string[],
+): Promise<LoadedDoc[]> {
   if (isUrl(spec)) {
     // `file://` URLs point at a local document, so route them through the same
     // reader as files: this dedupes against documents already loaded and
     // expands their `@path` imports like any other local source.
     if (spec.startsWith('file://')) {
       const path = decodeURIComponent(spec.slice('file://'.length));
-      const doc = await readDocument(path, seen);
+      const doc = await readDocument(path, seen, files);
       return doc === null ? [] : [doc];
     }
     const doc = await readUrl(spec, seen);
@@ -148,14 +196,14 @@ async function readConfigured(spec: string, root: string, seen: Set<string>): Pr
   const abs = isAbsolute(spec) ? spec : resolve(root, spec);
   if (!hasGlobMagic(spec)) {
     if (!(await isFile(abs))) return [];
-    const doc = await readDocument(abs, seen);
+    const doc = await readDocument(abs, seen, files);
     return doc === null ? [] : [doc];
   }
 
   const matches = await expandGlob(spec, root);
-  const docs: string[] = [];
+  const docs: LoadedDoc[] = [];
   for (const match of matches) {
-    const doc = await readDocument(match, seen);
+    const doc = await readDocument(match, seen, files);
     if (doc !== null) docs.push(doc);
   }
   return docs;
@@ -171,7 +219,12 @@ async function readConfigured(spec: string, root: string, seen: Set<string>): Pr
  * Returns `null` when the file is unreadable, already visited, or yields no
  * content after comment stripping.
  */
-async function readDocument(path: string, seen: Set<string>, hops = 0): Promise<string | null> {
+async function readDocument(
+  path: string,
+  seen: Set<string>,
+  files: string[],
+  hops = 0,
+): Promise<LoadedDoc | null> {
   const abs = resolve(path);
   if (seen.has(abs)) return null;
   seen.add(abs);
@@ -187,9 +240,11 @@ async function readDocument(path: string, seen: Set<string>, hops = 0): Promise<
   if (raw.length > MAX_DOC_BYTES) raw = raw.slice(0, MAX_DOC_BYTES);
 
   const cleaned = stripHtmlComments(raw);
-  const expanded = await expandImports(cleaned, dirname(abs), seen, hops);
+  const expanded = await expandImports(cleaned, dirname(abs), seen, files, hops);
   const trimmed = expanded.trim();
-  return trimmed.length === 0 ? null : trimmed;
+  if (trimmed.length === 0) return null;
+  files.push(abs);
+  return { body: trimmed, file: abs };
 }
 
 /**
@@ -209,6 +264,7 @@ async function expandImports(
   text: string,
   baseDir: string,
   seen: Set<string>,
+  files: string[],
   hops: number,
 ): Promise<string> {
   if (hops >= MAX_IMPORT_HOPS) return text;
@@ -229,10 +285,10 @@ async function expandImports(
     // Already inlined somewhere up the chain: drop the line instead of
     // repeating the document (also breaks import cycles).
     if (seen.has(abs)) continue;
-    const nested = await readDocument(abs, seen, hops + 1);
+    const nested = await readDocument(abs, seen, files, hops + 1);
     // The file exists but contributes nothing (empty or comment-only): drop the
     // directive rather than leaving a dangling `@path` line in the prompt.
-    if (nested !== null) out.push(nested);
+    if (nested !== null) out.push(nested.body);
   }
   return out.join('\n');
 }
@@ -254,7 +310,7 @@ function isUrl(spec: string): boolean {
   return /^https?:\/\//i.test(spec) || spec.startsWith('file://');
 }
 
-async function readUrl(spec: string, seen: Set<string>): Promise<string | null> {
+async function readUrl(spec: string, seen: Set<string>): Promise<LoadedDoc | null> {
   // Dedupe repeated URL entries within a single load.
   const key = `url:${spec}`;
   if (seen.has(key)) return null;
@@ -267,7 +323,7 @@ async function readUrl(spec: string, seen: Set<string>): Promise<string | null> 
     if (!res.ok) return null;
     const body = await res.text();
     const trimmed = stripHtmlComments(body).trim();
-    return trimmed.length === 0 ? null : trimmed;
+    return trimmed.length === 0 ? null : { body: trimmed, file: null };
   } catch {
     return null;
   } finally {

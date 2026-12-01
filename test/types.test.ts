@@ -152,6 +152,9 @@ describe('part guards', () => {
     expect(isPartArray([{ type: 'text', text: 'a' }])).toBe(true);
     expect(isPartArray([{ type: 'text', text: 'a' }, { type: 'bogus' }])).toBe(false);
     expect(isPartArray('nope')).toBe(false);
+    // holes must not be skipped by Array.prototype.every
+    expect(isPartArray(new Array(3))).toBe(false);
+    expect(isPartArray([, { type: 'text', text: 'a' }])).toBe(false);
   });
 });
 
@@ -176,6 +179,7 @@ describe('usage and tool output', () => {
     expect(isToolOutput({ text: 'x', attachments: 'no' })).toBe(false);
     expect(isToolOutput({})).toBe(false);
     expect(isToolOutput({ text: 'x', truncated: 'yes' })).toBe(false);
+    expect(isToolOutput({ text: 'x', attachments: new Array(2) })).toBe(false);
   });
 });
 
@@ -204,6 +208,7 @@ describe('message guard', () => {
     expect(isMessage({ ...message, usage: { input: 1 } })).toBe(false);
     expect(isMessage({ ...message, costUsd: 'free' })).toBe(false);
     expect(isMessage({ ...message, model: 42 })).toBe(false);
+    expect(isMessage({ ...message, parts: new Array(2) })).toBe(false);
     expect(isMessage(null)).toBe(false);
     expect(isMessage([])).toBe(false);
   });

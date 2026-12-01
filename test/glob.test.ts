@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
@@ -279,16 +279,16 @@ describe('walk', () => {
 
   test('respects the limit and reports truncation', async () => {
     for (let i = 0; i < 10; i++) write(`f${i}.txt`);
-    let reason: string | null = null;
+    const seen: { reason: string | null } = { reason: null };
     const entries = await collect({
       root,
       limit: 3,
       onTruncated: (r) => {
-        reason = r;
+        seen.reason = r;
       },
     });
     expect(entries.length).toBe(3);
-    expect(reason).toBe('limit');
+    expect(seen.reason).toBe('limit');
   });
 
   test('limit 0 yields nothing', async () => {
@@ -349,6 +349,31 @@ describe('walk', () => {
     for (let i = 0; i < 50; i++) write(`d${i}/f.txt`);
     const entries = await collect({ root });
     expect(entries.length).toBe(50);
+  });
+
+  test('reports a timeout when the budget is exhausted', async () => {
+    write('a.txt');
+    const seen: { reason: string | null } = { reason: null };
+    const entries = await collect({
+      root,
+      timeoutMs: -1,
+      onTruncated: (r) => {
+        seen.reason = r;
+      },
+    });
+    expect(entries).toEqual([]);
+    expect(seen.reason).toBe('timeout');
+  });
+
+  test('includes symlinks that resolve to files', async () => {
+    write('real.txt', 'data');
+    try {
+      symlinkSync(join(root, 'real.txt'), join(root, 'link.txt'));
+    } catch {
+      return; // platform without symlink support
+    }
+    const rels = (await collect({ root })).map((e) => e.relPath).sort();
+    expect(rels).toEqual(['link.txt', 'real.txt']);
   });
 
   test('deep nesting is traversed', async () => {

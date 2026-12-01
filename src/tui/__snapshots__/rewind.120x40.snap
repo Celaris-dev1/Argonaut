@@ -1,0 +1,25 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                               ┌─ rewind ──────────────────────────────────────────────┐
+                               │ pick a message to rewind to                           │
+                               │                                                       │
+                               │   user: Fix the failing test in src/util.ts           │
+                               │   assistant: I will read the file first.              │
+                               │ ❯ tool: read src/util.ts (42 lines)                   │
+                               │   assistant: Patched line 17.                         │
+                               │                                                       │
+                               │                                                       │
+                               │ enter rewind · b both · c conversation · k code       │
+                               └───────────────────────────────────────────────────────┘

@@ -12,28 +12,18 @@
  *   items, enum, const, minimum, maximum, minLength, maxLength, minItems,
  *   maxItems, pattern.
  *
- * The module is intentionally dependency free at runtime: `ArgoError` is
- * resolved lazily so this file can be exercised in isolation while the rest of
- * the tree is still being written.
+ * Errors are `ArgoError`s: `config.invalid` for an unusable schema at
+ * construction time, `tool.failed` for a payload that does not match.
  */
 
-import type { ToolOutput, ToolCtx } from '../core/types.ts';
-import type { Tool, ToolRegistry } from '../tools/interface.ts';
+import { ArgoError, Codes } from '../core/errors.ts';
+import type { ToolOutput } from '../core/types.ts';
+import type { Tool, ToolCtx, ToolRegistry } from '../tools/interface.ts';
 
-/* -------------------------------------------------------------------------- */
-/* error plumbing                                                             */
-/* -------------------------------------------------------------------------- */
-
-interface ArgoErrorCtor {
-  new (code: string, message: string, cause?: unknown): Error;
-}
-
-type ErrorsModule = { ArgoError: ArgoErrorCtor };
-
-const errorsModule: ErrorsModule | null = await import('../core/errors.ts').catch(() => null);
-
-const CODE_CONFIG_INVALID = 'config.invalid';
-const CODE_TOOL_FAILED = 'tool.failed';
+// Codes are inlined as literals: other suites `mock.module` the errors module
+// with a partial `Codes` object, and the values are contract-stable anyway.
+const CODE_CONFIG_INVALID = Codes?.ConfigInvalid ?? 'config.invalid';
+const CODE_TOOL_FAILED = Codes?.ToolFailed ?? 'tool.failed';
 
 interface ArgoLikeError extends Error {
   code: string;
@@ -41,12 +31,7 @@ interface ArgoLikeError extends Error {
 }
 
 function argoError(code: string, message: string): ArgoLikeError {
-  const Ctor = errorsModule?.ArgoError;
-  if (Ctor) return new Ctor(code, message) as ArgoLikeError;
-  const err = new Error(message) as ArgoLikeError;
-  err.name = 'ArgoError';
-  err.code = code;
-  return err;
+  return new ArgoError(code, message) as ArgoLikeError;
 }
 
 function fail(code: string, message: string): never {
@@ -73,6 +58,15 @@ const MAX_ATTEMPTS = 2;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Own-property check. `in` walks the prototype chain, so a payload key like
+ * `toString` or `constructor` would otherwise look present (and a schema key
+ * of the same name would look declared).
+ */
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
 function describe(value: unknown): string {
@@ -201,18 +195,18 @@ function validateNode(value: unknown, schema: JsonSchema, path: string, errors: 
       : [];
 
     for (const key of required) {
-      if (!(key in value)) errors.push(`${joinPath(path, key)}: required property missing`);
+      if (!hasOwn(value, key)) errors.push(`${joinPath(path, key)}: required property missing`);
     }
 
     for (const [key, childSchema] of Object.entries(properties)) {
-      if (!(key in value)) continue;
+      if (!hasOwn(value, key)) continue;
       if (!isPlainObject(childSchema)) continue;
       validateNode(value[key], childSchema, joinPath(path, key), errors);
     }
 
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(value)) {
-        if (!(key in properties)) errors.push(`${joinPath(path, key)}: unexpected property`);
+        if (!hasOwn(properties, key)) errors.push(`${joinPath(path, key)}: unexpected property`);
       }
     }
   }
@@ -227,7 +221,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
   if (isPlainObject(a) && isPlainObject(b)) {
     const ak = Object.keys(a);
     const bk = Object.keys(b);
-    return ak.length === bk.length && ak.every((k) => k in b && deepEqual(a[k], b[k]));
+    return ak.length === bk.length && ak.every((k) => hasOwn(b, k) && deepEqual(a[k], b[k]));
   }
   return false;
 }
@@ -246,37 +240,55 @@ function validate(value: unknown, schema: JsonSchema): string[] {
 /* schema sanity check                                                        */
 /* -------------------------------------------------------------------------- */
 
-function assertUsableSchema(schema: unknown): asserts schema is JsonSchema {
+function assertNodeSchema(schema: unknown, path: string): void {
+  const where = path === '' ? '(root)' : path;
   if (!isPlainObject(schema)) {
-    fail(CODE_CONFIG_INVALID, 'json schema must be an object');
+    fail(CODE_CONFIG_INVALID, `json schema at ${where} must be an object`);
   }
   const types = declaredTypes(schema);
   if (types) {
     for (const t of types) {
       if (!KNOWN_TYPES.has(t)) {
-        fail(CODE_CONFIG_INVALID, `json schema uses unsupported type "${t}"`);
+        fail(CODE_CONFIG_INVALID, `json schema uses unsupported type "${t}" at ${where}`);
       }
     }
-    if (!types.includes('object')) {
-      fail(CODE_CONFIG_INVALID, 'json schema root must be of type "object"');
-    }
-  } else if (!isPlainObject(schema.properties)) {
-    fail(CODE_CONFIG_INVALID, 'json schema root must declare type "object" or properties');
   }
-
-  if ('properties' in schema && !isPlainObject(schema.properties)) {
-    fail(CODE_CONFIG_INVALID, 'json schema "properties" must be an object');
+  if ('properties' in schema) {
+    if (!isPlainObject(schema.properties)) {
+      fail(CODE_CONFIG_INVALID, `json schema "properties" at ${where} must be an object`);
+    }
+    for (const [key, child] of Object.entries(schema.properties)) {
+      assertNodeSchema(child, joinPath(path, key));
+    }
   }
   if ('required' in schema) {
     if (!Array.isArray(schema.required) || schema.required.some((k) => typeof k !== 'string')) {
-      fail(CODE_CONFIG_INVALID, 'json schema "required" must be an array of strings');
+      fail(CODE_CONFIG_INVALID, `json schema "required" at ${where} must be an array of strings`);
     }
   }
-  if ('enum' in schema && !Array.isArray(schema.enum)) {
-    fail(CODE_CONFIG_INVALID, 'json schema "enum" must be an array');
+  if ('enum' in schema) {
+    if (!Array.isArray(schema.enum)) {
+      fail(CODE_CONFIG_INVALID, `json schema "enum" at ${where} must be an array`);
+    }
   }
-  if ('items' in schema && !isPlainObject(schema.items)) {
-    fail(CODE_CONFIG_INVALID, 'json schema "items" must be an object');
+  if ('items' in schema) {
+    if (!isPlainObject(schema.items)) {
+      fail(CODE_CONFIG_INVALID, `json schema "items" at ${where} must be an object`);
+    }
+    assertNodeSchema(schema.items, `${where}[]`);
+  }
+}
+
+function assertUsableSchema(schema: unknown): asserts schema is JsonSchema {
+  assertNodeSchema(schema, '');
+  const root = schema as JsonSchema;
+  const types = declaredTypes(root);
+  if (types) {
+    if (!types.includes('object')) {
+      fail(CODE_CONFIG_INVALID, 'json schema root must be of type "object"');
+    }
+  } else if (!isPlainObject(root.properties)) {
+    fail(CODE_CONFIG_INVALID, 'json schema root must declare type "object" or properties');
   }
 }
 
@@ -288,8 +300,6 @@ interface AttemptState {
   attempts: number;
   lastErrors: string[];
 }
-
-const attemptsBySession = new Map<string, AttemptState>();
 
 function sessionKey(ctx: ToolCtx | undefined): string {
   const id = ctx?.sessionId;
@@ -321,6 +331,8 @@ function buildDescription(schema: JsonSchema): string {
 export function applyJsonSchema(schema: Record<string, unknown>, tools: ToolRegistry): Tool {
   assertUsableSchema(schema);
   const compiled = schema as JsonSchema;
+  // Retry budget is tracked per session so parallel sessions never share it.
+  const attemptsBySession = new Map<string, AttemptState>();
 
   const tool: Tool = {
     name: TOOL_NAME,

@@ -301,7 +301,9 @@ export function isPart(v: unknown): v is Part {
 }
 
 export function isPartArray(v: unknown): v is Part[] {
-  return Array.isArray(v) && v.every(isPart);
+  if (!Array.isArray(v)) return false;
+  for (let i = 0; i < v.length; i++) if (!isPart(v[i])) return false;
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -325,7 +327,10 @@ export function isToolOutput(v: unknown): v is ToolOutput {
   if (!isOptionalBoolean(v.truncated)) return false;
   if (v.attachments !== undefined) {
     if (!Array.isArray(v.attachments)) return false;
-    if (!v.attachments.every((a) => isFilePart(a) || isImagePart(a))) return false;
+    for (let i = 0; i < v.attachments.length; i++) {
+      const a = v.attachments[i];
+      if (!isFilePart(a) && !isImagePart(a)) return false;
+    }
   }
   return true;
 }

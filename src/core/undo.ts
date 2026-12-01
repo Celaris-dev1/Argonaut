@@ -24,6 +24,7 @@
  */
 
 import { ArgoError } from './errors';
+import { newId } from '../lib/id';
 import type { Message } from './types';
 
 /* ------------------------------------------------------------------ */
@@ -77,7 +78,6 @@ export interface UndoStackOptions {
 /* Errors                                                              */
 /* ------------------------------------------------------------------ */
 
-const UNDO_EMPTY = 'undo.empty';
 const UNDO_UNKNOWN_TARGET = 'undo.unknown_target';
 const UNDO_MODE_INVALID = 'undo.mode_invalid';
 const UNDO_NOT_WIRED = 'undo.not_wired';
@@ -118,8 +118,7 @@ export class UndoStack {
     this.snapshots = opts.snapshots;
     this.sessions = opts.sessions;
     this.now = opts.now ?? (() => Date.now());
-    this.newMessageId =
-      opts.newMessageId ?? (() => `msg_${Math.random().toString(36).slice(2, 14)}`);
+    this.newMessageId = opts.newMessageId ?? (() => newId('msg'));
   }
 
   /* ---------------------------------------------------------------- */
@@ -168,7 +167,7 @@ export class UndoStack {
   undo(): UndoCheckpoint | null {
     if (this.cursor === 0) return null;
     this.cursor -= 1;
-    const entry = this.entries[this.cursor];
+    const entry = this.entries[this.cursor]!;
     return { messageId: entry.messageId, snapshotId: entry.snapshotId };
   }
 
@@ -178,7 +177,7 @@ export class UndoStack {
    */
   redo(): UndoCheckpoint | null {
     if (this.cursor >= this.entries.length) return null;
-    const entry = this.entries[this.cursor];
+    const entry = this.entries[this.cursor]!;
     this.cursor += 1;
     return { messageId: entry.messageId, snapshotId: entry.snapshotId };
   }
@@ -246,7 +245,7 @@ export class UndoStack {
         `no checkpoint recorded for message ${JSON.stringify(targetMessageId)}`,
       );
     }
-    const entry = this.entries[index];
+    const entry = this.entries[index]!;
 
     const wantsCode = mode === 'code' || mode === 'both';
     const wantsConversation =
@@ -262,30 +261,34 @@ export class UndoStack {
       await this.snapshots.restore(entry.snapshotId, { code: true });
     }
 
+    // The restored prompt is always reported, even for code-only rewinds: the
+    // CLI puts it back in the input buffer so the user can re-submit it.
     let prompt = '';
+    if (this.sessions) {
+      const messages = await this.sessions.getMessages(this.sessionId);
+      const target = messages.find((m) => m.id === targetMessageId);
+      prompt = target ? messageText(target) : '';
+    }
+
     if (wantsConversation) {
       if (!this.sessions) {
         fail(UNDO_NOT_WIRED, 'rewind(conversation) requires a session source');
       }
       const messages = await this.sessions.getMessages(this.sessionId);
-      const target = messages.find((m) => m.id === targetMessageId);
-      prompt = target ? messageText(target) : '';
+      const at = indexOfMessage(messages, targetMessageId);
 
       if (mode === 'summarize-from') {
-        const tail = messages.slice(indexOfMessage(messages, targetMessageId));
+        // Drop the target and everything after it, then summarize what was
+        // dropped so the model keeps the gist.
+        const tail = at === -1 ? [] : messages.slice(at);
         await this.truncateFrom(targetMessageId);
-        await this.appendSummary(
-          summarize(tail, 'earlier turns'),
-          targetMessageId,
-        );
+        await this.appendSummary(summarize(tail, 'later turns'), targetMessageId);
       } else if (mode === 'summarize-to') {
-        const at = indexOfMessage(messages, targetMessageId);
+        // Keep the target and everything after it, but replace the prefix
+        // with a summary of it.
         const prefix = at === -1 ? [] : messages.slice(0, at);
-        await this.truncateAfter(targetMessageId);
-        await this.appendSummary(
-          summarize(prefix, 'later turns'),
-          targetMessageId,
-        );
+        const tail = at === -1 ? [] : messages.slice(at);
+        await this.replacePrefix(prefix, tail, targetMessageId);
       } else {
         await this.truncateFrom(targetMessageId);
       }
@@ -302,6 +305,39 @@ export class UndoStack {
   /* Internals                                                         */
   /* ---------------------------------------------------------------- */
 
+  /**
+   * Replace every message before `tail[0]` with a summary of `prefix`, keeping
+   * `tail` intact. Stores that can only truncate get a best-effort fallback.
+   */
+  private async replacePrefix(
+    prefix: Message[],
+    tail: Message[],
+    anchorId: string,
+  ): Promise<void> {
+    const store = this.sessions!;
+    const summary = summarize(prefix, 'earlier turns');
+
+    if (store.appendMessage && tail.length > 0) {
+      // Clear the whole conversation, then re-append the summary followed by
+      // the kept tail. `truncateFrom` is inclusive, so the first message of
+      // the conversation is the anchor that empties it.
+      const all = await store.getMessages(this.sessionId);
+      const first = all[0];
+      if (first) {
+        await this.truncateFrom(first.id);
+      }
+      await this.appendSummary(summary, anchorId);
+      for (const m of tail) {
+        await store.appendMessage(m);
+      }
+      return;
+    }
+
+    // Fallback: no way to re-append, so keep the prefix and drop the tail.
+    await this.truncateAfter(anchorId);
+    await this.appendSummary(summary, anchorId);
+  }
+
   private async truncateFrom(messageId: string): Promise<void> {
     const store = this.sessions!;
     if (store.truncateFrom) {
@@ -314,15 +350,15 @@ export class UndoStack {
       const messages = await store.getMessages(this.sessionId);
       const at = indexOfMessage(messages, messageId);
       if (at <= 0) {
-        // Nothing before the target: drop the whole conversation by
-        // truncating after a sentinel is impossible, so truncate from the
-        // first message if the store supports it; otherwise no-op.
-        if (messages.length > 0) {
-          await store.truncateAfter(this.sessionId, messages[0].id);
+        // The target is the first message: an exclusive truncate cannot drop
+        // it, so keep it and drop the rest (best effort).
+        const first = messages[0];
+        if (first) {
+          await store.truncateAfter(this.sessionId, first.id);
         }
         return;
       }
-      await store.truncateAfter(this.sessionId, messages[at - 1].id);
+      await store.truncateAfter(this.sessionId, messages[at - 1]!.id);
       return;
     }
     fail(UNDO_NOT_WIRED, 'session source implements neither truncateFrom nor truncateAfter');
@@ -338,7 +374,7 @@ export class UndoStack {
       const messages = await store.getMessages(this.sessionId);
       const at = indexOfMessage(messages, messageId);
       if (at === -1 || at === messages.length - 1) return;
-      await store.truncateFrom(this.sessionId, messages[at + 1].id);
+      await store.truncateFrom(this.sessionId, messages[at + 1]!.id);
       return;
     }
     fail(UNDO_NOT_WIRED, 'session source implements neither truncateFrom nor truncateAfter');

@@ -14,6 +14,7 @@ import {
   discoveredModels,
   factory,
   providerFor,
+  registerDiscovered,
 } from '../src/providers/local.ts';
 import type { LocalEndpoint } from '../src/providers/local.ts';
 import type { Message } from '../src/core/types.ts';
@@ -409,30 +410,47 @@ describe('LocalProvider — Ollama', () => {
 /* Factory & misc                                                      */
 /* ------------------------------------------------------------------ */
 
+const stubCtx = { http: new StubHttp(), keychain: {}, config: {} } as never;
+
 describe('factory', () => {
   test('is registered under the local type', () => {
     expect(factory.type).toBe('local');
   });
 
   test('selects Ollama by default', () => {
-    const provider = factory.create({}) as LocalProvider;
+    const provider = factory.create({}, stubCtx) as LocalProvider;
     expect(provider.id).toBe('ollama');
   });
 
   test('selects the endpoint matching a configured baseURL', () => {
-    expect((factory.create({ baseURL: 'http://localhost:1234' }) as LocalProvider).id).toBe('lmstudio');
-    expect((factory.create({ baseURL: 'http://localhost:8000/' }) as LocalProvider).id).toBe('vllm');
+    expect((factory.create({ baseURL: 'http://localhost:1234' }, stubCtx) as LocalProvider).id).toBe('lmstudio');
+    expect((factory.create({ baseURL: 'http://localhost:8000/' }, stubCtx) as LocalProvider).id).toBe('vllm');
   });
 
   test('infers the protocol for an unknown baseURL', () => {
-    expect((factory.create({ baseURL: 'http://localhost:11434' }) as LocalProvider).id).toBe('ollama');
-    expect((factory.create({ baseURL: 'http://10.0.0.5:9000' }) as LocalProvider).id).toBe('local');
+    expect((factory.create({ baseURL: 'http://localhost:11434' }, stubCtx) as LocalProvider).id).toBe('ollama');
+    expect((factory.create({ baseURL: 'http://10.0.0.5:9000' }, stubCtx) as LocalProvider).id).toBe('local');
   });
 
   test('countTokens approximates from text parts', async () => {
     const provider = providerFor(OLLAMA);
     const tokens = await provider.countTokens!([userMessage('abcdefgh')]);
     expect(tokens).toBe(2);
+  });
+
+  test('registerDiscovered registers one instance per server', async () => {
+    const fetchImpl = fetchStub({
+      'http://localhost:11434/api/tags': { models: [{ name: 'llama3.2' }] },
+      'http://localhost:8000/v1/models': { data: [{ id: 'mistral-7b' }] },
+    });
+    const servers = await discoverLocal({ fetchImpl });
+    const registered: string[] = [];
+    const ids = registerDiscovered(
+      { registerInstance: (p) => registered.push(p.id) },
+      servers,
+    );
+    expect(ids).toEqual(['ollama', 'vllm']);
+    expect(registered).toEqual(['ollama', 'vllm']);
   });
 
   test('listModels returns an empty list when the server is down', async () => {
