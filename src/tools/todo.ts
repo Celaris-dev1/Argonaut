@@ -1,15 +1,24 @@
-import { ArgoError, Codes } from '../core/errors.ts';
-import type { ToolOutput } from '../core/types.ts';
-import type { Tool, ToolCtx } from './interface.ts';
-
 /**
- * Todo tool (contract §2).
+ * `todo` tool — the model's live task checklist for the current session.
  *
- * The model maintains a short, live-rendered checklist for the current session.
- * State is per-session and persisted through the session store when the store
- * exposes the optional todo hooks; otherwise it degrades to an in-process map so
- * the tool stays usable in isolation (tests, embedded use).
+ * Contract (§2): `items[{content,status,activeForm}]`, per-session state
+ * persisted in the session store, rendered text output for the timeline.
+ *
+ * The tool always receives the *complete* list and replaces the stored one, so
+ * the model never has to reason about deltas. State lives in `TodoState`, which
+ * persists through whichever backend the caller supplies:
+ *
+ *   - a session store exposing `getTodos`/`setTodos` (preferred),
+ *   - a `Db`-like handle (`query`/`exec`) writing the `todos` table,
+ *   - nothing at all — an in-process map keeps the tool usable in isolation.
+ *
+ * Rendering is deterministic and cheap so the loop can re-emit it on every
+ * change without extra work.
  */
+import { ArgoError, Codes } from '../core/errors';
+import { newId } from '../lib/id';
+import type { ToolOutput } from '../core/types';
+import type { Tool, ToolCtx } from './interface';
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
 
@@ -33,6 +42,14 @@ export interface TodoPersistence {
   setTodos?(sessionId: string, items: TodoItem[]): Promise<void>;
 }
 
+/** Minimal `Db` surface used when a raw database handle is supplied. */
+export interface TodoDb {
+  query<T>(sql: string, params?: unknown[]): T[];
+  exec(sql: string, params?: unknown[]): void;
+}
+
+export type TodoBackend = TodoPersistence | TodoDb;
+
 const STATUSES: readonly TodoStatus[] = ['pending', 'in_progress', 'completed', 'cancelled'];
 
 const GLYPHS: Record<TodoStatus, string> = {
@@ -49,28 +66,39 @@ function clone(items: readonly TodoItem[]): TodoItem[] {
   return items.map((i) => ({ content: i.content, status: i.status, activeForm: i.activeForm }));
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isDbBackend(backend: TodoBackend | undefined): backend is TodoDb {
+  if (!backend) return false;
+  const candidate = backend as Partial<TodoDb>;
+  return typeof candidate.query === 'function' && typeof candidate.exec === 'function';
+}
+
+function isStoreBackend(backend: TodoBackend | undefined): backend is TodoPersistence {
+  if (!backend) return false;
+  const candidate = backend as TodoPersistence;
+  return typeof candidate.getTodos === 'function' || typeof candidate.setTodos === 'function';
+}
+
+function fail(message: string): never {
+  throw new ArgoError(Codes.ToolFailed, `todo: ${message}`);
 }
 
 function parseItem(raw: unknown, index: number): TodoItem {
-  if (!isRecord(raw)) {
-    throw new ArgoError(Codes.ToolFailed, `todo: items[${index}] must be an object`);
-  }
+  if (!isRecord(raw)) fail(`items[${index}] must be an object`);
   const content = raw.content;
   if (typeof content !== 'string' || content.trim() === '') {
-    throw new ArgoError(Codes.ToolFailed, `todo: items[${index}].content must be a non-empty string`);
+    fail(`items[${index}].content must be a non-empty string`);
   }
   const status = raw.status;
   if (typeof status !== 'string' || !STATUSES.includes(status as TodoStatus)) {
-    throw new ArgoError(
-      Codes.ToolFailed,
-      `todo: items[${index}].status must be one of ${STATUSES.join(', ')}`,
-    );
+    fail(`items[${index}].status must be one of ${STATUSES.join(', ')}`);
   }
   const activeForm = raw.activeForm;
   if (activeForm !== undefined && typeof activeForm !== 'string') {
-    throw new ArgoError(Codes.ToolFailed, `todo: items[${index}].activeForm must be a string`);
+    fail(`items[${index}].activeForm must be a string`);
   }
   return {
     content,
@@ -79,10 +107,9 @@ function parseItem(raw: unknown, index: number): TodoItem {
   };
 }
 
-function parseItems(raw: unknown): TodoItem[] {
-  if (!Array.isArray(raw)) {
-    throw new ArgoError(Codes.ToolFailed, 'todo: items must be an array');
-  }
+/** Validate raw tool input into a clean item list. */
+export function parseTodoItems(raw: unknown): TodoItem[] {
+  if (!Array.isArray(raw)) fail('items must be an array');
   return raw.map(parseItem);
 }
 
@@ -109,34 +136,65 @@ function render(items: readonly TodoItem[]): string {
   const lines: string[] = [`Todos (${summary.completed}/${summary.total} done)`];
   for (const item of items) {
     const glyph = GLYPHS[item.status];
-    if (item.status === 'in_progress') {
-      lines.push(`${glyph} ${item.content} (${item.activeForm})`);
-    } else {
-      lines.push(`${glyph} ${item.content}`);
-    }
+    lines.push(item.status === 'in_progress' ? `${glyph} ${item.content} (${item.activeForm})` : `${glyph} ${item.content}`);
   }
   return lines.join('\n');
 }
 
+/**
+ * Per-session todo list. Reads and writes go through the configured backend;
+ * the in-process map is always updated too so repeated reads stay cheap and
+ * consistent even when the backend is asynchronous or absent.
+ */
 export class TodoState {
-  constructor(private readonly persistence?: TodoPersistence) {}
+  constructor(private readonly backend?: TodoBackend) {}
 
   private async load(sessionId: string): Promise<TodoItem[]> {
-    const store = this.persistence;
-    if (store?.getTodos) {
-      const stored = await store.getTodos(sessionId);
+    const backend = this.backend;
+    if (isStoreBackend(backend) && backend.getTodos) {
+      const stored = await backend.getTodos(sessionId);
       if (Array.isArray(stored)) return clone(stored);
+    } else if (isDbBackend(backend)) {
+      const rows = backend.query<{ json: string }>(
+        'SELECT json FROM todos WHERE session_id = ? ORDER BY idx ASC',
+        [sessionId],
+      );
+      const items: TodoItem[] = [];
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.json) as unknown;
+          if (isRecord(parsed) && typeof parsed.content === 'string') {
+            items.push(parseItem(parsed, items.length));
+          }
+        } catch {
+          // Skip unreadable rows rather than failing the whole list.
+        }
+      }
+      return items;
     }
     const local = memory.get(sessionId);
     return local ? clone(local) : [];
   }
 
-  private async save(sessionId: string, items: TodoItem[]): Promise<void> {
+  private async save(sessionId: string, items: readonly TodoItem[]): Promise<void> {
     const snapshot = clone(items);
     memory.set(sessionId, snapshot);
-    const store = this.persistence;
-    if (store?.setTodos) {
-      await store.setTodos(sessionId, clone(snapshot));
+
+    const backend = this.backend;
+    if (isStoreBackend(backend) && backend.setTodos) {
+      await backend.setTodos(sessionId, clone(snapshot));
+      return;
+    }
+    if (isDbBackend(backend)) {
+      backend.exec('DELETE FROM todos WHERE session_id = ?', [sessionId]);
+      snapshot.forEach((item, idx) => {
+        backend.exec('INSERT INTO todos (session_id, idx, todo_id, json) VALUES (?, ?, ?, ?)', [
+          sessionId,
+          idx,
+          newId('todo'),
+          JSON.stringify(item),
+        ]);
+      });
     }
   }
 
@@ -157,7 +215,7 @@ export class TodoState {
     await this.save(sessionId, []);
   }
 
-  /** Markdown-ish checklist used in the transcript timeline. */
+  /** Checklist text used in the transcript timeline. */
   render(items: readonly TodoItem[]): string {
     return render(items);
   }
@@ -171,12 +229,12 @@ export interface TodoInput {
   items: TodoItem[];
 }
 
-const schema = {
+const schema: Record<string, unknown> = {
   type: 'object',
   properties: {
     items: {
       type: 'array',
-      description: 'Full replacement list of todos for this session. Pass [] to clear.',
+      description: 'Complete replacement list of todos for this session. Pass [] to clear.',
       items: {
         type: 'object',
         properties: {
@@ -198,26 +256,26 @@ const schema = {
   },
   required: ['items'],
   additionalProperties: false,
-} as const;
+};
 
 export const todoTool: Tool<TodoInput> = {
   name: 'todo',
   description:
     'Maintain the session todo list. Send the complete list every time; pass an empty array to clear it. ' +
     'Keep exactly one item in_progress while working and mark items completed as soon as they are done.',
-  schema: schema as unknown as Record<string, unknown>,
+  schema,
   isReadOnly: false,
   concurrencySafe: false,
+
   async execute(input: TodoInput, ctx: ToolCtx): Promise<ToolOutput> {
-    if (ctx.signal.aborted) {
-      throw new ArgoError(Codes.Abort, 'todo: aborted before execution');
-    }
-    const items = parseItems(input?.items);
-    const state = new TodoState(ctx.sessions as unknown as TodoPersistence);
+    if (ctx.signal.aborted) throw new ArgoError(Codes.Abort, 'todo: aborted before execution');
+
+    const items = parseTodoItems(input?.items);
+    const state = new TodoState(ctx.sessions as unknown as TodoBackend);
     await state.set(ctx.sessionId, items);
-    if (ctx.signal.aborted) {
-      throw new ArgoError(Codes.Abort, 'todo: aborted after write');
-    }
+
+    if (ctx.signal.aborted) throw new ArgoError(Codes.Abort, 'todo: aborted after write');
+
     const text = render(items);
     ctx.emitProgress?.(text);
     return { text };
