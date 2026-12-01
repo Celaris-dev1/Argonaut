@@ -108,10 +108,13 @@ export function parseQuestionInput(input: unknown): QuestionRequest {
  */
 export function headlessAnswer(questions: Question[]): QuestionAnswer {
   return {
-    answers: questions.map((q) => ({
-      header: q.header,
-      values: q.options.length > 0 ? [q.options[0].label] : [],
-    })),
+    answers: questions.map((q) => {
+      const first = q.options[0];
+      return {
+        header: q.header,
+        values: first ? [first.label] : [],
+      };
+    }),
   };
 }
 
@@ -150,6 +153,30 @@ function render(questions: Question[], answers: string[][]): string {
     lines.push(`→ ${values.length > 0 ? values.join(', ') : '(no answer)'}`);
   });
   return lines.join('\n');
+}
+
+/**
+ * Settle `promise` as soon as `signal` aborts, so a headless run that is
+ * interrupted while a prompter is still waiting does not hang the turn.
+ */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new ArgoError(Codes.Abort, 'question aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(new ArgoError(Codes.Abort, 'question aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -214,7 +241,7 @@ export const questionTool: Tool<QuestionToolInput> = {
     let answer: QuestionAnswer;
     if (typeof ctx.askUser === 'function') {
       try {
-        answer = await ctx.askUser(request);
+        answer = await abortable(ctx.askUser(request), ctx.signal);
       } catch (err) {
         if (err instanceof ArgoError) throw err;
         const message = err instanceof Error ? err.message : String(err);
