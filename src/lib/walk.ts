@@ -14,6 +14,14 @@
  *     trailing `/` directory-only matches and `!` negation.
  *   - `.git/` itself is always skipped.
  *
+ * Options that relax filtering:
+ *
+ *   - `hidden: true` also yields dotfiles/dot-directories (except `.git`).
+ *   - `noIgnore: true` skips every ignore *file* source (`.gitignore`,
+ *     `.git/info/exclude`, the global excludes file). Explicit `ignore`
+ *     patterns passed by the caller are still honoured, so tools can layer
+ *     their own exclusions on top of an unfiltered walk.
+ *
  * The walker never throws on unreadable directories: it yields what it can and
  * reports the failure through the optional `onError` hook, so a permission
  * problem deep in a tree cannot abort a glob.
@@ -39,6 +47,8 @@ export interface WalkOptions {
   root?: string;
   /** Include dotfiles/dot-directories (`.git` is always excluded). Default false. */
   hidden?: boolean;
+  /** Disable all ignore-file sources (`.gitignore`, excludes). Explicit `ignore` still applies. Default false. */
+  noIgnore?: boolean;
   /** Stop after yielding this many entries. Default 100. */
   limit?: number;
   /** Hard wall-clock budget in ms. Default 30_000. */
@@ -53,14 +63,6 @@ export interface WalkOptions {
   onError?: (err: Error, path: string) => void;
   /** Called once the walk stops early (limit or timeout). */
   onTruncated?: (reason: 'limit' | 'timeout') => void;
-}
-
-/** Thrown internally to unwind the generator when the time budget is spent. */
-class WalkTimeout extends Error {
-  constructor() {
-    super('walk timed out');
-    this.name = 'WalkTimeout';
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -85,7 +87,7 @@ function globToRegexSource(glob: string): string {
   let out = '';
   let i = 0;
   while (i < glob.length) {
-    const ch = glob[i];
+    const ch = glob[i]!;
     if (ch === '*') {
       if (glob[i + 1] === '*') {
         // `**` — match across separators. Consume an optional following slash.
@@ -136,7 +138,7 @@ function globToRegexSource(glob: string): string {
       continue;
     }
     if (ch === '\\' && i + 1 < glob.length) {
-      out += glob[i + 1].replace(REGEX_SPECIAL, '\\$&');
+      out += glob[i + 1]!.replace(REGEX_SPECIAL, '\\$&');
       i += 2;
       continue;
     }
@@ -195,7 +197,7 @@ export function compileIgnorePattern(line: string): CompiledPattern | null {
 }
 
 /** A compiled ignore file plus the directory it applies to. */
-interface IgnoreLayer {
+export interface IgnoreLayer {
   /** Directory (relative to root, `/` separated, '' for root) the file lives in. */
   base: string;
   patterns: CompiledPattern[];
@@ -281,7 +283,7 @@ export async function* walk(opts: WalkOptions = {}): AsyncIterable<WalkEntry> {
   const limit = opts.limit === undefined ? 100 : Math.max(0, Math.floor(opts.limit));
   const timeoutMs = opts.timeoutMs === undefined ? 30_000 : opts.timeoutMs;
   const includeHidden = opts.hidden === true;
-  const useGitignore = opts.gitignore !== false;
+  const useGitignore = opts.gitignore !== false && opts.noIgnore !== true;
   const signal = opts.signal;
   const onError = opts.onError;
   const onTruncated = opts.onTruncated;
@@ -292,13 +294,13 @@ export async function* walk(opts: WalkOptions = {}): AsyncIterable<WalkEntry> {
 
   // Root-level ignore layers: explicit patterns, global excludes, .git/info/exclude.
   const rootLayers: IgnoreLayer[] = [];
+  if (opts.ignore && opts.ignore.length > 0) {
+    const patterns = opts.ignore
+      .map((line) => compileIgnorePattern(line))
+      .filter((p): p is CompiledPattern => p !== null);
+    if (patterns.length > 0) rootLayers.push({ base: '', patterns });
+  }
   if (useGitignore) {
-    if (opts.ignore && opts.ignore.length > 0) {
-      const patterns = opts.ignore
-        .map((line) => compileIgnorePattern(line))
-        .filter((p): p is CompiledPattern => p !== null);
-      if (patterns.length > 0) rootLayers.push({ base: '', patterns });
-    }
     const globalPath = globalExcludesPath();
     if (globalPath) {
       const patterns = await readIgnoreFile(globalPath);
@@ -316,109 +318,104 @@ export async function* walk(opts: WalkOptions = {}): AsyncIterable<WalkEntry> {
     { dir: root, rel: '', layers: rootLayers },
   ];
 
-  try {
-    while (stack.length > 0) {
-      if (signal?.aborted) return;
-      if (Date.now() > deadline) {
-        truncated = 'timeout';
-        break;
-      }
+  while (stack.length > 0) {
+    if (signal?.aborted) return;
+    if (Date.now() > deadline) {
+      truncated = 'timeout';
+      break;
+    }
 
-      const frame = stack.pop()!;
-      let entries: import('node:fs').Dirent[];
-      try {
-        entries = await readdir(frame.dir, { withFileTypes: true });
-      } catch (err) {
-        onError?.(err instanceof Error ? err : new Error(String(err)), frame.dir);
+    const frame = stack.pop()!;
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = await readdir(frame.dir, { withFileTypes: true });
+    } catch (err) {
+      onError?.(err instanceof Error ? err : new Error(String(err)), frame.dir);
+      continue;
+    }
+
+    // Load this directory's .gitignore for its subtree.
+    let layers = frame.layers;
+    if (useGitignore) {
+      const patterns = await readIgnoreFile(join(frame.dir, '.gitignore'));
+      if (patterns.length > 0) {
+        layers = [...frame.layers, { base: frame.rel, patterns }];
+      }
+    }
+
+    // Collect subdirectories to push after processing files, so files in this
+    // directory are yielded before descending (breadth-ish, stable order).
+    const subdirs: Array<{ dir: string; rel: string; layers: IgnoreLayer[] }> = [];
+
+    for (const entry of entries) {
+      if (signal?.aborted) return;
+
+      const name = entry.name;
+      const relPath = frame.rel === '' ? name : `${frame.rel}/${name}`;
+
+      // `.git` is always pruned.
+      if (name === '.git') continue;
+      if (!includeHidden && name.startsWith('.')) continue;
+
+      const isDir = entry.isDirectory();
+      const isFile = entry.isFile();
+      const isSymlink = entry.isSymbolicLink();
+
+      if (isIgnored(relPath, isDir, layers)) continue;
+
+      if (isDir) {
+        subdirs.push({ dir: join(frame.dir, name), rel: relPath, layers });
         continue;
       }
 
-      // Load this directory's .gitignore for its subtree.
-      let layers = frame.layers;
-      if (useGitignore) {
-        const patterns = await readIgnoreFile(join(frame.dir, '.gitignore'));
-        if (patterns.length > 0) {
-          layers = [...frame.layers, { base: frame.rel, patterns }];
-        }
-      }
-
-      // Collect subdirectories to push after processing files, so files in this
-      // directory are yielded before descending (breadth-ish, stable order).
-      const subdirs: Array<{ dir: string; rel: string; layers: IgnoreLayer[] }> = [];
-
-      for (const entry of entries) {
-        if (signal?.aborted) return;
-
-        const name = entry.name;
-        const relPath = frame.rel === '' ? name : `${frame.rel}/${name}`;
-
-        // `.git` is always pruned.
-        if (name === '.git') continue;
-        if (!includeHidden && name.startsWith('.')) continue;
-
-        const isDir = entry.isDirectory();
-        const isFile = entry.isFile();
-        const isSymlink = entry.isSymbolicLink();
-
-        if (useGitignore && isIgnored(relPath, isDir, layers)) continue;
-
-        if (isDir) {
-          subdirs.push({ dir: join(frame.dir, name), rel: relPath, layers });
-          continue;
-        }
-
-        // Symlinks: include only if they resolve to a file (avoid cycles).
-        if (isSymlink) {
-          try {
-            const st = await stat(join(frame.dir, name));
-            if (!st.isFile()) continue;
-            if (yielded >= limit) {
-              truncated = 'limit';
-              break;
-            }
-            yielded += 1;
-            yield {
-              path: join(frame.dir, name),
-              relPath,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-            };
-            continue;
-          } catch {
-            continue;
-          }
-        }
-
-        if (!isFile) continue;
-
-        if (yielded >= limit) {
-          truncated = 'limit';
-          break;
-        }
-
-        let size = 0;
-        let mtimeMs = 0;
+      // Symlinks: include only if they resolve to a file (avoid cycles).
+      if (isSymlink) {
         try {
           const st = await stat(join(frame.dir, name));
-          size = st.size;
-          mtimeMs = st.mtimeMs;
-        } catch (err) {
-          onError?.(err instanceof Error ? err : new Error(String(err)), join(frame.dir, name));
+          if (!st.isFile()) continue;
+          if (yielded >= limit) {
+            truncated = 'limit';
+            break;
+          }
+          yielded += 1;
+          yield {
+            path: join(frame.dir, name),
+            relPath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+          };
+          continue;
+        } catch {
           continue;
         }
-
-        yielded += 1;
-        yield { path: join(frame.dir, name), relPath, size, mtimeMs };
       }
 
-      if (truncated === 'limit') break;
+      if (!isFile) continue;
 
-      // Push subdirectories in reverse so they pop in readdir order.
-      for (let i = subdirs.length - 1; i >= 0; i--) stack.push(subdirs[i]);
+      if (yielded >= limit) {
+        truncated = 'limit';
+        break;
+      }
+
+      let size = 0;
+      let mtimeMs = 0;
+      try {
+        const st = await stat(join(frame.dir, name));
+        size = st.size;
+        mtimeMs = st.mtimeMs;
+      } catch (err) {
+        onError?.(err instanceof Error ? err : new Error(String(err)), join(frame.dir, name));
+        continue;
+      }
+
+      yielded += 1;
+      yield { path: join(frame.dir, name), relPath, size, mtimeMs };
     }
-  } catch (err) {
-    if (err instanceof WalkTimeout) truncated = 'timeout';
-    else throw err;
+
+    if (truncated === 'limit') break;
+
+    // Push subdirectories in reverse so they pop in readdir order.
+    for (let i = subdirs.length - 1; i >= 0; i--) stack.push(subdirs[i]!);
   }
 
   if (truncated) onTruncated?.(truncated);
