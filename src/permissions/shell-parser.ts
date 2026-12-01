@@ -24,13 +24,20 @@ export interface ParsedCommand {
   env?: Record<string, string>;
 }
 
-type Item = { t: 'w'; v: string } | { t: 'op'; v: string } | { t: 'lp' } | { t: 'rp' };
+/** A word is a sequence of literal fragments and nested command groups. */
+type Frag = { t: 's'; v: string } | { t: 'g'; items: Item[] };
+type Item = { t: 'w'; frags: Frag[] } | { t: 'op'; v: string };
 
 type QuoteMode = "'" | '"' | null;
 
 interface Heredoc {
   delim: string;
   stripTabs: boolean;
+}
+
+interface TokenizeResult {
+  items: Item[];
+  next: number;
 }
 
 /** Read a heredoc delimiter starting at `i`; returns the delimiter and next index. */
@@ -85,15 +92,28 @@ function skipArithmetic(s: string, start: number): number {
   return s.length;
 }
 
-/** Tokenize a command line into words, operators and parenthesis groups. */
-function tokenize(s: string): Item[] {
+/**
+ * Tokenize `s` from `start`. When `stopAtParen` is set, parsing ends at the
+ * `)` that closes the enclosing group and `next` points just past it.
+ */
+function tokenize(s: string, start = 0, stopAtParen = false): TokenizeResult {
   const items: Item[] = [];
-  let word = '';
-  const flush = (): void => {
-    if (word !== '') {
-      items.push({ t: 'w', v: word });
-      word = '';
+  let frags: Frag[] = [];
+  let cur = '';
+
+  const flushWord = (): void => {
+    if (cur !== '') {
+      frags.push({ t: 's', v: cur });
+      cur = '';
     }
+    if (frags.length > 0) {
+      items.push({ t: 'w', frags });
+      frags = [];
+    }
+  };
+  const pushOp = (v: string): void => {
+    flushWord();
+    items.push({ t: 'op', v });
   };
 
   // Quote mode to resume once the current `$( ... )` group closes.
@@ -101,7 +121,7 @@ function tokenize(s: string): Item[] {
   let mode: QuoteMode = null;
   const heredocs: Heredoc[] = [];
 
-  let i = 0;
+  let i = start;
   while (i < s.length) {
     const c = s[i];
 
@@ -111,14 +131,14 @@ function tokenize(s: string): Item[] {
         i += 1;
         continue;
       }
-      word += c;
+      cur += c;
       i += 1;
       continue;
     }
 
     if (mode === '"') {
       if (c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\' || s[i + 1] === '$')) {
-        word += s[i + 1];
+        cur += s[i + 1];
         i += 2;
         continue;
       }
@@ -129,27 +149,33 @@ function tokenize(s: string): Item[] {
       }
       if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
         const end = skipArithmetic(s, i + 1);
-        word += s.slice(i, end);
+        cur += s.slice(i, end);
         i = end;
         continue;
       }
       if (c === '$' && s[i + 1] === '(') {
-        items.push({ t: 'lp' });
-        resume.push('"');
-        mode = null;
-        i += 2;
+        if (cur !== '') {
+          frags.push({ t: 's', v: cur });
+          cur = '';
+        }
+        const inner = tokenize(s, i + 2, true);
+        frags.push({ t: 'g', items: inner.items });
+        i = inner.next;
+        mode = '"';
         continue;
       }
       if (c === '`') {
         const end = s.indexOf('`', i + 1);
-        const inner = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
-        items.push({ t: 'lp' });
-        items.push(...tokenize(inner));
-        items.push({ t: 'rp' });
+        const innerText = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
+        if (cur !== '') {
+          frags.push({ t: 's', v: cur });
+          cur = '';
+        }
+        frags.push({ t: 'g', items: tokenize(innerText).items });
         i = end === -1 ? s.length : end + 1;
         continue;
       }
-      word += c;
+      cur += c;
       i += 1;
       continue;
     }
@@ -166,44 +192,54 @@ function tokenize(s: string): Item[] {
       continue;
     }
     if (c === '\\') {
-      word += s[i + 1] ?? '';
+      cur += s[i + 1] ?? '';
       i += 2;
       continue;
     }
     if (c === '`') {
-      // Backtick substitution: tokenize the inner text as a nested group.
       const end = s.indexOf('`', i + 1);
-      const inner = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
-      items.push({ t: 'lp' });
-      items.push(...tokenize(inner));
-      items.push({ t: 'rp' });
+      const innerText = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
+      if (cur !== '') {
+        frags.push({ t: 's', v: cur });
+        cur = '';
+      }
+      frags.push({ t: 'g', items: tokenize(innerText).items });
       i = end === -1 ? s.length : end + 1;
       continue;
     }
     if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
       const end = skipArithmetic(s, i + 1);
-      word += s.slice(i, end);
+      cur += s.slice(i, end);
       i = end;
       continue;
     }
     if (c === '$' && s[i + 1] === '(') {
-      items.push({ t: 'lp' });
-      resume.push(null);
-      i += 2;
+      if (cur !== '') {
+        frags.push({ t: 's', v: cur });
+        cur = '';
+      }
+      const inner = tokenize(s, i + 2, true);
+      frags.push({ t: 'g', items: inner.items });
+      i = inner.next;
       continue;
     }
     if (c === '(') {
-      items.push({ t: 'lp' });
-      resume.push(null);
-      i += 1;
+      if (cur !== '') {
+        frags.push({ t: 's', v: cur });
+        cur = '';
+      }
+      const inner = tokenize(s, i + 1, true);
+      frags.push({ t: 'g', items: inner.items });
+      i = inner.next;
       continue;
     }
     if (c === ')') {
-      flush();
-      items.push({ t: 'rp' });
+      if (stopAtParen) {
+        flushWord();
+        return { items, next: i + 1 };
+      }
+      cur += c;
       i += 1;
-      const r = resume.pop();
-      if (r !== undefined) mode = r;
       continue;
     }
     if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') {
@@ -211,28 +247,26 @@ function tokenize(s: string): Item[] {
       const stripTabs = s[i + 2] === '-';
       const after = i + (stripTabs ? 3 : 2);
       const { delim, next } = readHeredocDelim(s, after);
-      word += s.slice(i, next);
+      cur += s.slice(i, next);
       heredocs.push({ delim, stripTabs });
       i = next;
       continue;
     }
     if (c === ';') {
       // `;;` (case terminator) behaves like `;` for our purposes.
-      flush();
-      items.push({ t: 'op', v: ';' });
+      pushOp(';');
       i += s[i + 1] === ';' ? 2 : 1;
       continue;
     }
     if (c === '|') {
-      flush();
       if (s[i + 1] === '|') {
-        items.push({ t: 'op', v: '||' });
+        pushOp('||');
         i += 2;
       } else if (s[i + 1] === '&') {
-        items.push({ t: 'op', v: '|' });
+        pushOp('|');
         i += 2;
       } else {
-        items.push({ t: 'op', v: '|' });
+        pushOp('|');
         i += 1;
       }
       continue;
@@ -242,16 +276,15 @@ function tokenize(s: string): Item[] {
       if (s[i + 1] === '>') {
         let j = i + 1;
         while (j < s.length && s[j] === '>') j += 1;
-        word += s.slice(i, j);
+        cur += s.slice(i, j);
         i = j;
         continue;
       }
-      flush();
       if (s[i + 1] === '&') {
-        items.push({ t: 'op', v: '&&' });
+        pushOp('&&');
         i += 2;
       } else {
-        items.push({ t: 'op', v: '&' });
+        pushOp('&');
         i += 1;
       }
       continue;
@@ -260,39 +293,26 @@ function tokenize(s: string): Item[] {
       // Redirection operators (`>`, `>>`, `<`, `<<<`, `>&`, `<&`, `2>&1`).
       let j = i;
       while (j < s.length && (s[j] === '>' || s[j] === '<' || s[j] === '&')) j += 1;
-      word += s.slice(i, j);
+      cur += s.slice(i, j);
       i = j;
       continue;
     }
     if (c === '\n' || c === '\r') {
-      flush();
-      items.push({ t: 'op', v: ';' });
+      pushOp(';');
       i += 1;
       if (heredocs.length > 0) i = consumeHeredocs(s, i, heredocs);
       continue;
     }
     if (c === ' ' || c === '\t') {
-      flush();
+      flushWord();
       i += 1;
       continue;
     }
-    word += c;
+    cur += c;
     i += 1;
   }
-  flush();
-  return items;
-}
-
-/** Find the index just past the `)` matching the `(` at `start`. */
-function matchingParen(items: Item[], start: number): number {
-  let depth = 1;
-  let j = start + 1;
-  while (j < items.length && depth > 0) {
-    if (items[j].t === 'lp') depth += 1;
-    else if (items[j].t === 'rp') depth -= 1;
-    j += 1;
-  }
-  return j; // one past the matching rp (or end on unbalanced input)
+  flushWord();
+  return { items, next: i };
 }
 
 /** Flatten token items into a list of raw word-lists (one per sub-command). */
@@ -311,28 +331,17 @@ function collectCommands(items: Item[]): string[][] {
     }
   };
 
-  let i = 0;
-  while (i < items.length) {
-    const it = items[i];
+  for (const it of items) {
     if (it.t === 'op') {
       flush();
-      i += 1;
       continue;
     }
-    if (it.t === 'lp') {
-      // Nested commands are emitted after the enclosing command completes so
-      // that `echo $(date)` yields `echo` then `date`, not a stray fragment.
-      const end = matchingParen(items, i);
-      pending.push(...collectCommands(items.slice(i + 1, end - 1)));
-      i = end;
-      continue;
+    let text = '';
+    for (const f of it.frags) {
+      if (f.t === 's') text += f.v;
+      else pending.push(...collectCommands(f.items));
     }
-    if (it.t === 'rp') {
-      i += 1;
-      continue;
-    }
-    buf.push(it.v);
-    i += 1;
+    if (text !== '') buf.push(text);
   }
   flush();
   return out;
@@ -396,7 +405,7 @@ function stripWrappers(words: string[]): { argv: string[]; env?: Record<string, 
 
 /** Split a command line into its statically analysable sub-commands. */
 export function parseShell(cmd: string): ParsedCommand[] {
-  const items = tokenize(cmd);
+  const { items } = tokenize(cmd);
   const raw = collectCommands(items);
   const out: ParsedCommand[] = [];
   for (const words of raw) {
