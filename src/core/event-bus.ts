@@ -14,7 +14,8 @@
  *   `subscribe()` and the first `next()` are not lost. The buffer is bounded; the
  *   oldest events are dropped if a consumer stalls forever.
  * - Every subscription is torn down when its iterator completes, is `return()`ed
- *   (e.g. `break` out of `for await`) or throws — no listener leaks.
+ *   (e.g. `break` out of `for await`) or throws — no listener leaks. Once an
+ *   iterator has terminated, further `next()` calls report `done` immediately.
  */
 
 import type { Role, Part, Usage, ToolOutput } from './types';
@@ -92,6 +93,11 @@ class Subscriber {
 
     return {
       next: (): Promise<IteratorResult<BusEvent>> => {
+        // A terminated iterator never yields again, even if events were still
+        // buffered when it was closed.
+        if (finished) {
+          return Promise.resolve({ value: undefined as unknown as BusEvent, done: true });
+        }
         if (this.queue.length > 0) {
           return Promise.resolve({ value: this.queue.shift() as BusEvent, done: false });
         }
@@ -120,6 +126,13 @@ export class EventBus {
 
   /** Deliver `payload` to every listener and buffered subscriber. Synchronous. */
   emit<K extends EventName>(name: K, payload: EventMap[K]): void {
+    // Subscribers are fed first so that events emitted re-entrantly by a
+    // listener always land *after* the event that triggered them.
+    if (this.subscribers.size > 0) {
+      const event: BusEvent = { name, payload, ts: Date.now() };
+      for (const subscriber of Array.from(this.subscribers)) subscriber.push(event);
+    }
+
     const entries = this.listeners.get(name);
     const errors: unknown[] = [];
 
@@ -132,11 +145,6 @@ export class EventBus {
           errors.push(err);
         }
       }
-    }
-
-    if (this.subscribers.size > 0) {
-      const event: BusEvent = { name, payload, ts: Date.now() };
-      for (const subscriber of Array.from(this.subscribers)) subscriber.push(event);
     }
 
     if (errors.length === 1) throw errors[0];
