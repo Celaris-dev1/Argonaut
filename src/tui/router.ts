@@ -79,12 +79,21 @@ export class Router {
     return this.stack.find((e) => e.id === id)
   }
 
+  /** Internal: push a pre-built entry, taking focus. */
+  private pushEntry(entry: RouteEntry): RouteEntry {
+    const prevFocus = this.focused()
+    if (prevFocus) prevFocus.focused = false
+    this.stack.push(entry)
+    this.emit({ type: 'push', entry, focus: entry })
+    return entry
+  }
+
   /**
-   * Push a screen onto the stack. Screens never steal focus by default
+   * Push a screen onto the stack. Screens do not steal focus by default
    * unless `focused` is set (e.g. a full-screen takeover).
    */
   pushScreen(screen: ScreenName, component: Component, opts?: { id?: string; focused?: boolean }): RouteEntry {
-    return this.push({
+    return this.pushEntry({
       id: opts?.id ?? `screen-${++this.nextId}`,
       kind: 'screen',
       screen,
@@ -100,10 +109,8 @@ export class Router {
   pushDialog(dialog: Dialog, opts?: { id?: string }): Dialog {
     const id = opts?.id ?? `dialog-${++this.nextId}`
     const slot: ResultSlot = { resolve: () => {}, reject: () => {}, settled: false }
-    const prevFocus = this.focused()
-    if (prevFocus) prevFocus.focused = false
     const entry: RouteEntry = { id, kind: 'dialog', component: dialog, focused: true }
-    this.stack.push(entry)
+    this.pushEntry(entry)
     this.results.set(id, slot)
     // Wire the dialog's own result promise if it exposes one.
     if ('result' in dialog && dialog.result instanceof Promise) {
@@ -112,14 +119,13 @@ export class Router {
         (e) => this.settleError(id, e),
       )
     }
-    this.emit({ type: 'push', entry, focus: entry })
     return dialog
   }
 
   /**
    * Await a dialog's result. Resolves with the value passed to
    * `resolveDialog(id, value)` (or the dialog's own `result` promise),
-   * rejects if dismissed via `dismissDialog(id, error)`.
+   * rejects if cancelled via `cancelDialog(id, error)`.
    */
   result<T = unknown>(id: string): Promise<T> {
     const slot = this.results.get(id)
@@ -186,7 +192,7 @@ export class Router {
     return entry
   }
 
-  /** Pop everything down to (and including nothing above) the base screen. */
+  /** Pop everything above the base screen and refocus it. */
   clearToScreen(): void {
     while (this.stack.length > 1) this.dismissDialog()
     if (this.stack.length === 1) this.stack[0].focused = true
