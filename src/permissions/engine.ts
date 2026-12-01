@@ -5,7 +5,7 @@
  *   `~/`      home-relative
  *   `//`      filesystem-absolute
  *   `./`      project-relative (cwd)
- *   `!`       negation (only meaningful inside rule lists; handled by precedence scan)
+ *   `!`       negation (re-includes a target; the rule's own effect applies)
  *   `*`       within a path segment; `**` across segments; trailing `/` = directory prefix
  *
  * Non-file actions use structured patterns:
@@ -13,12 +13,16 @@
  *   `mcp(servername)`, `subagent(agentname)`, `skill(skillname)`
  *
  * Precedence: managed_denies (cannot be overridden) > explicit rules where
+ * negated (`!`) rules override plain rules, and within each group
  * deny > ask > allow. Unmatched targets fall back to mode-aware defaults,
  * with `.env*` always defaulting to `ask` and protected paths never being
  * auto-allowed for write actions.
  */
 import type { PermissionMode } from '../core/types';
-import type { ArgoError } from '../core/errors';
+import { ArgoError, Codes } from '../core/errors';
+import { isExternalPath, isProtectedPath } from './protected';
+
+export { isProtectedPath };
 
 // ---- Structural types matching the shared contract (kept local so this
 // ---- module works before/without its sibling modules) ----
@@ -59,14 +63,10 @@ export interface PermissionDecision {
   managed?: boolean;
 }
 
-function argoError(code: string, message: string): ArgoError {
-  const e = new Error(message) as ArgoError;
-  (e as unknown as { code: string }).code = code;
-  e.name = 'ArgoError';
-  return e;
-}
-
 // ---- Glob matching (gitignore-flavored) ----
+
+const HOME =
+  (typeof process !== 'undefined' && (process.env.HOME || process.env.USERPROFILE)) || '~';
 
 /** Expand `~/` to the user's home directory. */
 function expandHome(p: string): string {
@@ -75,9 +75,7 @@ function expandHome(p: string): string {
   return p;
 }
 
-const HOME = (typeof process !== 'undefined' && process.env.HOME) || (process.env.USERPROFILE ?? '~');
-
-function globToRegex(glob: string): RegExp {
+function globBody(glob: string): string {
   let re = '';
   let i = 0;
   while (i < glob.length) {
@@ -111,7 +109,22 @@ function globToRegex(glob: string): RegExp {
     re += c;
     i += 1;
   }
-  return new RegExp('^' + re + '$');
+  return re;
+}
+
+function globToRegex(glob: string): RegExp {
+  return new RegExp('^' + globBody(glob) + '$');
+}
+
+/** Wildcard match for non-path targets: `*` crosses anything, `?` one char. */
+function wildcardMatch(pattern: string, target: string): boolean {
+  let re = '';
+  for (const c of pattern) {
+    if (c === '*') re += '.*';
+    else if (c === '?') re += '.';
+    else re += '\\^$.|+()[]{}'.includes(c) ? '\\' + c : c;
+  }
+  return new RegExp('^' + re + '$').test(target);
 }
 
 /**
@@ -146,14 +159,13 @@ export function matchGlobPattern(pattern: string, absPath: string, base: string)
       // directory-prefix semantics for dirOnly patterns
       if (dirOnly && rel.startsWith(pat + '/')) return true;
     }
-    // also allow matching against any path suffix segment-wise
-    const rxAny = globToRegex('(?:[^/]*/)*' + pat);
+    // also allow matching at any depth (gitignore semantics)
+    const rxAny = new RegExp('^(?:[^/]*/)*' + globBody(pat) + '$');
     return rxAny.test(absPath) || (dirOnly && absPath.includes('/' + pat + '/'));
   }
 
-  const target = dirOnly ? absPath : absPath;
   const rx = globToRegex(anchored + (dirOnly ? '/**' : ''));
-  if (rx.test(target)) return true;
+  if (rx.test(absPath)) return true;
   if (dirOnly) {
     // pattern names a directory: match anything inside it
     return absPath.startsWith(anchored + '/');
@@ -207,36 +219,26 @@ function matchStructuredPattern(pattern: string, action: string, target: string)
     return host === domainPat;
   }
 
-  // shell / mcp / subagent / skill: trailing `*` means prefix match
-  if (patBody.endsWith(' *') || patBody.endsWith('*')) {
-    const prefix = patBody.replace(/\s*\*$/, '');
+  // shell / mcp / subagent / skill: trailing `*` means prefix match.
+  // `foo *` (space before star) requires a word boundary so that
+  // `shell(git push *)` does not match `git pushy`.
+  if (patBody.endsWith(' *')) {
+    const prefix = patBody.slice(0, -2);
+    return target === prefix || target.startsWith(prefix + ' ');
+  }
+  if (patBody.endsWith('*')) {
+    const prefix = patBody.slice(0, -1);
     return target.startsWith(prefix);
   }
   return patBody === target;
 }
 
-// ---- Defaults & protected paths (minimal local copy of protected-paths) ----
-
-const PROTECTED_SUFFIXES = [
-  '/.git/',
-  '/.gitconfig',
-  '/.argonaut/settings.json',
-  '/.argonaut/settings.local.json',
-  '/.argonaut/settings.jsonc',
-  '/.argonaut/settings.local.jsonc',
-  '/.argonaut/hooks/',
-  '/.bashrc',
-  '/.zshrc',
-  '/.profile',
-];
-
-export function isProtectedPath(absPath: string): boolean {
-  const p = absPath.replace(/\/+$/, '');
-  return PROTECTED_SUFFIXES.some((s) => p.endsWith(s.replace(/\/+$/, '')) || p.includes(s));
-}
+// ---- Action classification ----
 
 const WRITE_ACTIONS = new Set(['write', 'edit', 'multiedit', 'patch', 'shell']);
 const READ_TOOLS = new Set(['read', 'glob', 'grep', 'webfetch', 'todo', 'question']);
+
+const RANK = { deny: 3, ask: 2, allow: 1 } as const;
 
 // ---- Engine ----
 
@@ -248,9 +250,11 @@ export class PermissionEngine {
 
   constructor(cfg: LoadedConfigLike, cwd: string) {
     this.cwd = cwd.replace(/\/+$/, '') || '/';
-    this.rules = cfg.config.permissions?.rules ?? [];
-    this.managedDenies = cfg.config.permissions?.managed_denies ?? [];
+    // Copy so `recordAlways` never mutates the caller's config object.
+    this.rules = [...(cfg.config.permissions?.rules ?? [])];
+    this.managedDenies = [...(cfg.config.permissions?.managed_denies ?? [])];
     this.projectConfigPath = joinPath(this.cwd, '.argonaut/settings.local.json');
+    this.externalDir = cfg.config.permissions?.external_directory ?? null;
   }
 
   check(
@@ -266,30 +270,46 @@ export class PermissionEngine {
       }
     }
 
-    // 2. Explicit rules: deny > ask > allow.
-    let best: PermissionDecision | undefined;
-    const rank = { deny: 3, ask: 2, allow: 1 } as const;
-    for (const rule of this.rules) {
-      if (!this.ruleMatches(rule, action, target)) continue;
-      const cand: PermissionDecision = { effect: rule.effect, matchedRule: rule };
-      if (!best || rank[rule.effect] > rank[best.effect]) best = cand;
-    }
-
+    // 2. Explicit rules. Negated (`!`) rules override plain rules; within each
+    //    group the strongest effect wins (deny > ask > allow).
+    const best = this.bestRule(action, target);
     if (best) {
-      // Protected paths are never auto-allowed for write actions.
-      if (
-        best.effect === 'allow' &&
-        WRITE_ACTIONS.has(action) &&
-        this.isPathAction(action) &&
-        isProtectedPath(toAbs(target, this.cwd))
-      ) {
-        return { effect: 'ask', matchedRule: best.matchedRule };
+      if (best.effect === 'allow' && this.isPathAction(action)) {
+        const abs = toAbs(target, this.cwd);
+        const base = abs.split('/').pop() ?? '';
+        // `.env*` always asks unless a rule explicitly targets it.
+        if (base.startsWith('.env') && !best.matchedRule!.pattern.includes('.env')) {
+          return { effect: 'ask', matchedRule: best.matchedRule };
+        }
+        // Protected paths are never auto-allowed for write actions.
+        if (WRITE_ACTIONS.has(action) && isProtectedPath(abs)) {
+          return { effect: 'ask', matchedRule: best.matchedRule };
+        }
       }
       return best;
     }
 
     // 3. Defaults.
     return this.defaultDecision(action, target, ctx);
+  }
+
+  /**
+   * Resolve the winning explicit rule for a target. Negated rules take
+   * precedence over plain rules; ties are broken by effect strength.
+   */
+  private bestRule(action: string, target: string): PermissionDecision | undefined {
+    let plain: PermissionDecision | undefined;
+    let negated: PermissionDecision | undefined;
+    for (const rule of this.rules) {
+      if (!this.ruleMatches(rule, action, target)) continue;
+      const cand: PermissionDecision = { effect: rule.effect, matchedRule: rule };
+      if (rule.pattern.startsWith('!')) {
+        if (!negated || RANK[rule.effect] > RANK[negated.effect]) negated = cand;
+      } else {
+        if (!plain || RANK[rule.effect] > RANK[plain.effect]) plain = cand;
+      }
+    }
+    return negated ?? plain;
   }
 
   private isPathAction(action: string): boolean {
@@ -303,10 +323,13 @@ export class PermissionEngine {
       if (!(rule.action.endsWith('*') && action.startsWith(rule.action.slice(0, -1)))) return false;
     }
 
+    const pattern = rule.pattern.startsWith('!') ? rule.pattern.slice(1) : rule.pattern;
+    const structured = /^\w+\(.*\)$/.test(pattern.trim());
     if (this.isPathAction(action)) {
-      return matchGlobPattern(rule.pattern, toAbs(target, this.cwd), this.cwd);
+      return matchGlobPattern(pattern, toAbs(target, this.cwd), this.cwd);
     }
-    return matchStructuredPattern(rule.pattern, action, target);
+    if (!structured) return wildcardMatch(pattern, target);
+    return matchStructuredPattern(pattern, action, target);
   }
 
   private defaultDecision(
@@ -321,12 +344,11 @@ export class PermissionEngine {
       if (base.startsWith('.env')) return { effect: 'ask' };
 
       // External directory handling.
-      if (!abs.startsWith(this.cwd + '/') && abs !== this.cwd) {
-        const ext = this.externalDirPolicy();
-        if (ext) return { effect: ext };
+      if (this.externalDir && isExternalPath(abs, this.cwd, this.addDirs)) {
+        return { effect: this.externalDir };
       }
 
-      if (ctx.mode === 'yolo' || ctx.mode === 'dont-ask') {
+      if (ctx.mode === 'yolo') {
         if (WRITE_ACTIONS.has(action) && isProtectedPath(abs)) return { effect: 'ask' };
         return { effect: 'allow' };
       }
@@ -346,17 +368,14 @@ export class PermissionEngine {
     // Non-file actions.
     if (ctx.mode === 'yolo') return { effect: 'allow' };
     if (ctx.mode === 'plan') return { effect: 'deny' };
-    if (ctx.mode === 'dont-ask') return { effect: 'allow' };
     return { effect: 'ask' };
   }
 
-  private externalDirPolicy(): 'ask' | 'deny' | 'allow' | null {
-    // Read from the raw config at check time is not possible (we snapshot in
-    // the constructor), so expose policy via a settable field instead.
-    return this.externalDir;
-  }
-
+  /** External-directory policy from config; settable for tests/wiring. */
   externalDir: 'ask' | 'deny' | 'allow' | null = null;
+
+  /** Extra directories treated as inside the project (`--add-dir`). */
+  addDirs: string[] = [];
 
   /**
    * Persist a proposed rule to the project config file
@@ -364,7 +383,7 @@ export class PermissionEngine {
    */
   async recordAlways(rule: PermissionRule): Promise<void> {
     if (rule.effect !== 'allow' && rule.effect !== 'ask' && rule.effect !== 'deny') {
-      throw argoError('config.invalid', `invalid permission effect: ${rule.effect}`);
+      throw new ArgoError(Codes.ConfigInvalid, `invalid permission effect: ${rule.effect}`);
     }
     let doc: { permissions?: { rules?: PermissionRule[] } } = {};
     try {
@@ -381,18 +400,17 @@ export class PermissionEngine {
     if (!doc.permissions.rules.some((r) => key(r) === key(rule))) {
       doc.permissions.rules.push(rule);
     }
-    const dir = this.projectConfigPath.slice(0, this.projectConfigPath.lastIndexOf('/'));
     await Bun.write(this.projectConfigPath, JSON.stringify(doc, null, 2) + '\n');
     // keep in-memory view consistent for the rest of the session
     if (!this.rules.some((r) => key(r) === key(rule))) this.rules.push(rule);
-    void dir;
   }
 }
 
 // ---- buildPattern: propose a rule pattern for an action/target ----
 
-export function buildPattern(action: string, target: unknown): string {
+export function buildPattern(action: string, target: unknown, base?: string): string {
   const t = typeof target === 'string' ? target : String(target ?? '');
+  const cwd = base ?? (typeof process !== 'undefined' ? process.cwd() : '/');
 
   switch (action) {
     case 'shell': {
@@ -424,13 +442,12 @@ export function buildPattern(action: string, target: unknown): string {
     case 'edit':
     case 'multiedit':
     case 'patch': {
-      const abs = toAbs(t, typeof process !== 'undefined' ? process.cwd() : '/');
+      const abs = toAbs(t, cwd);
       // Prefer a project-relative glob when the file lives under cwd.
-      const cwd = typeof process !== 'undefined' ? process.cwd() : '/';
       const rel = relativePath(cwd.replace(/\/+$/, ''), abs);
       if (rel !== null) {
         const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
-        return dir ? `./${dir}/**` : `./*`;
+        return dir ? `./${dir}/**` : './*';
       }
       return abs;
     }
