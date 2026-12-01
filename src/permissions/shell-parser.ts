@@ -3,10 +3,10 @@
  *
  * `parseShell` splits a command line into the individual sub-commands the
  * permission engine must evaluate:
- *   - separators: `&&`, `||`, `;`, `|`, `&`, newlines
- *   - subshells:  `( ... )` and command substitution `$( ... )`
+ *   - separators: `&&`, `||`, `;`, `|`, `|&`, `&`, newlines
+ *   - subshells:  `( ... )`, command substitution `$( ... )` and `` ` ... ` ``
  * and strips the transparent wrappers `timeout`, `nice`, `nohup`, `env`
- * and leading `VAR=value` assignments (collected into `env`).
+ * plus leading `VAR=value` assignments (collected into `env`).
  *
  * `evaluable` reports whether the command line contains only statically
  * analysable commands: `eval`, `source` (and its POSIX alias `.`) hide their
@@ -14,7 +14,7 @@
  * invocation.
  *
  * Quoting is honoured: separators and parentheses inside single or double
- * quotes never split.
+ * quotes never split, while `$( ... )` inside double quotes is still parsed.
  */
 
 export interface ParsedCommand {
@@ -23,6 +23,8 @@ export interface ParsedCommand {
 }
 
 type Item = { t: 'w'; v: string } | { t: 'op'; v: string } | { t: 'lp' } | { t: 'rp' };
+
+type QuoteMode = "'" | '"' | null;
 
 /** Tokenize a command line into words, operators and parenthesis groups. */
 function tokenize(s: string): Item[] {
@@ -35,31 +37,58 @@ function tokenize(s: string): Item[] {
     }
   };
 
+  // Quote mode to resume once the current `$( ... )` group closes.
+  const resume: QuoteMode[] = [];
+  let mode: QuoteMode = null;
+
   let i = 0;
   while (i < s.length) {
     const c = s[i];
-    if (c === "'") {
-      let j = i + 1;
-      while (j < s.length && s[j] !== "'") {
-        word += s[j];
-        j += 1;
+
+    if (mode === "'") {
+      if (c === "'") {
+        mode = null;
+        i += 1;
+        continue;
       }
-      i = j + 1; // skip closing quote (unterminated: consume to end)
+      word += c;
+      i += 1;
+      continue;
+    }
+
+    if (mode === '"') {
+      if (c === '\\' && (s[i + 1] === '"' || s[i + 1] === '\\' || s[i + 1] === '$')) {
+        word += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === '"') {
+        mode = null;
+        i += 1;
+        continue;
+      }
+      if (c === '$' && s[i + 1] === '(') {
+        flush();
+        items.push({ t: 'lp' });
+        resume.push('"');
+        mode = null;
+        i += 2;
+        continue;
+      }
+      word += c;
+      i += 1;
+      continue;
+    }
+
+    // ---- unquoted ----
+    if (c === "'") {
+      mode = "'";
+      i += 1;
       continue;
     }
     if (c === '"') {
-      let j = i + 1;
-      while (j < s.length) {
-        if (s[j] === '\\' && (s[j + 1] === '"' || s[j + 1] === '\\' || s[j + 1] === '$')) {
-          word += s[j + 1];
-          j += 2;
-          continue;
-        }
-        if (s[j] === '"') break;
-        word += s[j];
-        j += 1;
-      }
-      i = j + 1;
+      mode = '"';
+      i += 1;
       continue;
     }
     if (c === '\\') {
@@ -67,15 +96,28 @@ function tokenize(s: string): Item[] {
       i += 2;
       continue;
     }
+    if (c === '`') {
+      // Backtick substitution: tokenize the inner text as a nested group.
+      const end = s.indexOf('`', i + 1);
+      const inner = end === -1 ? s.slice(i + 1) : s.slice(i + 1, end);
+      flush();
+      items.push({ t: 'lp' });
+      items.push(...tokenize(inner));
+      items.push({ t: 'rp' });
+      i = end === -1 ? s.length : end + 1;
+      continue;
+    }
     if (c === '$' && s[i + 1] === '(') {
       flush();
       items.push({ t: 'lp' });
+      resume.push(null);
       i += 2;
       continue;
     }
     if (c === '(') {
       flush();
       items.push({ t: 'lp' });
+      resume.push(null);
       i += 1;
       continue;
     }
@@ -83,6 +125,8 @@ function tokenize(s: string): Item[] {
       flush();
       items.push({ t: 'rp' });
       i += 1;
+      const r = resume.pop();
+      if (r !== undefined) mode = r;
       continue;
     }
     if (c === ';') {
@@ -97,6 +141,9 @@ function tokenize(s: string): Item[] {
       if (s[i + 1] === '|') {
         items.push({ t: 'op', v: '||' });
         i += 2;
+      } else if (s[i + 1] === '&') {
+        items.push({ t: 'op', v: '|' });
+        i += 2;
       } else {
         items.push({ t: 'op', v: '|' });
         i += 1;
@@ -104,6 +151,14 @@ function tokenize(s: string): Item[] {
       continue;
     }
     if (c === '&') {
+      // `&>` / `&>>` are redirections, not background separators.
+      if (s[i + 1] === '>') {
+        let j = i + 1;
+        while (j < s.length && s[j] === '>') j += 1;
+        word += s.slice(i, j);
+        i = j;
+        continue;
+      }
       flush();
       if (s[i + 1] === '&') {
         items.push({ t: 'op', v: '&&' });
@@ -112,6 +167,14 @@ function tokenize(s: string): Item[] {
         items.push({ t: 'op', v: '&' });
         i += 1;
       }
+      continue;
+    }
+    if (c === '>' || c === '<') {
+      // Redirection operators (`>`, `>>`, `<`, `<<`, `>&`, `<&`, `2>&1`).
+      let j = i;
+      while (j < s.length && (s[j] === '>' || s[j] === '<' || s[j] === '&')) j += 1;
+      word += s.slice(i, j);
+      i = j;
       continue;
     }
     if (c === '\n' || c === '\r') {
@@ -164,6 +227,9 @@ function collectCommands(items: Item[]): string[][] {
       continue;
     }
     if (it.t === 'lp') {
+      // The words gathered so far form a complete command; emit it first so
+      // sub-commands appear in textual order.
+      flush();
       const end = matchingParen(items, i);
       out.push(...collectCommands(items.slice(i + 1, end - 1)));
       i = end;
@@ -222,7 +288,7 @@ function stripWrappers(words: string[]): { argv: string[]; env?: Record<string, 
     if (w === 'timeout') {
       i += 1;
       while (i < words.length && words[i].startsWith('-')) {
-        // `-k SECONDS` / `-s SECONDS` take a value; long flags do not.
+        // `-k SECONDS` / `-s SIGNAL` take a value; other flags do not.
         if (words[i] === '-k' || words[i] === '-s') i += 1;
         i += 1;
       }
