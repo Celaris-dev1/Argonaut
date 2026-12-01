@@ -1,22 +1,7 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 
-// `src/core/errors.ts` is owned by another module and may not exist yet; stub it
-// so this suite runs in isolation while keeping the real error shape.
-mock.module('../src/core/errors', () => {
-  class ArgoError extends Error {
-    constructor(
-      public code: string,
-      message: string,
-      public cause?: unknown,
-    ) {
-      super(message);
-      this.name = 'ArgoError';
-    }
-  }
-  return { ArgoError, Codes: {} };
-});
-
-const { newId } = await import('../src/lib/id');
+import { ArgoError } from '../src/core/errors';
+import { newId } from '../src/lib/id';
 
 const ID_SHAPE = /^[a-z][a-z0-9]{0,31}_[0-9a-f]{32}$/;
 
@@ -26,11 +11,6 @@ function stampOf(id: string): number {
 }
 
 describe('newId', () => {
-  beforeEach(() => {
-    // Keep the clock deterministic-ish across cases without freezing it.
-    mock.restore();
-  });
-
   test('produces prefix + 32 hex payload', () => {
     for (const prefix of ['ses', 'msg', 'prt', 'tool', 'snap', 'job']) {
       const id = newId(prefix);
@@ -51,9 +31,9 @@ describe('newId', () => {
 
   test('sets the uuid version nibble to 7 and the RFC 4122 variant', () => {
     for (let i = 0; i < 200; i++) {
-      const payload = newId('prt').split('_')[1];
+      const payload = newId('prt').split('_')[1] ?? '';
       expect(payload[12]).toBe('7');
-      expect(['8', '9', 'a', 'b']).toContain(payload[16]);
+      expect(['8', '9', 'a', 'b']).toContain(payload[16] ?? '');
     }
   });
 
@@ -65,7 +45,8 @@ describe('newId', () => {
 
   test('stays strictly increasing within a single millisecond', () => {
     const realNow = Date.now;
-    const frozen = 1_700_000_000_000;
+    // Pick a stamp ahead of the module's high-water mark so the clamp is inert.
+    const frozen = Date.now() + 60_000;
     Date.now = () => frozen;
     try {
       const ids = Array.from({ length: 1000 }, () => newId('snap'));
@@ -94,7 +75,7 @@ describe('newId', () => {
 
   test('survives counter exhaustion inside one millisecond', () => {
     const realNow = Date.now;
-    const frozen = 1_700_000_123_000;
+    const frozen = Date.now() + 120_000;
     Date.now = () => frozen;
     try {
       const ids = Array.from({ length: 5000 }, () => newId('job'));
@@ -113,10 +94,11 @@ describe('newId', () => {
 
   test('random tail differs for ids sharing a timestamp', () => {
     const realNow = Date.now;
-    Date.now = () => 1_700_000_000_000;
+    const frozen = Date.now() + 180_000;
+    Date.now = () => frozen;
     try {
-      const a = newId('msg').split('_')[1].slice(17);
-      const b = newId('msg').split('_')[1].slice(17);
+      const a = (newId('msg').split('_')[1] ?? '').slice(17);
+      const b = (newId('msg').split('_')[1] ?? '').slice(17);
       expect(a).not.toBe(b);
     } finally {
       Date.now = realNow;
@@ -140,7 +122,7 @@ describe('newId', () => {
       } catch (err) {
         caught = err;
       }
-      expect(caught).toBeInstanceOf(Error);
+      expect(caught).toBeInstanceOf(ArgoError);
       expect(caught.code).toBe('id.invalid_prefix');
     }
   });
@@ -153,6 +135,7 @@ describe('newId', () => {
       } catch (err) {
         caught = err;
       }
+      expect(caught).toBeInstanceOf(ArgoError);
       expect(caught?.code).toBe('id.invalid_prefix');
     }
   });
