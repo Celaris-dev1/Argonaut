@@ -1,5 +1,6 @@
 import type { PermissionMode } from '../core/types';
 import type { Tool } from '../tools/interface';
+import { ArgoError, Codes } from '../core/errors';
 
 /**
  * Canonical ordering of permission modes, from most restrictive to most
@@ -24,12 +25,15 @@ function isWriteTool(tool: Tool): boolean {
   return WRITE_TOOL_NAMES.has(tool.name);
 }
 
-function invalidMode(mode: string): Error {
-  const err = new Error(`invalid permission mode: ${mode}`) as Error & {
-    code: string;
-  };
-  err.code = 'config.invalid';
-  return err;
+function isKnownMode(mode: unknown): mode is PermissionMode {
+  return typeof mode === 'string' && (MODE_ORDER as readonly string[]).includes(mode);
+}
+
+function invalidMode(mode: unknown): ArgoError {
+  return new ArgoError(
+    Codes.ConfigInvalid,
+    `invalid permission mode: ${String(mode)}`,
+  );
 }
 
 /**
@@ -40,21 +44,23 @@ export class ModeState {
   current: PermissionMode;
 
   constructor(initial: PermissionMode = 'ask') {
-    if (!MODE_ORDER.includes(initial)) throw invalidMode(initial);
+    if (!isKnownMode(initial)) throw invalidMode(initial);
     this.current = initial;
   }
 
   /** Advance to the next mode in MODE_ORDER, wrapping around. */
   cycle(): PermissionMode {
     const idx = MODE_ORDER.indexOf(this.current);
-    const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length] as PermissionMode;
+    // `current` is public and could have been assigned an unknown value at
+    // runtime; fall back to the first mode instead of producing `undefined`.
+    const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length] ?? MODE_ORDER[0]!;
     this.current = next;
     return next;
   }
 
   /** Set the mode explicitly. Throws on an unknown mode. */
   set(mode: PermissionMode): void {
-    if (!MODE_ORDER.includes(mode)) throw invalidMode(mode);
+    if (!isKnownMode(mode)) throw invalidMode(mode);
     this.current = mode;
   }
 }
