@@ -25,7 +25,13 @@ export async function* readStreamJsonInput(
   let buffer = '';
 
   for await (const chunk of iterateChunks(readable)) {
-    buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+    if (typeof chunk === 'string') {
+      // Flush any half-decoded multi-byte sequence before appending text that
+      // was already decoded by the producer, otherwise the two orderings mix.
+      buffer += decoder.decode() + chunk;
+    } else {
+      buffer += decoder.decode(chunk, { stream: true });
+    }
 
     let newline = buffer.indexOf('\n');
     while (newline !== -1) {
@@ -64,6 +70,11 @@ async function* iterateChunks(
   yield* eventChunks(readable);
 }
 
+interface StreamState {
+  readableEnded?: boolean;
+  destroyed?: boolean;
+}
+
 /** Fallback for stream-like objects that only expose `data`/`end`/`error`. */
 async function* eventChunks(
   readable: NodeJS.ReadableStream,
@@ -79,31 +90,58 @@ async function* eventChunks(
     if (resolve) resolve();
   };
 
-  readable.on('data', (chunk: string | Uint8Array) => {
+  const onData = (chunk: string | Uint8Array): void => {
     queue.push(chunk);
     notify();
-  });
-  readable.on('end', () => {
+  };
+  const onEnd = (): void => {
     ended = true;
     notify();
-  });
-  readable.on('error', (err: unknown) => {
+  };
+  // A destroyed stream may emit `close` without ever emitting `end`; treat it
+  // as completion so the reader does not wait forever.
+  const onClose = (): void => {
+    ended = true;
+    notify();
+  };
+  const onError = (err: unknown): void => {
     failure = err;
     ended = true;
     notify();
-  });
+  };
 
-  while (true) {
-    const next = queue.shift();
-    if (next !== undefined) {
-      yield next;
-      continue;
+  readable.on('data', onData);
+  readable.on('end', onEnd);
+  readable.on('close', onClose);
+  readable.on('error', onError);
+
+  try {
+    // If the source finished before we attached listeners, `end`/`close` will
+    // never fire again. Give the stream one turn to flush anything it still
+    // holds to our `data` handler, then treat it as complete.
+    const state = readable as unknown as StreamState;
+    if (state.readableEnded === true || state.destroyed === true) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      ended = true;
     }
-    if (failure !== null) throw failure;
-    if (ended) return;
-    await new Promise<void>((resolve) => {
-      wake = resolve;
-    });
+
+    while (true) {
+      const next = queue.shift();
+      if (next !== undefined) {
+        yield next;
+        continue;
+      }
+      if (failure !== null) throw failure;
+      if (ended) return;
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+  } finally {
+    readable.removeListener('data', onData);
+    readable.removeListener('end', onEnd);
+    readable.removeListener('close', onClose);
+    readable.removeListener('error', onError);
   }
 }
 
