@@ -96,14 +96,15 @@ describe('StreamingMdParser', () => {
   test('push holds incomplete line until newline arrives', () => {
     const p = new StreamingMdParser();
     expect(p.push('hello wor')).toEqual([]);
-    expect(p.push('ld\n')).toEqual([{ type: 'paragraph', text: 'hello world' }]);
-    expect(p.flush()).toEqual([]);
+    // a paragraph stays open until a blank line, so the completed line is still held
+    expect(p.push('ld\n')).toEqual([]);
+    expect(p.flush()).toEqual([{ type: 'paragraph', text: 'hello world' }]);
   });
 
   test('flush emits trailing partial line and open blocks', () => {
     const p = new StreamingMdParser();
-    p.push('- item\n```py\nx = 1');
-    const out = p.flush();
+    // the fence closes the list during push; flush emits the open code block
+    const out = p.push('- item\n```py\nx = 1').concat(p.flush());
     expect(types(out)).toEqual(['list', 'code']);
     expect(out[1].lang).toBe('py');
     expect(out[1].text).toBe('x = 1');
