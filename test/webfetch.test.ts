@@ -294,16 +294,19 @@ describe('fetching', () => {
 
   test('times out slow responses', async () => {
     const srv = start(async () => {
-      await new Promise((r) => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 1500));
       return new Response('late');
     });
+    // 1000ms is the clamp floor, so a 1500ms handler must hit the timeout.
     const err = (await run(
       { url: srv.url, timeout: 1000 },
       makeCtx({ allowPrivate: true }),
-    ).catch((e) => e)) as ArgoError;
-    // 1000ms is the clamp floor; the 500ms handler finishes first, so this
-    // asserts the happy path still works with a short timeout.
-    expect(err).toBeUndefined();
+    ).then(
+      () => undefined,
+      (e) => e,
+    )) as ArgoError | undefined;
+    expect(err).toBeInstanceOf(ArgoError);
+    expect(err!.message).toContain('timed out');
   });
 
   test('caps oversized responses at 10 MiB', async () => {
