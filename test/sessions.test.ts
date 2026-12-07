@@ -101,6 +101,8 @@ describe('SessionStore.list', () => {
   test('orders by updatedAt descending', async () => {
     await store.create(meta({ id: 'ses_old' }));
     await store.create(meta({ id: 'ses_new' }));
+    // updatedAt is epoch ms: wait so the rename is strictly newer than both creates
+    await new Promise((r) => setTimeout(r, 5));
     await store.rename('ses_old', 'renamed');
     const list = await store.list(PROJECT);
     expect(list[0]!.id).toBe('ses_old');
