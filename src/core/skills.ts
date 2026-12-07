@@ -535,10 +535,3 @@ async function watchTargets(roots: string[]): Promise<Map<string, boolean>> {
   return targets;
 }
 
-async function isDirectory(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isDirectory();
-  } catch {
-    return false;
-  }
-}

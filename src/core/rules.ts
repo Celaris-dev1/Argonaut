@@ -29,8 +29,8 @@ export function parseFrontmatter(text: string): {
       for (const line of block.split(/\r?\n/)) {
         const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
         if (!m) continue;
-        const key = m[1];
-        let value = m[2].trim();
+        const key = m[1] ?? '';
+        let value = (m[2] ?? '').trim();
         if (value.startsWith("[") && value.endsWith("]")) {
           const inner = value.slice(1, -1).trim();
           attrs[key] = inner
@@ -50,7 +50,7 @@ export function globToRegExp(pattern: string): RegExp {
   let re = "";
   let i = 0;
   while (i < pattern.length) {
-    const c = pattern[i];
+    const c = pattern.charAt(i);
     if (c === "*") {
       if (pattern[i + 1] === "*") {
         // `**/` matches zero or more path segments; bare `**` matches anything.

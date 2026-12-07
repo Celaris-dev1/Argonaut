@@ -116,13 +116,15 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     import('../providers/setup'),
   ]);
 
-  const mod = <T>(i: number): T | undefined =>
-    settled[i].status === 'fulfilled' ? (settled[i] as PromiseFulfilledResult<T>).value : undefined;
+  const mod = <T>(i: number): T | undefined => {
+    const entry = settled[i];
+    return entry?.status === 'fulfilled' ? (entry as PromiseFulfilledResult<T>).value : undefined;
+  };
 
   const need = <T>(i: number, name: string): T => {
     const m = mod<T>(i);
     if (m === undefined) {
-      const reason = (settled[i] as PromiseRejectedResult).reason;
+      const reason = (settled[i] as PromiseRejectedResult | undefined)?.reason;
       throw new ArgoError(Codes.ConfigInvalid, `module "${name}" unavailable: ${String(reason)}`);
     }
     return m;

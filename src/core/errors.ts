@@ -1,5 +1,5 @@
 export class ArgoError extends Error {
-  constructor(public code: string, message: string, public cause?: unknown) {
+  constructor(public code: string, message: string, public override cause?: unknown) {
     super(message);
     this.name = 'ArgoError';
   }

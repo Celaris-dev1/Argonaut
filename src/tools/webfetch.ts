@@ -112,7 +112,7 @@ export function isPrivateIPv6(host: string): boolean {
   if (h.startsWith('ff')) return true; // multicast
   // IPv4-mapped: ::ffff:127.0.0.1
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(h);
-  if (mapped) return isPrivateIPv4(mapped[1]);
+  if (mapped) return isPrivateIPv4(mapped[1] ?? '');
   return false;
 }
 
@@ -176,7 +176,7 @@ interface WebFetchConfig {
 }
 
 function readConfig(ctx: ToolCtx): WebFetchConfig {
-  const root = (ctx.config as { config?: Record<string, unknown> } | undefined)?.config;
+  const root = ctx.config?.config as Record<string, unknown> | undefined;
   const out: WebFetchConfig = { allowPrivate: false };
   if (!root || typeof root !== 'object') return out;
 
@@ -231,13 +231,14 @@ function clampTimeout(requested: unknown, fallback: number): number {
 
 function charsetOf(contentType: string): string {
   const m = /charset\s*=\s*"?([\w.-]+)"?/i.exec(contentType);
-  return m ? m[1] : 'utf-8';
+  return m?.[1] ?? 'utf-8';
 }
 
 function decodeBody(bytes: Uint8Array, contentType: string): string {
   const charset = charsetOf(contentType);
   try {
-    return new TextDecoder(charset, { fatal: false }).decode(bytes);
+    // Labels come from a response header; TextDecoder rejects unknown ones, caught below.
+    return new TextDecoder(charset as ConstructorParameters<typeof TextDecoder>[0], { fatal: false }).decode(bytes);
   } catch {
     return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   }
@@ -458,14 +459,14 @@ function stripNonContent(html: string): string {
 function extractTitle(html: string): string | null {
   const m = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html);
   if (!m) return null;
-  const title = tidy(collapseSpaces(decodeEntities(m[1]))).replace(/\n+/g, ' ');
+  const title = tidy(collapseSpaces(decodeEntities(m[1] ?? ''))).replace(/\n+/g, ' ');
   return title || null;
 }
 
 /** Extract the contents of `<body>` if present, else the whole document. */
 function extractBody(html: string): string {
   const m = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(html);
-  return m ? m[1] : html;
+  return m?.[1] ?? html;
 }
 
 interface AttrMap {
@@ -477,7 +478,7 @@ function parseAttrs(raw: string): AttrMap {
   const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(raw)) !== null) {
-    const name = m[1].toLowerCase();
+    const name = (m[1] ?? '').toLowerCase();
     const value = m[2] ?? m[3] ?? m[4] ?? '';
     attrs[name] = decodeEntities(value);
   }

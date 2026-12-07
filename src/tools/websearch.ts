@@ -208,7 +208,7 @@ export function filterResults(
 }
 
 function readWebSearchConfig(ctx: ToolCtx): WebSearchConfig {
-  const root = (ctx.config as { config?: Record<string, unknown> } | undefined)?.config;
+  const root = ctx.config?.config as Record<string, unknown> | undefined;
   const raw = root && typeof root === 'object' ? (root as Record<string, unknown>).websearch : undefined;
   if (!raw || typeof raw !== 'object') return {};
   const cfg = raw as Record<string, unknown>;

@@ -113,7 +113,7 @@ function resolveApiKey(cfg: ProviderConfig): string | undefined {
   const raw = cfg.apiKey?.trim();
   if (raw) {
     const m = /^\{env:([^}]+)\}$/.exec(raw);
-    if (m) return process.env[m[1]];
+    if (m) return process.env[m[1] ?? ''];
     return raw;
   }
   return process.env.OPENROUTER_API_KEY ?? process.env.ARGO_OPENROUTER_API_KEY;
@@ -166,13 +166,11 @@ function applyCustomModels(models: ModelInfo[], custom?: Record<string, Partial<
     if (index === -1) {
       out.push({
         id,
-        provider: 'openrouter',
-        context: 0,
-        maxOutput: 0,
-        inputCost: 0,
-        outputCost: 0,
-        capabilities: { tools: true, vision: false, reasoning: false, attachments: false },
-        ...patch,
+        provider: patch.provider ?? 'openrouter',
+        context: patch.context ?? 0,
+        maxOutput: patch.maxOutput ?? 0,
+        inputCost: patch.inputCost ?? 0,
+        outputCost: patch.outputCost ?? 0,
         capabilities: {
           tools: true,
           vision: false,
@@ -180,10 +178,12 @@ function applyCustomModels(models: ModelInfo[], custom?: Record<string, Partial<
           attachments: false,
           ...(patch.capabilities ?? {}),
         },
+        variants: patch.variants,
       });
       continue;
     }
     const base = out[index];
+    if (!base) continue;
     out[index] = {
       ...base,
       ...patch,

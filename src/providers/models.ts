@@ -201,7 +201,8 @@ export function mergeCustom(
       };
       out.push(applyPatch(seed, patch));
     } else {
-      out[index] = applyPatch(out[index], patch);
+      const current = out[index];
+      if (current) out[index] = applyPatch(current, patch);
     }
   }
 

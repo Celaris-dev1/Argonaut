@@ -52,7 +52,7 @@ export class Db {
   exec(sql: string, params?: unknown[]): void {
     try {
       if (params && params.length > 0) {
-        this.db.run(sql, params as never[]);
+        this.db.run(sql, bindings(params));
       } else {
         this.db.exec(sql);
       }
@@ -64,7 +64,7 @@ export class Db {
   /** Return all rows for a query. */
   query<T>(sql: string, params?: unknown[]): T[] {
     try {
-      return this.db.prepare(sql).all(params ?? []) as T[];
+      return this.db.prepare(sql).all(...bindings(params)) as T[];
     } catch (e) {
       throw new ArgoError(DB_ERROR, `query failed: ${sql.slice(0, 80)}`, e);
     }
@@ -73,7 +73,7 @@ export class Db {
   /** Return the first row for a query, or undefined. */
   get<T>(sql: string, params?: unknown[]): T | undefined {
     try {
-      const row = this.db.prepare(sql).get(params ?? []);
+      const row = this.db.prepare(sql).get(...bindings(params));
       return (row === null || row === undefined) ? undefined : (row as T);
     } catch (e) {
       throw new ArgoError(DB_ERROR, `get failed: ${sql.slice(0, 80)}`, e);
@@ -134,4 +134,15 @@ export class Db {
   close(): void {
     this.db.close();
   }
+}
+
+/** A value SQLite can bind as a parameter. */
+type Binding = string | number | bigint | boolean | null | Uint8Array;
+
+/**
+ * Parameters as SQLite binds them. Callers pass JSON-able values; `undefined`
+ * binds as NULL. The cast is the one boundary where unknown values enter SQLite.
+ */
+function bindings(params: unknown[] | undefined): Binding[] {
+  return (params ?? []).map((p): Binding => (p === undefined ? null : (p as Binding)));
 }

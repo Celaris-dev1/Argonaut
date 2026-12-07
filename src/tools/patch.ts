@@ -120,11 +120,11 @@ type OpMarker = { kind: PatchOpKind; path: string };
 function opMarker(line: string): OpMarker | null {
   if (!line.startsWith('*** ')) return null;
   const add = ADD_RE.exec(line);
-  if (add) return { kind: 'add', path: add[1] };
+  if (add) return { kind: 'add', path: add[1] ?? '' };
   const update = UPDATE_RE.exec(line);
-  if (update) return { kind: 'update', path: update[1] };
+  if (update) return { kind: 'update', path: update[1] ?? '' };
   const del = DELETE_RE.exec(line);
-  if (del) return { kind: 'delete', path: del[1] };
+  if (del) return { kind: 'delete', path: del[1] ?? '' };
   return null;
 }
 
@@ -140,7 +140,7 @@ function hunkHeader(line: string): { label?: string } | null {
 
 /** True when `line` is a hunk body line (context / remove / add). */
 function isBodyLine(line: string): boolean {
-  const c = line[0];
+  const c = line.charAt(0);
   return c === ' ' || c === '-' || c === '+';
 }
 
@@ -149,8 +149,8 @@ function isBodyLine(line: string): boolean {
  * blank line is a separator or a blank content/context line.
  */
 function nextNonBlank(lines: string[], from: number): string | null {
-  for (let i = from; i < lines.length; i++) {
-    if (lines[i].trim() !== '') return lines[i];
+  for (const line of lines.slice(from)) {
+    if (line.trim() !== '') return line;
   }
   return null;
 }
@@ -167,21 +167,9 @@ export function parsePatch(patchText: string): ParsedPatch {
   const rawLines = normaliseNewlines(patchText).split('\n');
 
   // Locate the envelope. Leading/trailing blank lines are tolerated.
-  let start = -1;
-  let end = -1;
-  for (let i = 0; i < rawLines.length; i++) {
-    if (rawLines[i].trim() === BEGIN) {
-      start = i;
-      break;
-    }
-  }
+  const start = rawLines.findIndex((l) => l.trim() === BEGIN);
   if (start === -1) fail(`patch: missing "${BEGIN}" marker`);
-  for (let i = rawLines.length - 1; i > start; i--) {
-    if (rawLines[i].trim() === END) {
-      end = i;
-      break;
-    }
-  }
+  const end = rawLines.findLastIndex((l, i) => i > start && l.trim() === END);
   if (end === -1) fail(`patch: missing "${END}" marker`);
 
   const body = rawLines.slice(start + 1, end);
@@ -192,7 +180,7 @@ export function parsePatch(patchText: string): ParsedPatch {
 
   let i = 0;
   while (i < body.length) {
-    const line = body[i];
+    const line = body[i]!;
 
     if (line.trim() === '') {
       i++;
@@ -213,7 +201,7 @@ export function parsePatch(patchText: string): ParsedPatch {
       i++;
       const contentLines: string[] = [];
       while (i < body.length) {
-        const next = body[i];
+        const next = body[i]!;
         if (opMarker(next)) break;
         if (next.trim() === '') {
           // Blank line: content only if more "+" lines follow, else separator.
@@ -254,7 +242,7 @@ export function parsePatch(patchText: string): ParsedPatch {
     };
 
     while (i < body.length) {
-      const next = body[i];
+      const next = body[i]!;
       if (opMarker(next)) break;
 
       const header = hunkHeader(next);
@@ -352,7 +340,8 @@ export function applyHunks(path: string, text: string, hunks: PatchHunk[]): stri
   const hadTrailingNewline = endsWithNewline(normalised);
 
   for (let i = 0; i < hunks.length; i++) {
-    lines = applyHunk(path, lines, hunks[i], i);
+    const hunk = hunks[i];
+    if (hunk) lines = applyHunk(path, lines, hunk, i);
   }
 
   if (lines.length === 0) return '';
@@ -448,6 +437,7 @@ function commit(writes: PlannedWrite[]): void {
     // Roll back in reverse order.
     for (let i = done.length - 1; i >= 0; i--) {
       const w = done[i];
+      if (!w) continue;
       try {
         if (w.original === null) {
           rmSync(w.abs, { force: true });
@@ -469,6 +459,7 @@ function summarise(writes: PlannedWrite[], ops: PatchOp[]): string {
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     const w = writes[i];
+    if (!op || !w) continue;
     if (op.kind === 'add') {
       const count = splitLines(w.next ?? '').length;
       lines.push(`A ${op.path} (+${count})`);

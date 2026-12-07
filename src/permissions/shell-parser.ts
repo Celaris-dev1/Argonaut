@@ -55,8 +55,8 @@ function readHeredocDelim(s: string, i: number): { delim: string; next: number }
   }
   let j = i;
   let d = '';
-  while (j < s.length && !/[\s;&|()<>]/.test(s[j])) {
-    d += s[j];
+  while (j < s.length && !/[\s;&|()<>]/.test(s.charAt(j))) {
+    d += s.charAt(j);
     j += 1;
   }
   return { delim: d, next: j };
@@ -358,9 +358,10 @@ const DURATION_RE = /^\d+(?:\.\d+)?[smhd]?$/i;
 function stripWrappers(words: string[]): { argv: string[]; env?: Record<string, string> } {
   const env: Record<string, string> = {};
   let i = 0;
+  const wordAt = (k: number): string => words[k] ?? '';
 
   while (i < words.length) {
-    const w = words[i];
+    const w = wordAt(i);
     if (ASSIGN_RE.test(w)) {
       const eq = w.indexOf('=');
       env[w.slice(0, eq)] = w.slice(eq + 1);
@@ -370,8 +371,8 @@ function stripWrappers(words: string[]): { argv: string[]; env?: Record<string, 
     if (w === 'env') {
       i += 1;
       // skip env's own flags (-i, -u NAME, --ignore-environment, ...)
-      while (i < words.length && words[i].startsWith('-')) {
-        if (words[i] === '-u' || words[i] === '--unset') i += 1;
+      while (i < words.length && wordAt(i).startsWith('-')) {
+        if (wordAt(i) === '-u' || wordAt(i) === '--unset') i += 1;
         i += 1;
       }
       continue;
@@ -382,18 +383,18 @@ function stripWrappers(words: string[]): { argv: string[]; env?: Record<string, 
     }
     if (w === 'nice') {
       i += 1;
-      if (words[i] === '-n' || words[i] === '--adjustment') i += 2;
-      else while (i < words.length && /^-\d+$/.test(words[i])) i += 1;
+      if (wordAt(i) === '-n' || wordAt(i) === '--adjustment') i += 2;
+      else while (i < words.length && /^-\d+$/.test(wordAt(i))) i += 1;
       continue;
     }
     if (w === 'timeout') {
       i += 1;
-      while (i < words.length && words[i].startsWith('-')) {
+      while (i < words.length && wordAt(i).startsWith('-')) {
         // `-k SECONDS` / `-s SIGNAL` take a value; other flags do not.
-        if (words[i] === '-k' || words[i] === '-s') i += 1;
+        if (wordAt(i) === '-k' || wordAt(i) === '-s') i += 1;
         i += 1;
       }
-      if (i < words.length && DURATION_RE.test(words[i])) i += 1;
+      if (i < words.length && DURATION_RE.test(wordAt(i))) i += 1;
       continue;
     }
     break;

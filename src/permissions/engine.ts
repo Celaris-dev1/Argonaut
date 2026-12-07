@@ -80,7 +80,7 @@ function globBody(glob: string): string {
   let re = '';
   let i = 0;
   while (i < glob.length) {
-    const c = glob[i];
+    const c = glob.charAt(i);
     if (c === '*') {
       if (glob[i + 1] === '*') {
         // `**` — crosses segment boundaries. `**/` also matches zero segments.
@@ -201,14 +201,15 @@ function toAbs(target: string, cwd: string): string {
 function matchStructuredPattern(pattern: string, action: string, target: string): boolean {
   const m = /^(\w+)\((.*)\)$/.exec(pattern.trim());
   if (!m) return false;
-  const [, patAction, patBody] = m;
+  const patAction = m[1] ?? '';
+  const patBody = m[2] ?? '';
   if (patAction !== action) return false;
 
   if (action === 'webfetch') {
     // webfetch(domain:example.com) or webfetch(domain:*.example.com)
     const dm = /^domain:(.+)$/.exec(patBody);
     if (!dm) return pattern === `webfetch(${target})`;
-    const domainPat = dm[1];
+    const domainPat = dm[1] ?? '';
     // extract hostname from target URL
     let host = target;
     try {
