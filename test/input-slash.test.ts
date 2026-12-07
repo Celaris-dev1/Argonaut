@@ -25,7 +25,7 @@ class FakeBuf {
   text(x: number, y: number, s: string): void {
     const prev = this.lines.get(y) ?? '';
     const arr = prev.split('');
-    for (let i = 0; i < s.length; i++) arr[x + i] = s[i];
+    for (let i = 0; i < s.length; i++) arr[x + i] = s.charAt(i);
     this.lines.set(y, arr.map((c) => c ?? ' ').join(''));
   }
   fill(x: number, y: number, w: number, _h: number, ch: string): void {
@@ -163,7 +163,7 @@ describe('SlashComplete', () => {
     sc.update('/m');
     const buf = new FakeBuf();
     sc.render(buf, 0, 0, { fg: 'ansi7' }, { fg: 'ansi8' });
-    const first = sc.items()[sc.selectedIndex()].name;
+    const first = sc.items()[sc.selectedIndex()]!.name;
     const line0 = buf.lines.get(0)!;
     expect(line0.startsWith(`› /${first}`)).toBe(true);
     expect(line0.length).toBeLessThanOrEqual(30);

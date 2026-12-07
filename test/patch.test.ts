@@ -76,9 +76,9 @@ describe('parsePatch', () => {
   test('parses an add op', () => {
     const { ops } = parsePatch(`${BEGIN}\n*** Add File: a.txt\n+hello\n+world\n${END}`);
     expect(ops).toHaveLength(1);
-    expect(ops[0].kind).toBe('add');
-    expect(ops[0].path).toBe('a.txt');
-    expect(ops[0].content).toBe('hello\nworld\n');
+    expect(ops[0]!.kind).toBe('add');
+    expect(ops[0]!.path).toBe('a.txt');
+    expect(ops[0]!.content).toBe('hello\nworld\n');
   });
 
   test('parses a delete op', () => {
@@ -99,12 +99,12 @@ describe('parsePatch', () => {
     ].join('\n');
     const { ops } = parsePatch(patch);
     expect(ops).toHaveLength(1);
-    const op = ops[0];
+    const op = ops[0]!;
     expect(op.kind).toBe('update');
     expect(op.hunks).toHaveLength(1);
-    expect(op.hunks![0].label).toBe('function add');
-    expect(op.hunks![0].before).toEqual(['const a = 1;', 'return a * b;']);
-    expect(op.hunks![0].after).toEqual(['const a = 1;', 'return a + b;']);
+    expect(op.hunks![0]!.label).toBe('function add');
+    expect(op.hunks![0]!.before).toEqual(['const a = 1;', 'return a * b;']);
+    expect(op.hunks![0]!.after).toEqual(['const a = 1;', 'return a + b;']);
   });
 
   test('parses multiple hunks in one update', () => {
@@ -120,9 +120,9 @@ describe('parsePatch', () => {
       END,
     ].join('\n');
     const { ops } = parsePatch(patch);
-    expect(ops[0].hunks).toHaveLength(2);
-    expect(ops[0].hunks![0].before).toEqual(['one']);
-    expect(ops[0].hunks![1].before).toEqual(['two']);
+    expect(ops[0]!.hunks).toHaveLength(2);
+    expect(ops[0]!.hunks![0]!.before).toEqual(['one']);
+    expect(ops[0]!.hunks![1]!.before).toEqual(['two']);
   });
 
   test('parses several ops in one document', () => {
@@ -149,12 +149,12 @@ describe('parsePatch', () => {
 
   test('normalises CRLF line endings', () => {
     const { ops } = parsePatch(`${BEGIN}\r\n*** Add File: a.txt\r\n+x\r\n${END}\r\n`);
-    expect(ops[0].content).toBe('x\n');
+    expect(ops[0]!.content).toBe('x\n');
   });
 
   test('keeps blank lines inside an Add block', () => {
     const { ops } = parsePatch(`${BEGIN}\n*** Add File: a.txt\n+one\n+\n+three\n${END}`);
-    expect(ops[0].content).toBe('one\n\nthree\n');
+    expect(ops[0]!.content).toBe('one\n\nthree\n');
   });
 
   test('rejects a missing Begin marker', () => {

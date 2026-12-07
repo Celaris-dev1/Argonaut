@@ -35,7 +35,7 @@ function session(overrides: Partial<SessionMeta> = {}): SessionMeta {
 }
 
 function agent(overrides: Partial<ResolvedAgent> = {}): ResolvedAgent {
-  return { name: 'build', mode: 'primary', ...overrides };
+  return { name: 'build', mode: 'primary', source: 'builtin', ...overrides };
 }
 
 function cfg(overrides: Partial<LoadedConfig['config']> = {}): LoadedConfig {

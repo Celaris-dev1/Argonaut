@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import type { ModelInfo } from '../src/core/types';
 import {
   ModelPickerDialog,
   fuzzyScore,
   modelSpec,
   type CellBuffer,
-  type ModelInfo,
+
   type Style,
 } from '../src/tui/dialogs/model.ts';
 
@@ -42,7 +43,7 @@ class FakeBuf implements CellBuffer {
   }
   set(x: number, y: number, ch: string, style?: Style) {
     if (x < 0 || y < 0 || x >= this.cols || y >= this.rows) return;
-    this.cells[y][x] = { ch, style: style ?? {} };
+    this.cells[y]![x] = { ch, style: style ?? {} };
   }
   text(x: number, y: number, s: string, style?: Style) {
     for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i]!, style);
@@ -54,7 +55,7 @@ class FakeBuf implements CellBuffer {
     this.fill(0, 0, this.cols, this.rows, ' ', style);
   }
   line(y: number): string {
-    return this.cells[y].map((c) => c.ch).join('').trimEnd();
+    return this.cells[y]!.map((c) => c.ch).join('').trimEnd();
   }
 }
 

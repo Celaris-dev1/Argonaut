@@ -258,8 +258,8 @@ describe('startDeviceFlow', () => {
   test('sends client_id, scope and extra params', async () => {
     const t = new ScriptedTransport([authResponse()]);
     await startDeviceFlow({ ...CFG, extraParams: { audience: 'api' } }, t, noopSignal());
-    expect(t.calls[0].url).toBe(CFG.deviceAuthorizationUrl);
-    expect(t.calls[0].form).toEqual({ client_id: 'client-123', audience: 'api', scope: 'read write' });
+    expect(t.calls[0]!.url).toBe(CFG.deviceAuthorizationUrl);
+    expect(t.calls[0]!.form).toEqual({ client_id: 'client-123', audience: 'api', scope: 'read write' });
   });
 
   test('accepts the legacy verification_url field', async () => {
@@ -320,8 +320,8 @@ describe('pollForToken', () => {
   test('sends the correct grant_type and device_code', async () => {
     const t = new ScriptedTransport([tokenResponse()]);
     await pollForToken(CFG, t, auth, noopSignal(), { interval: 0.001 });
-    expect(t.calls[0].url).toBe(CFG.tokenUrl);
-    expect(t.calls[0].form).toEqual({
+    expect(t.calls[0]!.url).toBe(CFG.tokenUrl);
+    expect(t.calls[0]!.form).toEqual({
       client_id: 'client-123',
       device_code: 'dev-abc',
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',

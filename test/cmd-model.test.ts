@@ -30,7 +30,7 @@ interface Recorded {
   compactFocus?: string | undefined;
 }
 
-function makeClient(record: Recorded, stateOverrides: Partial<ReturnType<fakeState>> = {}) {
+function makeClient(record: Recorded, stateOverrides: Partial<ReturnType<typeof fakeState>> = {}) {
   const client = {
     setModel(spec: string) {
       record.model = spec;
@@ -266,7 +266,7 @@ test('commands emit toasts when the app supports them', async () => {
   const { ctx, toasts } = makeCtx(makeClient(makeClientRecord()));
   await modelCommand.run('openai/gpt-5', ctx);
   expect(toasts).toHaveLength(1);
-  expect(toasts[0].kind).toBe('info');
+  expect(toasts[0]!.kind).toBe('info');
 });
 
 test('commands work when app has no toast (headless)', async () => {

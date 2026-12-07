@@ -78,7 +78,7 @@ describe('plan_enter', () => {
 
     expect(plans).toEqual([{ sessionId, plan: 'Step 1: read\nStep 2: edit' }]);
     expect(events.map((e) => e.name)).toEqual(['plan.enter']);
-    expect(events[0].payload).toMatchObject({ sessionId, mode: 'plan', previousMode: 'ask' });
+    expect(events[0]!.payload).toMatchObject({ sessionId, mode: 'plan', previousMode: 'ask' });
 
     planStore.clear(sessionId);
   });
@@ -155,7 +155,7 @@ describe('plan_exit', () => {
       { sessionId, plan: 'final plan' },
     ]);
     expect(events.map((e) => e.name)).toEqual(['plan.enter', 'plan.exit']);
-    expect(events[1].payload).toMatchObject({ sessionId, mode: 'ask' });
+    expect(events[1]!.payload).toMatchObject({ sessionId, mode: 'ask' });
 
     planStore.clear(sessionId);
   });

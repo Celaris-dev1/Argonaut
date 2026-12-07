@@ -99,7 +99,7 @@ describe('PermissionDialog', () => {
   });
 
   test('reject with feedback collects text and passes it to callback', async () => {
-    let got: { r: PermissionReply; fb?: string } | null = null;
+    let got = null as { r: PermissionReply; fb?: string } | null;
     const d = new PermissionDialog(makeReq(), (r, fb) => {
       got = { r, fb };
     });
@@ -112,7 +112,7 @@ describe('PermissionDialog', () => {
   });
 
   test('esc rejects without feedback', async () => {
-    let got: { r: PermissionReply; fb?: string } | null = null;
+    let got = null as { r: PermissionReply; fb?: string } | null;
     const d = new PermissionDialog(makeReq(), (r, fb) => {
       got = { r, fb };
     });

@@ -438,7 +438,7 @@ describe('OutputWriter — stream-json format', () => {
     const types = events.map((e) => e.type);
     expect(types).toEqual(['system', 'assistant', 'tool_use', 'tool_result', 'result']);
 
-    const assistant = events[1];
+    const assistant = events[1]!;
     expect(assistant.session_id).toBe(SESSION);
     expect((assistant.message as any).role).toBe('assistant');
     expect((assistant.message as any).parts).toHaveLength(1);
@@ -463,7 +463,7 @@ describe('OutputWriter — stream-json format', () => {
       duration_ms: 7,
     });
 
-    const result = events[4];
+    const result = events[4]!;
     expect(result).toMatchObject({
       type: 'result',
       subtype: 'success',
@@ -491,7 +491,7 @@ describe('OutputWriter — stream-json format', () => {
 
     const events = jsonLines();
     expect(events.map((e) => e.type)).toEqual(['system', 'user']);
-    expect((events[1].message as any).parts[0]).toEqual(textPart('fix the bug'));
+    expect((events[1]!.message as any).parts[0]).toEqual(textPart('fix the bug'));
   });
 
   test('emits api_retry for loop.retry', () => {
@@ -592,9 +592,9 @@ describe('OutputWriter — stream-json format', () => {
 
     const deltas = jsonLines().filter((e) => e.type === 'stream_event');
     expect(deltas).toHaveLength(3);
-    expect((deltas[0].event as any).delta).toEqual({ type: 'text_delta', text: 'Hel' });
-    expect((deltas[1].event as any).delta).toEqual({ type: 'text_delta', text: 'lo' });
-    expect((deltas[2].event as any).delta).toEqual({ type: 'thinking_delta', thinking: 'think' });
+    expect((deltas[0]!.event as any).delta).toEqual({ type: 'text_delta', text: 'Hel' });
+    expect((deltas[1]!.event as any).delta).toEqual({ type: 'text_delta', text: 'lo' });
+    expect((deltas[2]!.event as any).delta).toEqual({ type: 'thinking_delta', thinking: 'think' });
   });
 
   test('every line is independently parseable JSON (NDJSON)', () => {
@@ -645,7 +645,7 @@ describe('OutputWriter — lifecycle', () => {
 
     const toolUses = jsonLines().filter((e) => e.type === 'tool_use');
     expect(toolUses).toHaveLength(1);
-    expect(toolUses[0].id).toBe('tool_y');
+    expect(toolUses[0]!.id).toBe('tool_y');
   });
 
   test('final() is idempotent', () => {

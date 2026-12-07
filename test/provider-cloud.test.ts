@@ -172,12 +172,12 @@ describe('BedrockProvider', () => {
     const deltas = await drain(p.stream(req()));
 
     expect(http.calls).toHaveLength(1);
-    const call = http.calls[0];
+    const call = http.calls[0]!;
     expect(call.url).toBe(
       'https://bedrock-runtime.eu-west-1.amazonaws.com/model/anthropic.claude-sonnet-4-20250514-v1%3A0/invoke-with-response-stream',
     );
-    expect(call.headers['authorization']).toStartWith('AWS4-HMAC-SHA256 Credential=AKID/');
-    expect(call.headers['authorization']).toContain('/eu-west-1/bedrock/aws4_request');
+    expect(call.headers['authorization']!).toStartWith('AWS4-HMAC-SHA256 Credential=AKID/');
+    expect(call.headers['authorization']!).toContain('/eu-west-1/bedrock/aws4_request');
     expect((call.body as any).anthropic_version).toBe('bedrock-2023-05-31');
     expect((call.body as any).messages[0].content[0]).toEqual({ type: 'text', text: 'hi' });
 
@@ -203,7 +203,7 @@ describe('BedrockProvider', () => {
     await keychain.set('bedrock', 'secretAccessKey', 'SEC');
     const p = new BedrockProvider({}, ctxWith(http));
     await drain(p.stream(req()));
-    expect(http.calls[0].headers['authorization']).toContain('Credential=KID/');
+    expect(http.calls[0]!.headers['authorization']).toContain('Credential=KID/');
   });
 
   test('throws provider.auth without credentials', async () => {
@@ -246,10 +246,10 @@ describe('VertexProvider', () => {
     );
     const deltas = await drain(p.stream(req({ model: 'claude-sonnet-4@20250514' })));
 
-    expect(http.calls[0].url).toBe(
+    expect(http.calls[0]!.url).toBe(
       'https://europe-west4-aiplatform.googleapis.com/v1/projects/proj/locations/europe-west4/publishers/anthropic/models/claude-sonnet-4%4020250514:streamRawPredict',
     );
-    expect(http.calls[0].headers['authorization']).toBe('Bearer ya29.token');
+    expect(http.calls[0]!.headers['authorization']).toBe('Bearer ya29.token');
     expect(deltas.at(-1)!.type).toBe('done');
   });
 
@@ -257,7 +257,7 @@ describe('VertexProvider', () => {
     const http = new FakeHttp(anthropicSse);
     const p = new VertexProvider({ apiKey: 't' }, ctxWith(http));
     await drain(p.stream(req({ effort: 'high' })));
-    expect((http.calls[0].body as any).thinking).toEqual({
+    expect((http.calls[0]!.body as any).thinking).toEqual({
       type: 'enabled',
       budget_tokens: 16384,
     });
@@ -283,11 +283,11 @@ describe('AzureProvider', () => {
     );
     const deltas = await drain(p.stream(req({ model: 'gpt-4o-mini' })));
 
-    expect(http.calls[0].url).toBe(
+    expect(http.calls[0]!.url).toBe(
       'https://res.openai.azure.com/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-06-01',
     );
-    expect(http.calls[0].headers['api-key']).toBe('azkey');
-    expect((http.calls[0].body as any).messages[0]).toEqual({ role: 'system', content: 'be nice' });
+    expect(http.calls[0]!.headers['api-key']).toBe('azkey');
+    expect((http.calls[0]!.body as any).messages[0]).toEqual({ role: 'system', content: 'be nice' });
 
     expect(deltas.find((d) => d.type === 'text')!.text).toBe('Hi');
     const json = deltas.filter((d) => d.type === 'tool_call_delta').map((d) => d.inputDelta).join('');

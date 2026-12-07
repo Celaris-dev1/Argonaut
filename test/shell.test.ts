@@ -23,7 +23,7 @@ if (!(await exists('../src/core/errors'))) {
       constructor(
         public code: string,
         message: string,
-        public cause?: unknown,
+        public override cause?: unknown,
       ) {
         super(message);
         this.name = 'ArgoError';
@@ -172,7 +172,7 @@ describe('shell tool metadata', () => {
     expect(shellTool.name).toBe('shell');
     expect(shellTool.isReadOnly).toBe(false);
     expect(shellTool.schema.required).toEqual(['command', 'description']);
-    expect(Object.keys(shellTool.schema.properties).sort()).toEqual([
+    expect(Object.keys(shellTool.schema.properties as Record<string, unknown>).sort()).toEqual([
       'background',
       'command',
       'description',
@@ -376,8 +376,8 @@ describe('permissions', () => {
     const { ctx, calls } = makeCtx({ cwd: dir });
     await shellTool.execute({ command: 'echo hi', description: 'x' }, ctx);
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls[0].action).toBe('shell');
-    expect(calls[0].toolName).toBe('shell');
+    expect(calls[0]!.action).toBe('shell');
+    expect(calls[0]!.toolName).toBe('shell');
   });
 
   test('a deny decision throws PermissionDenied and never runs the command', async () => {

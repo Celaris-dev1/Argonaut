@@ -139,7 +139,7 @@ describe('tui-snapshots', () => {
     for (const { name, fn } of screens) {
       const rendered = captureSnapshots(name, fn);
       for (const size of SIZES) {
-        const diff = verifySnapshot(name, size.name, rendered[size.name]);
+        const diff = verifySnapshot(name, size.name, rendered[size.name] ?? '');
         expect(diff).toBeNull();
       }
     }

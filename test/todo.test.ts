@@ -168,8 +168,8 @@ describe('TodoState persistence', () => {
     expect(await state.get('ses_db')).toEqual(sample);
 
     // Replacement, not append.
-    await state.set('ses_db', [sample[0]]);
-    expect(await state.get('ses_db')).toEqual([sample[0]]);
+    await state.set('ses_db', [sample[0]!]);
+    expect(await state.get('ses_db')).toEqual([sample[0]!]);
 
     const rows = db.query<{ idx: number }>('SELECT idx FROM todos WHERE session_id = ?', ['ses_db']);
     expect(rows.map((r) => r.idx)).toEqual([0]);
@@ -179,8 +179,8 @@ describe('TodoState persistence', () => {
     const state = new TodoState();
     await state.set('ses_copy', sample);
     const first = await state.get('ses_copy');
-    first[0].content = 'mutated';
-    expect((await state.get('ses_copy'))[0].content).toBe('Read the failing test');
+    first[0]!.content = 'mutated';
+    expect((await state.get('ses_copy'))[0]!.content).toBe('Read the failing test');
   });
 });
 
@@ -195,7 +195,7 @@ describe('parseTodoItems', () => {
 
   test('defaults activeForm to content', () => {
     const parsed = parseTodoItems([{ content: 'Do it', status: 'pending' }]);
-    expect(parsed[0].activeForm).toBe('Do it');
+    expect(parsed[0]!.activeForm).toBe('Do it');
   });
 
   test('rejects a non-array', () => {

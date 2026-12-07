@@ -70,7 +70,7 @@ describe("encodeImage", () => {
     expect(out!.endsWith("\x1b\\")).toBe(true);
     // payload is base64 of the data
     const m = out!.match(/;([A-Za-z0-9+/=]*)\x1b\\/)!;
-    expect(atob(m[1])).toBe(String.fromCharCode(0x89, 0x89, 0x89));
+    expect(atob(m[1] ?? '')).toBe(String.fromCharCode(0x89, 0x89, 0x89));
   });
 
   test("kitty: large payloads are chunked with m=1 continuation", () => {

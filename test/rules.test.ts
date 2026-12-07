@@ -74,9 +74,9 @@ describe("parseRuleFile", () => {
       ".argonaut/rules/ts.md"
     );
     expect(rules).toHaveLength(1);
-    expect(rules[0].paths).toEqual(["src/**"]);
-    expect(rules[0].body).toBe("Always use bun:test.");
-    expect(rules[0].file).toBe(".argonaut/rules/ts.md");
+    expect(rules[0]!.paths).toEqual(["src/**"]);
+    expect(rules[0]!.body).toBe("Always use bun:test.");
+    expect(rules[0]!.file).toBe(".argonaut/rules/ts.md");
   });
 
   test("empty body yields no rules", () => {
@@ -91,8 +91,8 @@ describe("loadRules", () => {
     writeRule("notes.txt", "ignored");
     return loadRules(dir).then((rules) => {
       expect(rules.map((r) => r.body)).toEqual(["Global rule A", "Rule B"]);
-      expect(rules[0].paths).toEqual([]);
-      expect(rules[1].paths).toEqual(["src/**"]);
+      expect(rules[0]!.paths).toEqual([]);
+      expect(rules[1]!.paths).toEqual(["src/**"]);
     });
   });
 

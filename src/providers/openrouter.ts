@@ -18,7 +18,7 @@ import type {
   ToolSchema,
 } from './interface.ts';
 import type { ProviderConfig } from '../config/schema.ts';
-import type { HttpClient } from '../lib/http.ts';
+import type { HttpTransport } from '../lib/http.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -371,7 +371,7 @@ export class OpenRouterProvider implements Provider {
   private readonly extraHeaders: Record<string, string>;
   private readonly extraBody: Record<string, unknown>;
   private readonly customModels?: Record<string, Partial<ModelInfo>>;
-  private readonly http?: HttpClient;
+  private readonly http?: HttpTransport;
   private readonly ctx?: ProviderCtx;
   private catalog: ModelInfo[] | null = null;
 

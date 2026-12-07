@@ -146,7 +146,7 @@ describe('applyJsonSchema', () => {
   test('registers exactly one tool and exposes the schema to providers', () => {
     applyJsonSchema(personSchema, registry);
     expect(registry.list()).toHaveLength(1);
-    const [schema] = registry.schemas();
+    const schema = registry.schemas()[0]!;
     expect(schema.name).toBe('structured_output');
     expect(schema.parameters.required).toEqual(['name', 'role']);
   });

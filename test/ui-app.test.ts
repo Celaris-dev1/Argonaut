@@ -1,6 +1,8 @@
 import { describe, test, expect } from 'bun:test'
 import { App, type AppDeps } from '../src/tui/app'
-import type { Component, Dialog, RenderCtx, KeyEvent } from '../src/tui/app-types'
+import { Component } from '../src/tui/ui/component'
+import type { Dialog, RenderCtx } from '../src/tui/ui/component'
+import type { KeyEvent } from '../src/tui/term/keys'
 
 // ---- stubs -----------------------------------------------------------------
 
@@ -78,13 +80,13 @@ class StubBuffer {
     this.grid = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ' '))
   }
   set(x: number, y: number, ch: string) {
-    if (y >= 0 && y < this.rows && x >= 0 && x < this.cols) this.grid[y][x] = ch
+    if (y >= 0 && y < this.rows && x >= 0 && x < this.cols) this.grid[y]![x] = ch
   }
   fill(x: number, y: number, w: number, h: number, ch: string) {
     for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) this.set(i, j, ch)
   }
   text(x: number, y: number, s: string) {
-    for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i])
+    for (let i = 0; i < s.length; i++) this.set(x + i, y, s.charAt(i))
   }
   clear() {
     for (const row of this.grid) row.fill(' ')
@@ -97,11 +99,11 @@ class StubBuffer {
 function makeDeps(): AppDeps {
   return {
     theme: THEME,
-    createBuffer: (cols, rows) => new StubBuffer(cols, rows),
+    createBuffer: (cols: number, rows: number) => new StubBuffer(cols, rows),
     renderer: {
-      toAnsi: (buf) => (buf as unknown as StubBuffer).serialize(),
+      toAnsi: (buf: unknown) => (buf as StubBuffer).serialize(),
     },
-    parseKeys: (d) => {
+    parseKeys: (d: Uint8Array) => {
       const s = new TextDecoder().decode(d)
       return s.split('').map((ch) =>
         ch === '\r'
@@ -127,30 +129,30 @@ function makeDeps(): AppDeps {
 
 // ---- components -------------------------------------------------------------
 
-class StubComponent implements Component {
-  rect = { x: 0, y: 0, w: 40, h: 10 }
-  visible = true
+class StubComponent extends Component {
+  override rect = { x: 0, y: 0, w: 40, h: 10 }
+  override visible = true
   keys: KeyEvent[] = []
   consumeAll = false
   render(ctx: RenderCtx) {
     ctx.buf.text(0, 0, 'COMP')
   }
-  onKey(e: KeyEvent) {
+  override onKey(e: KeyEvent) {
     this.keys.push(e)
     return this.consumeAll
   }
 }
 
-class StubDialog implements Dialog {
-  rect = { x: 0, y: 0, w: 20, h: 5 }
-  visible = true
+class StubDialog extends Component implements Dialog {
+  override rect = { x: 0, y: 0, w: 20, h: 5 }
+  override visible = true
   keys: KeyEvent[] = []
   consumeAll = true
   closed = false
   render(ctx: RenderCtx) {
     ctx.buf.text(0, 0, 'DIALOG')
   }
-  onKey(e: KeyEvent) {
+  override onKey(e: KeyEvent) {
     this.keys.push(e)
     return this.consumeAll
   }

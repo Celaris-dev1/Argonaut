@@ -7,13 +7,13 @@ import { OpenRouterProvider, factory, OPENROUTER_DEFAULT_BASE_URL } from '../src
 import { BUNDLED_MODELS } from '../src/providers/models';
 import type { Message, Usage } from '../src/core/types';
 import type { PromptRequest, StreamDelta } from '../src/providers/interface';
-import type { HttpClient } from '../src/lib/http';
+import type { HttpTransport } from '../src/lib/http';
 
 // ---------------------------------------------------------------------------
 // Fakes
 // ---------------------------------------------------------------------------
 
-class FakeHttpClient implements HttpClient {
+class FakeHttpClient implements HttpTransport {
   constructor(
     private readonly sseChunks: string[],
     private readonly modelsBody?: unknown,
@@ -39,7 +39,7 @@ class FakeHttpClient implements HttpClient {
   }
 }
 
-const ctx = (http: HttpClient, keychainKey: string | null = null) => ({
+const ctx = (http: HttpTransport, keychainKey: string | null = null) => ({
   http,
   keychain: {
     get: async () => keychainKey,
@@ -115,7 +115,7 @@ describe('openrouter streaming', () => {
 
     const texts = deltas.filter((d) => d.type === 'text').map((d) => d.text).join('');
     expect(texts).toBe('Hello');
-    const done = deltas[deltas.length - 1];
+    const done = deltas[deltas.length - 1]!;
     expect(done.type).toBe('done');
     expect(done.finishReason).toBe('stop');
     const usageDelta = deltas.find((d) => d.type === 'usage');
@@ -145,7 +145,7 @@ describe('openrouter streaming', () => {
     })));
 
     expect(http.postStreamCalls).toHaveLength(1);
-    const { url, init } = http.postStreamCalls[0];
+    const { url, init } = http.postStreamCalls[0]!;
     expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
     expect(init.headers?.['authorization']).toBe('Bearer sk-test');
     expect(init.headers?.['content-type']).toBe('application/json');
@@ -159,8 +159,8 @@ describe('openrouter streaming', () => {
     expect(messages[0]).toEqual({ role: 'system', content: 'be terse' });
     expect(messages[1]).toEqual({ role: 'user', content: 'hello' });
     const tools = body['tools'] as Array<{ type: string; function: { name: string } }>;
-    expect(tools[0].type).toBe('function');
-    expect(tools[0].function.name).toBe('read');
+    expect(tools[0]!.type).toBe('function');
+    expect(tools[0]!.function.name).toBe('read');
   });
 
   test('replays assistant tool calls and tool results in OpenAI shape', async () => {
@@ -187,7 +187,7 @@ describe('openrouter streaming', () => {
       },
     ];
     await collect(p.stream(makeReq({ messages })));
-    const body = http.postStreamCalls[0].init.body as Record<string, unknown>;
+    const body = http.postStreamCalls[0]!.init.body as Record<string, unknown>;
     const sent = body['messages'] as Array<Record<string, unknown>>;
     expect(sent[1]).toEqual({ role: 'user', content: 'fix it' });
     expect(sent[2]).toEqual({
@@ -213,7 +213,7 @@ describe('openrouter streaming', () => {
     expect(deltaParts.map((d) => d.inputDelta).join('')).toBe('{"path":"a.ts"}');
     const end = deltas.find((d) => d.type === 'tool_call_end');
     expect(end?.callId).toBe('call_1');
-    const done = deltas[deltas.length - 1];
+    const done = deltas[deltas.length - 1]!;
     expect(done.type).toBe('done');
     expect(done.finishReason).toBe('tool_calls');
   });
@@ -393,7 +393,7 @@ describe('openrouter auth', () => {
       const http = new FakeHttpClient(['data: [DONE]\n']);
       const p = new OpenRouterProvider({}, ctx(http));
       await collect(p.stream(makeReq()));
-      expect(http.postStreamCalls[0].init.headers?.['authorization']).toBe('Bearer env-key');
+      expect(http.postStreamCalls[0]!.init.headers?.['authorization']).toBe('Bearer env-key');
     } finally {
       delete process.env.OPENROUTER_API_KEY;
     }
@@ -405,7 +405,7 @@ describe('openrouter auth', () => {
       const http = new FakeHttpClient(['data: [DONE]\n']);
       const p = new OpenRouterProvider({ apiKey: '{env:MY_OR_KEY}' }, ctx(http));
       await collect(p.stream(makeReq()));
-      expect(http.postStreamCalls[0].init.headers?.['authorization']).toBe('Bearer expanded-key');
+      expect(http.postStreamCalls[0]!.init.headers?.['authorization']).toBe('Bearer expanded-key');
     } finally {
       delete process.env.MY_OR_KEY;
     }
@@ -415,7 +415,7 @@ describe('openrouter auth', () => {
     const http = new FakeHttpClient(['data: [DONE]\n']);
     const p = new OpenRouterProvider({}, ctx(http, 'keychain-key'));
     await collect(p.stream(makeReq()));
-    expect(http.postStreamCalls[0].init.headers?.['authorization']).toBe('Bearer keychain-key');
+    expect(http.postStreamCalls[0]!.init.headers?.['authorization']).toBe('Bearer keychain-key');
   });
 
   test('custom baseURL and extra headers/body are honored', async () => {
@@ -425,7 +425,7 @@ describe('openrouter auth', () => {
       ctx(http),
     );
     await collect(p.stream(makeReq()));
-    const { url, init } = http.postStreamCalls[0];
+    const { url, init } = http.postStreamCalls[0]!;
     expect(url).toBe('https://proxy.example/v1/chat/completions'); // trailing slash stripped
     expect(init.headers?.['x-custom']).toBe('1');
     expect((init.body as Record<string, unknown>)['temperature']).toBe(0.2);

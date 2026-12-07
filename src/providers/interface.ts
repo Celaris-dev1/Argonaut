@@ -22,7 +22,7 @@ import type {
 } from '../core/types.ts';
 import type { ProviderConfig } from '../config/schema.ts';
 import type { LoadedConfig } from '../config/loader.ts';
-import type { HttpClient } from '../lib/http.ts';
+import type { HttpTransport } from '../lib/http.ts';
 import type { Keychain } from '../core/keychain.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { BUNDLED_MODELS, lookup, mergeCustom } from './models.ts';
@@ -87,7 +87,7 @@ export interface ProviderFactory {
 }
 
 export interface ProviderCtx {
-  http: HttpClient;
+  http: HttpTransport;
   keychain: Keychain;
   config: LoadedConfig;
 }

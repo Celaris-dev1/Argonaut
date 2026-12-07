@@ -246,7 +246,7 @@ describe('domain filtering', () => {
       undefined,
     );
     expect(filtered).toHaveLength(1);
-    expect(filtered[0].title).toBe('a');
+    expect(filtered[0]!.title).toBe('a');
   });
 
   test('empty allow-list means any domain', () => {

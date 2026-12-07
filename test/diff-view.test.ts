@@ -57,7 +57,7 @@ describe('computeDiff — unified', () => {
     const hunks = d.filter((l) => l.kind === 'hunk');
     expect(hunks.length).toBe(1);
     // 3 lines of context on each side of the change at line 5 of 10.
-    expect(hunks[0].text).toBe('@@ -2,7 +2,7 @@');
+    expect(hunks[0]!.text).toBe('@@ -2,7 +2,7 @@');
   });
 
   test('separated changes produce multiple hunks', () => {
@@ -88,8 +88,8 @@ describe('computeDiff — split', () => {
     const addIdx = d.findIndex((l) => l.kind === 'add');
     expect(delIdx).toBeGreaterThanOrEqual(0);
     expect(addIdx).toBe(delIdx + 1);
-    expect(d[delIdx].text).toBe('old line');
-    expect(d[addIdx].text).toBe('new line');
+    expect(d[delIdx]!.text).toBe('old line');
+    expect(d[addIdx]!.text).toBe('new line');
   });
 
   test('split keeps word-level highlighting on paired rows', () => {
@@ -105,10 +105,10 @@ describe('computeDiff — split', () => {
     const d = computeDiff('a\nb\nc', 'a\nB\nc', { split: true, width: 80 });
     const ctx = d.filter((l) => l.kind === 'ctx');
     expect(ctx.length).toBe(2);
-    expect(ctx[0].oldNo).toBe(1);
-    expect(ctx[0].newNo).toBe(1);
-    expect(ctx[1].oldNo).toBe(3);
-    expect(ctx[1].newNo).toBe(3);
+    expect(ctx[0]!.oldNo).toBe(1);
+    expect(ctx[0]!.newNo).toBe(1);
+    expect(ctx[1]!.oldNo).toBe(3);
+    expect(ctx[1]!.newNo).toBe(3);
   });
 
   test('split pure insertion has add without preceding del', () => {
@@ -125,8 +125,8 @@ describe('computeDiff — edge cases', () => {
     expect(add.text).toBe('x');
     expect(add.newNo).toBe(1);
     const ctx = d.filter((l) => l.kind === 'ctx');
-    expect(ctx[0].oldNo).toBe(1);
-    expect(ctx[0].newNo).toBe(2);
+    expect(ctx[0]!.oldNo).toBe(1);
+    expect(ctx[0]!.newNo).toBe(2);
   });
 
   test('unequal delete/insert runs pair as many as possible', () => {
@@ -136,9 +136,9 @@ describe('computeDiff — edge cases', () => {
     expect(dels.map((l) => l.text)).toEqual(['b', 'c']);
     expect(adds.map((l) => l.text)).toEqual(['X', 'Y', 'Z']);
     // first two pairs carry word-level info, the extra add does not
-    expect(dels[0].words).toBeDefined();
-    expect(adds[0].words).toBeDefined();
-    expect(adds[2].words).toBeUndefined();
+    expect(dels[0]!.words).toBeDefined();
+    expect(adds[0]!.words).toBeDefined();
+    expect(adds[2]!.words).toBeUndefined();
   });
 
   test('identical inputs return only context rows with both numbers', () => {

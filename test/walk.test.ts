@@ -112,7 +112,7 @@ describe('walk ignore semantics', () => {
   });
 
   test('limit truncates and reports', async () => {
-    let reason: string | null = null;
+    let reason = null as string | null;
     const got = await rels({ root, limit: 2, onTruncated: (r) => (reason = r) });
     expect(got.length).toBe(2);
     expect(reason).toBe('limit');

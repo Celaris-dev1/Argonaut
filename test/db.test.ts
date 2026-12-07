@@ -17,7 +17,7 @@ afterEach(() => {
 
 describe('Db', () => {
   test('SCHEMA_VERSION matches highest migration', () => {
-    expect(SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1].version);
+    expect(SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]!.version);
   });
 
   test('migrate creates all contract tables and WAL mode', () => {
@@ -62,7 +62,7 @@ describe('Db', () => {
       'SELECT version, name FROM migrations ORDER BY version',
     );
     expect(rows.map((r) => r.version)).toEqual(MIGRATIONS.map((m) => m.version));
-    expect(rows[0].name).toBe('initial-schema');
+    expect(rows[0]!.name).toBe('initial-schema');
     db.close();
   });
 
@@ -80,7 +80,7 @@ describe('Db', () => {
     );
     expect(row?.title).toBe('t');
     expect(db.get('SELECT id FROM sessions WHERE id = ?', ['nope'])).toBeUndefined();
-    expect(db.query('SELECT COUNT(*) AS n FROM sessions')[0].n).toBe(1);
+    expect(db.query<{ n: number }>('SELECT COUNT(*) AS n FROM sessions')[0]!.n).toBe(1);
     db.close();
   });
 

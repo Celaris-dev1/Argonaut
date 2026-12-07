@@ -22,7 +22,7 @@ class FakeBuf {
     for (let r = y; r < y + h; r++) for (let c = x; c < x + w; c++) this.set(c, r, ch, style);
   }
   text(x: number, y: number, s: string, style?: any) {
-    for (let i = 0; i < s.length; i++) this.set(x + i, y, s[i], style);
+    for (let i = 0; i < s.length; i++) this.set(x + i, y, s.charAt(i), style);
   }
   clear(_style?: any) {}
   row(y: number): string {

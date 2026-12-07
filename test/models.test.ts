@@ -50,7 +50,7 @@ describe('BUNDLED_MODELS', () => {
   test('catalog is frozen', () => {
     expect(Object.isFrozen(BUNDLED_MODELS)).toBe(true);
     expect(Object.isFrozen(BUNDLED_MODELS[0])).toBe(true);
-    expect(Object.isFrozen(BUNDLED_MODELS[0].capabilities)).toBe(true);
+    expect(Object.isFrozen(BUNDLED_MODELS[0]!.capabilities)).toBe(true);
   });
 });
 
@@ -148,12 +148,12 @@ describe('mergeCustom', () => {
 
   test('disambiguates by provider when ids collide', () => {
     const colliding: ModelInfo[] = [
-      { ...base[0] },
-      { ...base[0], provider: 'other', context: 777 },
+      { ...base[0]! },
+      { ...base[0]!, provider: 'other', context: 777 },
     ];
     const merged = mergeCustom(colliding, { alpha: { provider: 'other', context: 999 } });
-    expect(merged[0].context).toBe(1000);
-    expect(merged[1].context).toBe(999);
+    expect(merged[0]!.context).toBe(1000);
+    expect(merged[1]!.context).toBe(999);
   });
 
   test('does not mutate the base array or its entries', () => {

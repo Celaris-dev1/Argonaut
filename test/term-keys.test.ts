@@ -9,7 +9,7 @@ function parse(s: string): KeyEvent[] {
 function one(s: string): KeyEvent {
   const evs = parse(s)
   if (evs.length !== 1) throw new Error(`expected 1 event for ${JSON.stringify(s)}, got ${evs.length}: ${JSON.stringify(evs)}`)
-  return evs[0]
+  return evs[0]!
 }
 
 function id(s: string): string {
@@ -250,8 +250,8 @@ describe('KeyParser incremental behavior', () => {
   test('multi-byte UTF-8 char parses as one char event', () => {
     const evs = parse('é')
     expect(evs.length).toBe(1)
-    expect(evs[0].key).toBe('char')
-    expect(evs[0].char).toBe('é')
+    expect(evs[0]!.key).toBe('char')
+    expect(evs[0]!.char).toBe('é')
   })
 
   test('onKey listener receives events', () => {
