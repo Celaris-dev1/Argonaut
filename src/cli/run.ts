@@ -56,6 +56,7 @@ export interface HeadlessDeps {
   ensureDirs(paths: any): Promise<void>;
 
   openDb(path: string): any;
+  configureProviders(cfg: any, env: NodeJS.ProcessEnv): void;
   createSessionStore(db: any): any;
   createSnapshotStore(dataDir: string, workdir: string): any;
   createPermissionEngine(cfg: any, cwd: string): any;
@@ -111,6 +112,8 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     import('./structured'),
     import('../core/loop'),
     import('../providers/interface'),
+    import('../tools/subagent'),
+    import('../providers/setup'),
   ]);
 
   const mod = <T>(i: number): T | undefined =>
@@ -137,7 +140,12 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     resolvePaths: (env) => need<any>(1, 'paths').resolvePaths(env),
     ensureDirs: (p) => need<any>(1, 'paths').ensureDirs(p),
 
-    openDb: (path: string) => new (need<any>(2, 'sqlite-db').Db)(path),
+    openDb: (path: string) => {
+      const db = new (need<any>(2, 'sqlite-db').Db)(path);
+      db.migrate();
+      return db;
+    },
+    configureProviders: (cfg, env) => need<any>(22, 'provider-setup').configureProviders(cfg, env),
     createSessionStore: (db: any) => new (need<any>(3, 'session-store').SessionStore)(db),
     createSnapshotStore: (dataDir: string, workdir: string) =>
       new (need<any>(4, 'snapshot-store').SnapshotStore)(dataDir, workdir),
@@ -145,7 +153,7 @@ async function defaultDeps(): Promise<HeadlessDeps> {
       new (need<any>(5, 'permission-engine').PermissionEngine)(cfg, cwd),
     createPrompter: (mode: PermissionMode) =>
       new (need<any>(6, 'permission-prompt').HeadlessPrompter)(mode),
-    createToolRegistry: () => need<any>(7, 'tool-registry').builtinTools,
+    createToolRegistry: () => need<any>(21, 'subagent-tools').createBuiltinTools(),
     createAgentRegistry: (cfg: any, cwd: string) =>
       new (need<any>(8, 'agents-registry').AgentRegistry)(cfg, cwd),
     createSteering: () => new (need<any>(9, 'steering').SteeringQueue)(),
@@ -153,7 +161,10 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     createOutputWriter: (format, includePartial) =>
       new (need<any>(11, 'output-formats').OutputWriter)(format, includePartial),
 
-    loadInstructions: (cwd, cfg) => need<any>(15, 'instructions-loader').loadInstructions(cwd, cfg),
+    loadInstructions: async (cwd, cfg) => {
+      const bundle = await need<any>(15, 'instructions-loader').loadInstructions({ cwd, config: cfg });
+      return bundle.text ? [bundle.text] : [];
+    },
     loadSkills: (cwd) => need<any>(16, 'skills-loader').loadSkills(cwd),
     loadCommands: (cwd) => need<any>(17, 'commands-loader').loadCommands(cwd),
 
@@ -280,6 +291,7 @@ export async function headlessMain(
       env: deps.env,
     });
     const cfg = loaded.config;
+    deps.configureProviders(loaded, deps.env);
 
     const model = flags.model ?? cfg.model;
     if (!model) {

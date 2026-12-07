@@ -3,7 +3,8 @@
 // stops the UI from starting.
 
 import { readFile } from 'node:fs/promises';
-import { watch, type FSWatcher } from 'node:fs';
+import { watch } from 'node:fs';
+import type { FSWatcher } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { stripJsonc, tuiConfigPath } from './commands/config.ts';

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createLocalClient, type TuiClient } from '../src/tui/client.ts';
+import { createLocalClient } from '../src/tui/client.ts';
+import type { TuiClient } from '../src/tui/client.ts';
 import { registry } from '../src/providers/interface.ts';
-import { FakeProvider, type FakeStep } from '../src/testkit/fake-provider.ts';
+import { FakeProvider } from '../src/testkit/fake-provider.ts';
+import type { FakeStep } from '../src/testkit/fake-provider.ts';
 import type { PermissionRequest } from '../src/permissions/engine.ts';
 
 const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');

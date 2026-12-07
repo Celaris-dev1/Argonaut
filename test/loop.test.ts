@@ -3,14 +3,17 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { runLoop, type LoopOptions } from '../src/core/loop.ts';
-import { EventBus, type EventName } from '../src/core/event-bus.ts';
+import { runLoop } from '../src/core/loop.ts';
+import type { LoopOptions } from '../src/core/loop.ts';
+import { EventBus } from '../src/core/event-bus.ts';
+import type { EventName } from '../src/core/event-bus.ts';
 import { SteeringQueue } from '../src/core/steering.ts';
 import { TurnBudget } from '../src/core/budget.ts';
 import { SnapshotStore } from '../src/core/snapshot.ts';
 import { Db } from '../src/storage/db.ts';
 import { SessionStore } from '../src/storage/sessions.ts';
-import { PermissionEngine, type PermissionRequest } from '../src/permissions/engine.ts';
+import { PermissionEngine } from '../src/permissions/engine.ts';
+import type { PermissionRequest } from '../src/permissions/engine.ts';
 import type { Prompter } from '../src/permissions/prompt.ts';
 import { ToolRegistry } from '../src/tools/interface.ts';
 import { readTool } from '../src/tools/read.ts';
@@ -20,7 +23,8 @@ import type { LoadedConfig } from '../src/config/loader.ts';
 import type { ResolvedAgent } from '../src/core/agents.ts';
 import type { PermissionMode, Message, SessionMeta } from '../src/core/types.ts';
 import type { ResolvedModel } from '../src/providers/interface.ts';
-import { FakeProvider, fakeModel, type FakeStep } from '../src/testkit/fake-provider.ts';
+import { FakeProvider, fakeModel } from '../src/testkit/fake-provider.ts';
+import type { FakeStep } from '../src/testkit/fake-provider.ts';
 
 const HAS_GIT = Bun.which('git') !== null;
 

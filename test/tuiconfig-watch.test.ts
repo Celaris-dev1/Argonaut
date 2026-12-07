@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { watchTuiConfig, type TuiConfig } from '../src/tui/tuiconfig.ts';
+import { watchTuiConfig } from '../src/tui/tuiconfig.ts';
+import type { TuiConfig } from '../src/tui/tuiconfig.ts';
 
 let dir: string;
 let env: NodeJS.ProcessEnv;

@@ -11,7 +11,8 @@ import { Db } from '../src/storage/db.ts';
 import { SessionStore } from '../src/storage/sessions.ts';
 import { ArgoError } from '../src/core/errors.ts';
 import { registry } from '../src/providers/interface.ts';
-import { FakeProvider, type FakeStep } from '../src/testkit/fake-provider.ts';
+import { FakeProvider } from '../src/testkit/fake-provider.ts';
+import type { FakeStep } from '../src/testkit/fake-provider.ts';
 import type { LoadedConfig } from '../src/config/loader.ts';
 
 let dir: string;
