@@ -26,9 +26,10 @@
  */
 
 import type { Dirent } from 'node:fs';
-import { readdir, readFile, stat, watch } from 'node:fs/promises';
+import { watch as fsWatch } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export interface Skill {
   name: string;
@@ -446,31 +447,12 @@ export async function watchSkills(
   const root = resolve(cwd);
   const debounceMs = opts?.debounceMs ?? 100;
   const roots = [...projectSkillDirs(root), ...userSkillDirs(process.env)];
-  // Watching the parents lets us notice a skills root being created later.
-  const candidates = [...new Set([root, ...roots, ...roots.map((r) => join(r, '..'))])];
 
-  const watchers = new Map<string, { close: () => Promise<void> }>();
+  const watchers = new Map<string, { close: () => void }>();
   const listeners = new Set<(skills: Skill[]) => void>();
   let snapshot = await loadSkills(root);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
-
-  const reload = async (): Promise<void> => {
-    if (closed) return;
-    try {
-      snapshot = await loadSkills(root);
-    } catch {
-      return; // keep the previous snapshot on transient fs errors
-    }
-    ensureWatchers();
-    for (const cb of listeners) {
-      try {
-        cb(snapshot);
-      } catch {
-        /* listener errors must not break the watcher */
-      }
-    }
-  };
 
   const schedule = (): void => {
     if (closed) return;
@@ -481,27 +463,39 @@ export async function watchSkills(
     }, debounceMs);
   };
 
-  const ensureWatchers = (): void => {
+  // Attach watchers before reading, so a change made during the read is
+  // caught by the next event instead of being lost.
+  const reload = async (): Promise<void> => {
     if (closed) return;
-    for (const dir of candidates) {
-      if (watchers.has(dir)) continue;
-      // Only attach when the directory exists; retried after each reload.
-      stat(dir)
-        .then((s) => {
-          if (closed || !s.isDirectory() || watchers.has(dir)) return;
-          try {
-            const watcher = watch(dir, { persistent: false }, () => schedule());
-            watcher.on('error', () => {});
-            watchers.set(dir, { close: async () => watcher.close() });
-          } catch {
-            /* racing close/unavailable fs */
-          }
-        })
-        .catch(() => {});
+    await ensureWatchers();
+    try {
+      snapshot = await loadSkills(root);
+    } catch {
+      return; // keep the previous snapshot on transient fs errors
+    }
+    for (const cb of listeners) {
+      try {
+        cb(snapshot);
+      } catch {
+        /* listener errors must not break the watcher */
+      }
     }
   };
 
-  ensureWatchers();
+  const ensureWatchers = async (): Promise<void> => {
+    for (const [dir, recursive] of await watchTargets(roots)) {
+      if (closed || watchers.has(dir)) continue;
+      try {
+        const w = fsWatch(dir, { persistent: false, recursive }, () => schedule());
+        w.on('error', () => {});
+        watchers.set(dir, { close: () => w.close() });
+      } catch {
+        /* directory vanished or the platform cannot watch it; retried on reload */
+      }
+    }
+  };
+
+  await ensureWatchers();
 
   return {
     current: () => snapshot,
@@ -516,8 +510,35 @@ export async function watchSkills(
         timer = null;
       }
       listeners.clear();
-      await Promise.allSettled([...watchers.values()].map((w) => w.close()));
+      for (const w of watchers.values()) w.close();
       watchers.clear();
     },
   };
+}
+
+/**
+ * What to watch for each skills root: the root itself (recursively) when it
+ * exists, otherwise its deepest existing ancestor (non-recursively) so that the
+ * creation of the next path component is noticed. Maps dir -> recursive.
+ */
+async function watchTargets(roots: string[]): Promise<Map<string, boolean>> {
+  const targets = new Map<string, boolean>();
+  for (const r of roots) {
+    let dir = r;
+    while (!(await isDirectory(dir))) {
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    targets.set(dir, (targets.get(dir) ?? false) || dir === r);
+  }
+  return targets;
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
 }
