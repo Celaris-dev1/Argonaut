@@ -64,9 +64,9 @@ export async function loadInstructions(opts: {
   cwd: string;
   config: LoadedConfig;
 }): Promise<InstructionBundle> {
-  const docs = await collect(resolve(opts.cwd), resolve(opts.cwd), opts.config, []);
+  // `collect` records every document it reads, imports included, in `files`.
   const files: string[] = [];
-  for (const doc of docs) if (doc.file !== null) files.push(doc.file);
+  const docs = await collect(resolve(opts.cwd), resolve(opts.cwd), opts.config, files);
   const text = docs.map((d) => d.body).join('\n\n');
   return { text, files };
 }
@@ -238,12 +238,18 @@ async function readDocument(
     return null;
   }
   if (raw.length > MAX_DOC_BYTES) raw = raw.slice(0, MAX_DOC_BYTES);
+  // Reserve the parent's slot before its imports so the file list reads
+  // parent-first; the slot is released below when the document is empty.
+  const slot = files.length;
+  files.push(abs);
 
   const cleaned = stripHtmlComments(raw);
   const expanded = await expandImports(cleaned, dirname(abs), seen, files, hops);
   const trimmed = expanded.trim();
-  if (trimmed.length === 0) return null;
-  files.push(abs);
+  if (trimmed.length === 0) {
+    files.splice(slot, 1);
+    return null;
+  }
   return { body: trimmed, file: abs };
 }
 
