@@ -86,6 +86,7 @@ async function runChild(ctx: ToolCtx, child: SessionMeta): Promise<LoopResult> {
     instructions: bundle.text ? [bundle.text] : [],
     skills: [],
     signal: ctx.signal,
+    askUser: ctx.askUser,
   });
 }
 

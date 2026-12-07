@@ -375,7 +375,8 @@ export class PermissionEngine {
       return { effect: 'ask' };
     }
 
-    // Non-file actions.
+    // Non-file actions. Asking the user has no effect of its own, so it never prompts.
+    if (ctx.toolName === 'question') return { effect: 'allow' };
     if (ctx.mode === 'yolo') return { effect: 'allow' };
     if (ctx.mode === 'plan') return { effect: 'deny' };
     return { effect: 'ask' };

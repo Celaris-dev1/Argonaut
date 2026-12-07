@@ -224,6 +224,7 @@ type Queued = QueuedPermission | QueuedQuestion;
 export class PermissionBridge {
   private queue: Queued[] = [];
   private active: DialogHandle | null = null;
+  private activeCallId: string | null = null;
   private unsubs: Array<() => void> = [];
   private readonly getMode: () => PermissionMode;
   private readonly makePermissionDialog: NonNullable<PermissionBridgeOptions['permissionDialog']>;
@@ -253,11 +254,21 @@ export class PermissionBridge {
     // Question requests ride the bus as `question.request` events emitted by
     // the question tool wiring: { sessionId, callId, req }.
     this.unsubs.push(
-      this.opts.bus.on('question.request' as never, (payload: unknown) => {
-        const p = payload as { callId: string; req: QuestionRequest };
-        this.handleQuestionRequest(p.callId, p.req);
+      this.opts.bus.on('question.request', ({ callId, req }) => {
+        this.handleQuestionRequest(callId, req);
       }),
     );
+    this.unsubs.push(
+      this.opts.bus.on('question.cancel', ({ callId }) => {
+        this.cancelQuestion(callId);
+      }),
+    );
+  }
+
+  /** Drop a question the loop abandoned: remove it from the queue, or close it if on screen. */
+  cancelQuestion(callId: string): void {
+    this.queue = this.queue.filter((q) => !(q.kind === 'question' && q.callId === callId));
+    if (this.active !== null && this.activeCallId === callId) this.dismissActive();
   }
 
   /** Unsubscribe from all bus events. */
@@ -310,10 +321,12 @@ export class PermissionBridge {
       });
       this.show(dialog);
     } else {
+      const callId = next.callId;
       const dialog = this.makeQuestionDialog(next.req, (answer) => {
         this.finish(dialog);
-        this.opts.client.answerQuestion(next.callId, answer);
+        this.opts.client.answerQuestion(callId, answer);
       });
+      this.activeCallId = callId;
       this.show(dialog);
     }
   }
@@ -326,6 +339,7 @@ export class PermissionBridge {
   private finish(dialog: DialogHandle): void {
     if (this.active === dialog) {
       this.active = null;
+      this.activeCallId = null;
       this.opts.app.closeDialog();
     }
     // Present whatever queued up while this dialog was open.
@@ -337,6 +351,7 @@ export class PermissionBridge {
     const dialog = this.active;
     if (!dialog) return;
     this.active = null;
+    this.activeCallId = null;
     dialog.dismiss();
     this.opts.app.closeDialog();
     this.pump();

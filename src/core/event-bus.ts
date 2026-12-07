@@ -35,6 +35,10 @@ export interface EventMap {
   'loop.compact': { sessionId: string; phase: 'pre' | 'post'; keptTokens: number };
   'loop.budget': { sessionId: string; spent: number; limit?: number };
   'snapshot.created': { sessionId: string; snapshotId: string };
+  /** A `question` tool question waiting for the user; answered with `answerQuestion(callId)`. */
+  'question.request': { sessionId: string; callId: string; req: { header: string; text: string; options?: string[]; multi?: boolean } };
+  /** The pending question was abandoned (turn interrupted); the UI should drop it. */
+  'question.cancel': { sessionId: string; callId: string };
 }
 
 export type EventName = keyof EventMap;

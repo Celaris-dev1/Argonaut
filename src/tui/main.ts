@@ -369,6 +369,7 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
   // Permission requests from the loop become dialogs; the answers go back to the client.
   const permMod = await tryImport('./permhandler.ts');
   const dialogMod = await tryImport('./dialogs/permission.ts');
+  const questionMod = await tryImport('./dialogs/question.ts');
   const bus = (client as { bus?: { on?: unknown } }).bus;
   const bridge =
     permMod?.PermissionBridge && typeof bus?.on === 'function'
@@ -378,6 +379,9 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
           app,
           permissionDialog: dialogMod?.PermissionDialog
             ? (req: unknown, onReply: unknown) => new dialogMod.PermissionDialog(req, onReply)
+            : undefined,
+          questionDialog: questionMod?.QuestionDialog
+            ? (req: unknown, cb: unknown) => new questionMod.QuestionDialog(req, cb)
             : undefined,
         })
       : null;

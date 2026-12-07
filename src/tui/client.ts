@@ -33,6 +33,10 @@ import { loadInstructions } from '../core/instructions.ts';
 import { runLoop } from '../core/loop.ts';
 import { SnapshotStore } from '../core/snapshot.ts';
 import { UndoStack } from '../core/undo.ts';
+import type {
+  QuestionAnswer as ToolQuestionAnswer,
+  QuestionRequest as ToolQuestionRequest,
+} from '../tools/interface.ts';
 import type { UndoCheckpoint, UndoSessionSource } from '../core/undo.ts';
 import { compactNow } from '../core/compaction.ts';
 import { PermissionEngine } from '../permissions/engine.ts';
@@ -145,6 +149,8 @@ class LocalClient implements TuiClient {
   /** Messages hidden by the rewind in progress; filled by the stack's session source. */
   private rewindRemoved: string[] = [];
   private readonly pendingReplies = new Map<string, Resolver>();
+  /** Questions waiting for the UI, keyed by call id. */
+  private readonly pendingQuestions = new Map<string, (answer: QuestionAnswer) => void>();
   /** Replies that arrived before the loop started waiting for them. */
   private readonly earlyReplies = new Map<string, PermissionReply>();
   private readonly totals = new Map<string, { cost: number; tokens: Usage; contextTokens: number }>();
@@ -287,6 +293,7 @@ class LocalClient implements TuiClient {
         bus: this.bus,
         steering,
         budget: new TurnBudget({}),
+        askUser: this.askUserFor(sessionId, steering.signal),
         effort: this.current.effort,
         instructions: instructions.text ? [instructions.text] : [],
         skills: [],
@@ -452,12 +459,61 @@ class LocalClient implements TuiClient {
     }
   }
 
+  /** Settle a question the UI asked (see `askUser`). Unknown or stale call ids are ignored. */
+  answerQuestion(callId: string, answer: QuestionAnswer): void {
+    const settle = this.pendingQuestions.get(callId);
+    if (!settle) return;
+    this.pendingQuestions.delete(callId);
+    settle(answer);
+  }
+
   /**
-   * Questions have no channel from the loop yet, so tools answer with their default
-   * (the first option). Kept as a no-op so the UI contract stays complete.
+   * The loop's `askUser` for one turn: each question opens a dialog on the UI
+   * and waits for the answer. Interrupting the turn abandons the question.
    */
-  answerQuestion(_callId: string, _answer: QuestionAnswer): void {
-    // intentionally empty; see doc comment
+  private askUserFor(sessionId: string, signal: AbortSignal): (q: ToolQuestionRequest) => Promise<ToolQuestionAnswer> {
+    return async (request) => {
+      const answers: Array<{ header: string; values: string[] }> = [];
+      for (const question of request.questions) {
+        const answer = await this.askOne(sessionId, signal, {
+          header: question.header,
+          text: question.text,
+          options: question.options.map((o) => o.label),
+          multi: question.multi,
+        });
+        const values = [...answer.selected];
+        if (answer.freeText !== undefined && answer.freeText.length > 0) values.push(answer.freeText);
+        answers.push({ header: question.header, values });
+      }
+      return { answers };
+    };
+  }
+
+  private askOne(
+    sessionId: string,
+    signal: AbortSignal,
+    req: QuestionRequest,
+  ): Promise<QuestionAnswer> {
+    const callId = newId('q_');
+    return new Promise<QuestionAnswer>((resolveAnswer, rejectAnswer) => {
+      const abortError = (): ArgoError => new ArgoError(Codes.Abort, 'question aborted');
+      if (signal.aborted) return rejectAnswer(abortError());
+      const onAbort = (): void => {
+        this.pendingQuestions.delete(callId);
+        this.bus.emit('question.cancel', { sessionId, callId });
+        rejectAnswer(abortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.pendingQuestions.set(callId, (answer) => {
+        signal.removeEventListener('abort', onAbort);
+        resolveAnswer(answer);
+      });
+      // Emit after the caller has attached to the promise, so a listener that
+      // interrupts at once cannot leave a rejection unhandled. Skip if already cancelled.
+      queueMicrotask(() => {
+        if (this.pendingQuestions.has(callId)) this.bus.emit('question.request', { sessionId, callId, req });
+      });
+    });
   }
 
   async activeMessages(): Promise<Message[]> {

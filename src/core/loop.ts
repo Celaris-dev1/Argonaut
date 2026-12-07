@@ -38,7 +38,14 @@ import type { TurnBudget } from './budget.ts';
 import type { SessionStore } from '../storage/sessions.ts';
 import type { PermissionEngine, PermissionRequest, PermissionReply } from '../permissions/engine.ts';
 import type { Prompter } from '../permissions/prompt.ts';
-import type { SnapshotLike, Tool, ToolCtx, ToolRegistry } from '../tools/interface.ts';
+import type {
+  QuestionAnswer,
+  QuestionRequest,
+  SnapshotLike,
+  Tool,
+  ToolCtx,
+  ToolRegistry,
+} from '../tools/interface.ts';
 import type { BuiltContext } from './context.ts';
 import type { PromptRequest, ResolvedModel, StreamDelta, ToolSchema } from '../providers/interface.ts';
 import { ArgoError, Codes } from './errors.ts';
@@ -71,6 +78,11 @@ export interface LoopOptions {
   signal?: AbortSignal;
   /** Permission mode for the engine's defaults. Falls back to config, then `ask`. */
   mode?: PermissionMode;
+  /**
+   * Answers the `question` tool. Omitted headless: the tool then picks the first
+   * option of every question.
+   */
+  askUser?(q: QuestionRequest): Promise<QuestionAnswer>;
 }
 
 export interface LoopResult {
@@ -508,6 +520,7 @@ class Loop {
       bus: opts.bus,
       snapshot: opts.snapshot,
       sessions: opts.store,
+      askUser: opts.askUser,
     };
 
     opts.bus.emit('tool.start', { sessionId: opts.session.id, callId: call.id, name: call.name, input: call.input });
