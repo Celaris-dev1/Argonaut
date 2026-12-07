@@ -406,9 +406,9 @@ export class TuiRunLoop {
 
     this.unsubscribers.push(
       bus.on('loop.budget', (e) => {
-        if (!mine(e.sessionId)) return;
-        const limit = typeof e.limit === 'number' ? ` of ${e.limit}` : '';
-        this.host.toast?.(`budget: ${e.spent}${limit}`, 'info');
+        // Only worth a toast when a budget is set; otherwise every step would announce spend.
+        if (!mine(e.sessionId) || typeof e.limit !== 'number') return;
+        this.host.toast?.(`budget: ${e.spent} of ${e.limit}`, 'info');
       }),
     );
   }

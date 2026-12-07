@@ -203,6 +203,12 @@ export class SessionStore {
     return { ...meta, createdAt: now, updatedAt: now, archived: meta.archived === true };
   }
 
+  /** One session by id, or `undefined` when it does not exist. */
+  async get(id: string): Promise<SessionMeta | undefined> {
+    const row = this.db.get<SessionRow>('SELECT * FROM sessions WHERE id = ?', [id]);
+    return row ? toMeta(row) : undefined;
+  }
+
   async list(projectDir: string, opts?: { archived?: boolean }): Promise<SessionMeta[]> {
     const archived = opts?.archived === true ? 1 : 0;
     const rows = this.db.query<SessionRow>(

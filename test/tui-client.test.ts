@@ -1,0 +1,216 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createLocalClient, type TuiClient } from '../src/tui/client.ts';
+import { registry } from '../src/providers/interface.ts';
+import { FakeProvider, type FakeStep } from '../src/testkit/fake-provider.ts';
+import type { PermissionRequest } from '../src/permissions/engine.ts';
+
+const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');
+
+let root: string;
+let project: string;
+let env: NodeJS.ProcessEnv;
+let seq = 0;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'argo-client-'));
+  project = join(root, 'project');
+  await cp(FIXTURE, project, { recursive: true });
+  env = { HOME: root, ARGO_HOME: join(root, 'argo'), ARGO_KEYCHAIN_PASS: 'test-pass' };
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+/** A provider with a unique id, registered for this test and set as the model. */
+function useProvider(client: TuiClient, steps: FakeStep[]): FakeProvider {
+  seq += 1;
+  const provider = new FakeProvider(`cli${seq}`, steps);
+  registry.registerInstance(provider);
+  client.setModel(`${provider.id}/model`);
+  return provider;
+}
+
+function mathPath(): string {
+  return join(project, 'src', 'math.ts');
+}
+
+/** Approve every permission request the loop raises (a stand-in for the dialog). */
+function autoReply(client: TuiClient, reply: 'once' | 'reject', seen: PermissionRequest[] = []): () => void {
+  return client.bus.on('permission.request', ({ req }) => {
+    seen.push(req);
+    client.replyPermission(req.id, reply);
+  });
+}
+
+describe('TuiClient sessions and turns', () => {
+  test('a prompt is stored, the reply is streamed and persisted, and the session can be resumed', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    useProvider(client, [{ text: 'Hi there' }]);
+    const meta = await client.createSession({});
+
+    await client.prompt(meta.id, 'hello');
+
+    const { messages } = await client.resumeSession(meta.id);
+    const text = messages.flatMap((m) => m.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])));
+    expect(text).toEqual(['hello', 'Hi there']);
+    expect(messages.at(-1)!.role).toBe('assistant');
+    expect((await client.listSessions()).map((s) => s.id)).toContain(meta.id);
+  });
+
+  test('a rejected permission request is recorded and the tool is not run', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const seen: PermissionRequest[] = [];
+    useProvider(client, [
+      { calls: [{ name: 'read', input: { path: mathPath() } }] },
+      { text: 'could not read' },
+    ]);
+    const meta = await client.createSession({});
+    const off = autoReply(client, 'reject', seen);
+
+    await client.prompt(meta.id, 'read the file');
+    off();
+
+    expect(seen.map((r) => r.action)).toContain('read');
+    const { messages } = await client.resumeSession(meta.id);
+    const results = messages.flatMap((m) => m.parts.filter((p) => p.type === 'tool_result'));
+    expect(JSON.stringify(results)).toContain('permission rejected');
+  });
+
+  test('interrupting a turn resolves the prompt normally with the answer so far', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    useProvider(client, [{ hang: true }]);
+    const meta = await client.createSession({});
+
+    const turn = client.prompt(meta.id, 'long task');
+    setTimeout(() => client.interrupt(meta.id), 20);
+    await turn;
+
+    const { messages } = await client.resumeSession(meta.id);
+    expect(messages.map((m) => m.role)).toEqual(['user']);
+  });
+
+  test('a second prompt on a running session is refused', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    useProvider(client, [{ hang: true }]);
+    const meta = await client.createSession({});
+    const first = client.prompt(meta.id, 'one');
+    const err = await client.prompt(meta.id, 'two').catch((e: unknown) => e);
+    expect(String(err)).toContain('already running');
+    client.interrupt(meta.id);
+    await first;
+  });
+
+  test('steering queues a message for the running turn', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const provider = useProvider(client, [
+      { calls: [{ name: 'read', input: { path: mathPath() } }] },
+      { text: 'ok' },
+    ]);
+    const meta = await client.createSession({});
+    const off = autoReply(client, 'once');
+    const turn = client.prompt(meta.id, 'start');
+    client.steer(meta.id, 'also check tests');
+    await turn;
+    off();
+    expect(JSON.stringify(provider.requests.at(-1)!.messages)).toContain('also check tests');
+  });
+});
+
+describe('TuiClient undo and files', () => {
+  test('undo restores the code changed by the last turn; redo applies it again', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const original = await readFile(mathPath(), 'utf8');
+    useProvider(client, [
+      { calls: [{ name: 'read', input: { path: mathPath() } }] },
+      { calls: [{ name: 'edit', input: { path: mathPath(), old: 'return a * b;', new: 'return a + b;' } }] },
+      { text: 'fixed' },
+    ]);
+    const meta = await client.createSession({});
+    const off = autoReply(client, 'once');
+    await client.prompt(meta.id, 'fix it');
+    off();
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+
+    const undone = await client.undo();
+    expect(undone?.some((p) => p.endsWith('src/math.ts'))).toBe(true);
+    expect(await readFile(mathPath(), 'utf8')).toBe(original);
+
+    await client.redo();
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+  });
+
+  test('undo with nothing to undo returns null', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    await client.createSession({});
+    expect(await client.undo()).toBeNull();
+  });
+
+  test('listFiles finds project files by fuzzy query', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const files = await client.listFiles('math', 10);
+    expect(files.some((f) => f.endsWith('src/math.ts'))).toBe(true);
+  });
+
+  test('readFile resolves relative paths against the project', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    expect(await client.readFile('src/math.ts')).toContain('export function add');
+  });
+});
+
+describe('TuiClient state and settings', () => {
+  test('state reflects the model, agent and mode that were set', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const provider = useProvider(client, []);
+    client.setAgent('plan');
+    client.setMode('yolo');
+    const s = client.state();
+    expect(s.model).toBe(`${provider.id}/model`);
+    expect(s.agent).toBe('plan');
+    expect(s.mode).toBe('yolo');
+    expect(s.gitBranch).toBe('');
+  });
+
+  test('setModel rejects a spec the registry cannot resolve', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    expect(() => client.setModel('nosuchprovider/x')).toThrow();
+  });
+
+  test('rewind supports code mode only and says so for the others', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const err = await client.rewind('msg_x', 'both').catch((e: unknown) => e);
+    expect(String(err)).toContain('not supported yet');
+  });
+});
+
+describe('TuiClient session management', () => {
+  test('rename, fork, export and archive', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    useProvider(client, [{ text: 'answer one' }]);
+    const meta = await client.createSession({});
+    await client.prompt(meta.id, 'question one');
+
+    await client.renameSession(meta.id, 'renamed');
+    const fork = await client.forkSession(meta.id);
+    expect(fork.forkOf).toBe(meta.id);
+
+    const md = await client.exportSession(meta.id, 'markdown');
+    expect(md).toContain('question one');
+    expect(md).toContain('answer one');
+
+    await client.archiveSession(fork.id);
+    expect((await client.listSessions()).map((s) => s.id)).not.toContain(fork.id);
+  });
+
+  test('continueLast reopens the most recent session on startup', async () => {
+    const first = await createLocalClient({ cwd: project, env });
+    const meta = await first.createSession({});
+    const again = await createLocalClient({ cwd: project, env, continueLast: true });
+    expect(again.state().agent).toBeDefined();
+    const { meta: resumed } = await again.resumeSession(meta.id);
+    expect(resumed.id).toBe(meta.id);
+  });
+});

@@ -482,3 +482,9 @@ export function loadTheme(nameOrPath: string, systemDark?: boolean): Theme {
 export function listThemeNames(): string[] {
   return BUILTIN_THEMES.map((t) => t.name);
 }
+
+/** The built-in theme named by the user's `theme` setting; `argonaut-dark` when unknown. */
+export function themeFor(name?: string): Theme {
+  const hit = BUILTIN_THEMES.find((t) => name !== undefined && (t.name === name || t.name === `argonaut-${name}`));
+  return hit ?? BUILTIN_THEMES[0]!;
+}

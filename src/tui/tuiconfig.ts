@@ -3,6 +3,8 @@
 // stops the UI from starting.
 
 import { readFile } from 'node:fs/promises';
+import { watch, type FSWatcher } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { stripJsonc, tuiConfigPath } from './commands/config.ts';
 
@@ -59,4 +61,52 @@ function pickTuiConfig(raw: unknown): TuiConfig {
     out.keybinds = binds;
   }
   return out;
+}
+
+/** Quiet period after the last change before the file is re-read. */
+const RELOAD_DEBOUNCE_MS = 150;
+
+/**
+ * Re-read tui.jsonc whenever it changes and pass the new config to `onChange`.
+ * A file that fails to parse keeps the previous config. Returns a stop function.
+ *
+ * Watches the containing directory, so a file created after startup is picked up.
+ * If that directory does not exist, nothing is watched and the stop function is a no-op.
+ */
+export function watchTuiConfig(
+  onChange: (cfg: TuiConfig) => void,
+  env: NodeJS.ProcessEnv = process.env,
+): () => void {
+  const path = tuiConfigPath(env);
+  const name = basename(path);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  const reload = (): void => {
+    loadTuiConfig(env).then(
+      (cfg) => {
+        if (!stopped) onChange(cfg);
+      },
+      () => {
+        /* invalid file: keep the config we already have */
+      },
+    );
+  };
+
+  let watcher: FSWatcher | undefined;
+  try {
+    watcher = watch(dirname(path), (_event, changed) => {
+      if (changed !== name || stopped) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(reload, RELOAD_DEBOUNCE_MS);
+    });
+  } catch {
+    watcher = undefined;
+  }
+
+  return () => {
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
+    watcher?.close();
+  };
 }

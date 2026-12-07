@@ -4,7 +4,7 @@
 import type { RawTerm } from './term/raw'
 import type { TermCaps } from './term/caps'
 import type { CellBuffer, Style } from './term/buffer'
-import type { Renderer } from './term/renderer'
+import { Renderer } from './term/renderer'
 import type { KeyEvent } from './term/keys'
 import type { Action } from './keybinds'
 import type { Component, Dialog, RenderCtx, Rect } from './ui/component'
@@ -39,7 +39,7 @@ export class App {
   readonly client: TuiClient
   readonly term: RawTerm
   readonly caps: TermCaps
-  readonly tui: TuiConfig
+  tui: TuiConfig
 
   deps: AppDeps
   editor: Component | null = null
@@ -84,7 +84,8 @@ export class App {
   // ---- lifecycle -----------------------------------------------------------
 
   async run(): Promise<number> {
-    if (!this.deps) this.deps = await loadDefaultDeps()
+    if (!this.deps) this.deps = await loadDefaultDeps(this.tui)
+    this.deps.renderer ??= new Renderer(this.term, this.caps)
     this.running = true
     await this.term.enter()
     this.frameTimer = setInterval(() => this.tick(), 16)
@@ -101,6 +102,16 @@ export class App {
     this.running = false
     await this.term.exit()
     return this.exitCode
+  }
+
+  /**
+   * Hot reload: adopt a new tui.jsonc. Keybinds and theme are rebuilt from it; the
+   * next frame draws with them.
+   */
+  async applyTuiConfig(tui: TuiConfig): Promise<void> {
+    this.tui = tui
+    this.deps = await loadDefaultDeps(tui)
+    this.dirty = true
   }
 
   quit(code = 0): void {
@@ -293,16 +304,16 @@ export class App {
 }
 
 /** Lazily load the real wave-2 runtime modules (used when deps are not injected). */
-export async function loadDefaultDeps(): Promise<AppDeps> {
-  const [{ CellBuffer }, { KeyParser }, { KeybindMap }, { BUILTIN_THEMES }] = await Promise.all([
+export async function loadDefaultDeps(tui?: TuiConfig): Promise<AppDeps> {
+  const [{ CellBuffer }, { KeyParser }, { KeybindMap }, { themeFor }] = await Promise.all([
     import('./term/buffer'),
     import('./term/keys'),
     import('./keybinds'),
     import('./theme'),
   ])
   const parser = new KeyParser()
-  const binds = new KeybindMap()
-  const theme = BUILTIN_THEMES[0]
+  const binds = new KeybindMap(tui?.keybinds)
+  const theme = themeFor(tui?.theme)
   return {
     theme,
     createBuffer: (cols, rows) => new CellBuffer(cols, rows),

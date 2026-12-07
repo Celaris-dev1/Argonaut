@@ -84,6 +84,9 @@ export interface TuiClientLike {
 /** Structural mirror of `App` (src/tui/app.ts). */
 export interface AppLike {
   run(): Promise<number>;
+  applyTuiConfig?(cfg: TuiConfigLike): Promise<void>;
+  pushComponent?(c: unknown): void;
+  toast?(msg: string, kind?: 'info' | 'error'): void;
 }
 
 /* ------------------------------------------------------------------ */
@@ -205,6 +208,7 @@ async function createClient(
     cwd: opts.cwd,
     sessionId: opts.forkSession ?? opts.sessionId,
     continueLast: opts.continueLast === true,
+    env: opts.env,
   };
   void stderr;
   return (await mod.createLocalClient(createOpts)) as TuiClientLike;
@@ -362,6 +366,37 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
 
   const app = new appMod.App(client, term, caps, tui) as AppLike;
 
+  // Permission requests from the loop become dialogs; the answers go back to the client.
+  const permMod = await tryImport('./permhandler.ts');
+  const dialogMod = await tryImport('./dialogs/permission.ts');
+  const bus = (client as { bus?: { on?: unknown } }).bus;
+  const bridge =
+    permMod?.PermissionBridge && typeof bus?.on === 'function'
+      ? new permMod.PermissionBridge({
+          bus,
+          client,
+          app,
+          permissionDialog: dialogMod?.PermissionDialog
+            ? (req: unknown, onReply: unknown) => new dialogMod.PermissionDialog(req, onReply)
+            : undefined,
+        })
+      : null;
+  bridge?.start();
+
+  // Hot reload: a saved tui.jsonc is applied to the running UI.
+  const tuiMod = await tryImport('./tuiconfig.ts');
+  const stopWatch: (() => void) | undefined =
+    typeof tuiMod?.watchTuiConfig === 'function' && typeof app.applyTuiConfig === 'function'
+      ? tuiMod.watchTuiConfig((cfg: TuiConfigLike) => void app.applyTuiConfig?.(cfg), env)
+      : undefined;
+
+  // The screen: timeline, prompt and status bar, connected to a run loop.
+  const screenMod = await tryImport('./screen.ts');
+  const unmount: (() => void) | undefined =
+    typeof screenMod?.mountScreen === 'function' && typeof app.pushComponent === 'function'
+      ? screenMod.mountScreen(app, client, tui)
+      : undefined;
+
   let entered = false;
   try {
     if (typeof term.enter === 'function') {
@@ -373,6 +408,9 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
     stderr.write(`argonaut: ${errorMessage(e)}\n`);
     return EXIT.error;
   } finally {
+    unmount?.();
+    stopWatch?.();
+    bridge?.stop();
     if (entered && typeof term.exit === 'function') {
       try {
         await term.exit();
