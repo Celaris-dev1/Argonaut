@@ -1,0 +1,5 @@
+[test]
+# Fixture repos under fixtures/ are copied and run by tests on purpose; their
+# own test suites (e.g. the deliberately failing math-bug) are not part of
+# the root suite.
+root = "./test"
