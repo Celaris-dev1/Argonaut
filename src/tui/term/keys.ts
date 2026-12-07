@@ -107,6 +107,7 @@ function modsFromParam(p: number | undefined): KeyMod[] {
 /** Decode one UTF-8 codepoint starting at buf[i]. Returns null if incomplete. */
 function decodeUtf8(buf: number[], i: number): { ch: string; len: number } | null {
   const b = buf[i]
+  if (b === undefined) return null
   if (b < 0x80) return { ch: String.fromCharCode(b), len: 1 }
   let len: number
   if (b >= 0xc0 && b < 0xe0) len = 2
@@ -116,7 +117,7 @@ function decodeUtf8(buf: number[], i: number): { ch: string; len: number } | nul
   if (i + len > buf.length) return null
   const bytes = buf.slice(i, i + len)
   for (let k = 1; k < len; k++) {
-    if ((bytes[k] & 0xc0) !== 0x80) return { ch: String.fromCharCode(b), len: 1 }
+    if (((bytes[k] ?? 0) & 0xc0) !== 0x80) return { ch: String.fromCharCode(b), len: 1 }
   }
   try {
     const ch = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes))
@@ -151,7 +152,7 @@ export class KeyParser {
   /** Feed raw bytes; returns all complete KeyEvents parsed from them. */
   push(data: Uint8Array): KeyEvent[] {
     const out: KeyEvent[] = []
-    for (let i = 0; i < data.length; i++) this.buf.push(data[i])
+    for (let i = 0; i < data.length; i++) this.buf.push(data[i] ?? 0)
     for (;;) {
       const e = this.step()
       if (!e) break
@@ -199,6 +200,7 @@ export class KeyParser {
     if (this.pasteMode) return this.consumePaste()
 
     const b = this.buf[0]
+    if (b === undefined) return null
 
     // a pending lone ESC now has following bytes -> it was a sequence
     if (this.escPending && this.buf.length > 1) {
@@ -229,6 +231,7 @@ export class KeyParser {
     }
 
     const b1 = this.buf[1]
+    if (b1 === undefined) return null
     if (b1 === BRACKET) return this.parseCsi()
     if (b1 === 0x4f /* O */) return this.parseSs3()
     if (b1 === ESC) {
@@ -288,7 +291,7 @@ export class KeyParser {
     // scan for final byte in range 0x40-0x7e
     let end = -1
     for (let i = 2; i < this.buf.length; i++) {
-      const c = this.buf[i]
+      const c = this.buf[i] ?? 0
       if (c >= 0x40 && c <= 0x7e) {
         end = i
         break
@@ -297,7 +300,7 @@ export class KeyParser {
     if (end === -1) return null // incomplete; wait for more bytes
 
     const paramsStr = ascii(this.buf, 2, end)
-    const final = String.fromCharCode(this.buf[end])
+    const final = String.fromCharCode(this.buf[end] ?? 0)
     const raw = ascii(this.buf, 0, end + 1)
     this.buf.splice(0, end + 1)
 
@@ -344,7 +347,7 @@ export class KeyParser {
       const parts = paramsStr.split(';')
       let mods: KeyMod[] = []
       if (parts.length >= 2) {
-        mods = modsFromParam(parseInt(parts[1], 10))
+        mods = modsFromParam(parseInt(parts[1] ?? '', 10))
       } else if (final === 'Z') {
         mods = ['shift']
       }
@@ -358,6 +361,7 @@ export class KeyParser {
   private parseSs3(): KeyEvent | null {
     if (this.buf.length < 3) return null
     const b2 = this.buf[2]
+    if (b2 === undefined) return null
     const raw = ascii(this.buf, 0, 3)
     this.buf.splice(0, 3)
     const named = SS3[String.fromCharCode(b2)]
@@ -368,7 +372,7 @@ export class KeyParser {
 
 function ascii(buf: number[], from: number, to: number): string {
   let s = ''
-  for (let i = from; i < to; i++) s += String.fromCharCode(buf[i])
+  for (let i = from; i < to; i++) s += String.fromCharCode(buf[i] ?? 0)
   return s
 }
 

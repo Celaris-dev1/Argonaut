@@ -43,6 +43,7 @@ export interface Theme {
 export interface CellBufferLike {
   fill(x: number, y: number, w: number, h: number, ch: string, style?: Style): void;
   text(x: number, y: number, s: string, style?: Style): void;
+  set(x: number, y: number, ch: string, style?: Style): void;
 }
 
 export interface RenderCtx {

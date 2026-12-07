@@ -67,7 +67,7 @@ export function slashFuzzyScore(query: string, candidate: string): number {
     let score = 0;
     let streak = 0;
     for (let i = 0; i < q.length; i++) {
-      const found = c.indexOf(q[i], ci);
+      const found = c.indexOf(q.charAt(i), ci);
       if (found === -1) return -1;
       if (found === ci && i > 0) streak++;
       else streak = 1;

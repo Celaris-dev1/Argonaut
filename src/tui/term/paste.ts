@@ -124,9 +124,9 @@ export function imagePasteEvent(mime: string, data: Uint8Array): PasteEvent {
 export function parseImageDataUrl(text: string): PasteEvent | null {
   const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(text.trim());
   if (!m) return null;
-  const b64 = m[2].replace(/\s+/g, '');
+  const b64 = (m[2] ?? '').replace(/\s+/g, '');
   const bin = atob(b64);
   const data = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-  return { image: { mime: m[1], data } };
+  return { image: { mime: m[1] ?? '', data } };
 }

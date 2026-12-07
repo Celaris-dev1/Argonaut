@@ -35,6 +35,11 @@ interface Op {
   bIdx?: number;
 }
 
+/** The line at `idx`, or '' when the index is absent. */
+function lineAt(lines: readonly string[], idx: number | undefined): string {
+  return idx === undefined ? '' : (lines[idx] ?? '');
+}
+
 function lcsDiff(a: string[], b: string[]): Op[] {
   const n = a.length;
   const m = b.length;
@@ -45,13 +50,13 @@ function lcsDiff(a: string[], b: string[]): Op[] {
     for (let j = 0; j < m; j++) ops.push({ type: 'insert', bIdx: j });
     return ops;
   }
-  const table: Uint32Array[] = [];
-  for (let i = 0; i <= n; i++) table.push(new Uint32Array(m + 1));
+  // Suffix LCS lengths, flattened: cell(i, j) is the LCS of a[i..] and b[j..].
+  const width = m + 1;
+  const table = new Uint32Array((n + 1) * width);
+  const cell = (i: number, j: number): number => table[i * width + j] ?? 0;
   for (let i = n - 1; i >= 0; i--) {
-    const row = table[i];
-    const below = table[i + 1];
     for (let j = m - 1; j >= 0; j--) {
-      row[j] = a[i] === b[j] ? below[j + 1] + 1 : Math.max(below[j], row[j + 1]);
+      table[i * width + j] = a[i] === b[j] ? cell(i + 1, j + 1) + 1 : Math.max(cell(i + 1, j), cell(i, j + 1));
     }
   }
   let i = 0;
@@ -61,7 +66,7 @@ function lcsDiff(a: string[], b: string[]): Op[] {
       ops.push({ type: 'equal', aIdx: i, bIdx: j });
       i++;
       j++;
-    } else if (table[i + 1][j] >= table[i][j + 1]) {
+    } else if (cell(i + 1, j) >= cell(i, j + 1)) {
       ops.push({ type: 'delete', aIdx: i++ });
     } else {
       ops.push({ type: 'insert', bIdx: j++ });
@@ -104,13 +109,13 @@ function wordDiff(a: string, b: string): { oldWords: DiffWord[]; newWords: DiffW
   for (const op of ops) {
     if (op.type === 'equal') {
       flush();
-      const t = at[op.aIdx!];
+      const t = lineAt(at, op.aIdx);
       oldWords.push({ text: t, changed: false });
       newWords.push({ text: t, changed: false });
     } else if (op.type === 'delete') {
-      pendingOld.push(at[op.aIdx!]);
+      pendingOld.push(lineAt(at, op.aIdx));
     } else {
-      pendingNew.push(bt[op.bIdx!]);
+      pendingNew.push(lineAt(bt, op.bIdx));
     }
   }
   flush();
@@ -157,7 +162,7 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
   if (!hasChange) {
     return ops.map((op) => ({
       kind: 'ctx' as const,
-      text: oldLines[op.aIdx!],
+      text: lineAt(oldLines, op.aIdx),
       oldNo: op.aIdx! + 1,
       newNo: op.bIdx! + 1,
     }));
@@ -189,10 +194,10 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
   // Trim leading/trailing context runs to CONTEXT lines (standard unified diff).
   for (const hunk of hunks) {
     let lead = 0;
-    while (lead < hunk.length && hunk[lead].type === 'equal') lead++;
+    while (lead < hunk.length && hunk[lead]?.type === 'equal') lead++;
     if (lead > CONTEXT) hunk.splice(0, lead - CONTEXT);
     let trail = 0;
-    while (trail < hunk.length && hunk[hunk.length - 1 - trail].type === 'equal') trail++;
+    while (trail < hunk.length && hunk[hunk.length - 1 - trail]?.type === 'equal') trail++;
     if (trail > CONTEXT) hunk.splice(hunk.length - (trail - CONTEXT), trail - CONTEXT);
   }
 
@@ -237,16 +242,17 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
     let k = 0;
     while (k < hunk.length) {
       const op = hunk[k];
+      if (!op) break;
       if (op.type === 'equal') {
         const nos = lineNoOf.get(op)!;
-        out.push({ kind: 'ctx', text: oldLines[op.aIdx!], oldNo: nos.old, newNo: nos.new });
+        out.push({ kind: 'ctx', text: lineAt(oldLines, op.aIdx), oldNo: nos.old, newNo: nos.new });
         k++;
         continue;
       }
       const dels: Op[] = [];
       const ins: Op[] = [];
-      while (k < hunk.length && hunk[k].type === 'delete') dels.push(hunk[k++]);
-      while (k < hunk.length && hunk[k].type === 'insert') ins.push(hunk[k++]);
+      while (k < hunk.length && hunk[k]?.type === 'delete') dels.push(hunk[k++]!);
+      while (k < hunk.length && hunk[k]?.type === 'insert') ins.push(hunk[k++]!);
       const pairs = Math.max(dels.length, ins.length);
       if (opts.split) {
         // Side-by-side: interleave each delete with its paired insert so a
@@ -255,13 +261,13 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
           const d = dels[p];
           const insOp = ins[p];
           if (d && insOp) {
-            const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
-            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
-            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
+            const wd = wordDiff(lineAt(oldLines, d.aIdx), lineAt(newLines, insOp.bIdx));
+            out.push({ kind: 'del', text: lineAt(oldLines, d.aIdx), oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
+            out.push({ kind: 'add', text: lineAt(newLines, insOp.bIdx), newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
           } else if (d) {
-            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old });
+            out.push({ kind: 'del', text: lineAt(oldLines, d.aIdx), oldNo: lineNoOf.get(d)!.old });
           } else if (insOp) {
-            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new });
+            out.push({ kind: 'add', text: lineAt(newLines, insOp.bIdx), newNo: lineNoOf.get(insOp)!.new });
           }
         }
       } else {
@@ -270,20 +276,20 @@ export function computeDiff(oldText: string, newText: string, opts: DiffOptions)
           const d = dels[p];
           const insOp = ins[p];
           if (d && insOp) {
-            const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
-            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
+            const wd = wordDiff(lineAt(oldLines, d.aIdx), lineAt(newLines, insOp.bIdx));
+            out.push({ kind: 'del', text: lineAt(oldLines, d.aIdx), oldNo: lineNoOf.get(d)!.old, words: wd.oldWords });
           } else if (d) {
-            out.push({ kind: 'del', text: oldLines[d.aIdx!], oldNo: lineNoOf.get(d)!.old });
+            out.push({ kind: 'del', text: lineAt(oldLines, d.aIdx), oldNo: lineNoOf.get(d)!.old });
           }
         }
         for (let p = 0; p < pairs; p++) {
           const d = dels[p];
           const insOp = ins[p];
           if (d && insOp) {
-            const wd = wordDiff(oldLines[d.aIdx!], newLines[insOp.bIdx!]);
-            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
+            const wd = wordDiff(lineAt(oldLines, d.aIdx), lineAt(newLines, insOp.bIdx));
+            out.push({ kind: 'add', text: lineAt(newLines, insOp.bIdx), newNo: lineNoOf.get(insOp)!.new, words: wd.newWords });
           } else if (insOp) {
-            out.push({ kind: 'add', text: newLines[insOp.bIdx!], newNo: lineNoOf.get(insOp)!.new });
+            out.push({ kind: 'add', text: lineAt(newLines, insOp.bIdx), newNo: lineNoOf.get(insOp)!.new });
           }
         }
       }

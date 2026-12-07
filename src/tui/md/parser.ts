@@ -159,7 +159,7 @@ export class StreamingMdParser {
     const h = line.match(HEADING_RE);
     if (h) {
       this.closeAllBlocks(out);
-      out.push({ type: 'heading', depth: h[1].length, text: h[2].trim() });
+      out.push({ type: 'heading', depth: (h[1] ?? '').length, text: (h[2] ?? '').trim() });
       return;
     }
 
@@ -209,11 +209,11 @@ export class StreamingMdParser {
       if (!this.inList) {
         this.inList = true;
         this.listDepth = depth;
-        this.listItems = [li[3]];
+        this.listItems = [li[3] ?? ''];
       } else if (depth > this.listDepth) {
         this.listItems[this.listItems.length - 1] += '\n' + '  '.repeat(depth - this.listDepth) + li[3];
       } else {
-        this.listItems.push(li[3]);
+        this.listItems.push(li[3] ?? '');
         this.listDepth = depth;
       }
       return;

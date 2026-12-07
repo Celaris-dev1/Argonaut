@@ -78,7 +78,7 @@ const ALL_ACTIONS = Object.keys(DEFAULT_KEYBINDS) as Action[];
 /** Parse one canonical key id ('ctrl+x', 'shift+tab', 'a', '?') into a KeyEvent. */
 export function parseKeyId(id: string): KeyEvent {
   const parts = id.toLowerCase().split('+');
-  const key = parts[parts.length - 1];
+  const key = parts[parts.length - 1] ?? '';
   const mods: Array<'ctrl' | 'alt' | 'shift'> = [];
   for (let i = 0; i < parts.length - 1; i++) {
     const m = parts[i];

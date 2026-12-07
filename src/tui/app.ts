@@ -162,7 +162,7 @@ export class App {
   }
 
   topDialog(): Dialog | null {
-    return this.dialogs.length ? this.dialogs[this.dialogs.length - 1] : null
+    return this.dialogs[this.dialogs.length - 1] ?? null
   }
 
   toast(msg: string, kind: 'info' | 'error' = 'info'): void {
@@ -197,7 +197,7 @@ export class App {
     // 2. focused component (topmost visible first)
     for (let i = this.components.length - 1; i >= 0; i--) {
       const c = this.components[i]
-      if (c.visible === false) continue
+      if (!c || c.visible === false) continue
       const consumed = c.onKey ? c.onKey(e) : false
       if (consumed === true) {
         this.clearPending()
@@ -293,6 +293,7 @@ export class App {
       kind === 'error' ? { fg: 'error' } : { fg: 'accent' }
     for (let i = this.toasts.length - 1; i >= 0 && y >= 0; i--) {
       const t = this.toasts[i]
+      if (!t) continue
       buf.text(1, y, `[${t.kind}] ${t.msg}`, styleFor(t.kind))
       y--
     }

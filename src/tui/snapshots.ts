@@ -71,7 +71,7 @@ export class SnapBuffer {
     const lines: string[] = [];
     for (let y = 0; y < this.rows; y++) {
       let line = '';
-      for (let x = 0; x < this.cols; x++) line += this.cells[y * this.cols + x].ch;
+      for (let x = 0; x < this.cols; x++) line += this.cells[y * this.cols + x]?.ch ?? ' ';
       lines.push(line.replace(/\s+$/, ''));
     }
     // trim trailing blank rows

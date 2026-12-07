@@ -5,7 +5,8 @@
  * promises for dialogs, and tracks focus so it can be restored when a
  * dialog is dismissed.
  */
-import type { Component, Dialog, ScreenName } from './ui/component'
+import { Component } from './ui/component'
+import type { Dialog, RenderCtx, ScreenName } from './ui/component'
 
 export type { ScreenName }
 
@@ -63,7 +64,8 @@ export class Router {
   /** Topmost focused entry (searches down past unfocused overlays). */
   focused(): RouteEntry | undefined {
     for (let i = this.stack.length - 1; i >= 0; i--) {
-      if (this.stack[i].focused) return this.stack[i]
+      const entry = this.stack[i];
+      if (entry?.focused) return entry
     }
     return undefined
   }
@@ -169,6 +171,7 @@ export class Router {
       if (idx < 0) return undefined
     }
     const [entry] = this.stack.splice(idx, 1)
+    if (!entry) return undefined
     this.results.delete(entry.id)
     const focus = this.restoreFocus()
     this.emit({ type: 'dismiss', entry, focus })
@@ -197,7 +200,8 @@ export class Router {
   /** Pop everything above the base screen and refocus it. */
   clearToScreen(): void {
     while (this.stack.length > 1) this.dismissDialog()
-    if (this.stack.length === 1) this.stack[0].focused = true
+    const base = this.stack[0]
+    if (this.stack.length === 1 && base) base.focused = true
     this.emit({ type: 'clear', focus: this.focused() })
   }
 
@@ -240,19 +244,18 @@ export class Router {
 }
 
 /** Minimal stub dialog for tests / simple use. */
-export class StubDialog implements Dialog {
-  rect = { x: 0, y: 0, w: 0, h: 0 }
-  visible = true
+export class StubDialog extends Component implements Dialog {
   result?: Promise<unknown>
   private _resolve?: (v: unknown) => void
 
-  constructor(public id: string, private renderFn?: (ctx: unknown) => void) {
+  constructor(public id: string, private renderFn?: (ctx: RenderCtx) => void) {
+    super()
     this.result = new Promise<unknown>((res) => {
       this._resolve = res
     })
   }
 
-  render(ctx: unknown): void {
+  render(ctx: RenderCtx): void {
     this.renderFn?.(ctx)
   }
 

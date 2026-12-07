@@ -231,6 +231,7 @@ export class Sidebar extends Component {
 
     for (let i = 0; i < maxVisible && start + i < all.length; i++) {
       const line = all[start + i];
+      if (!line) continue;
       const style: Style = { ...line.style, bg };
       if (style.fg && theme.colors[style.fg]) style.fg = theme.colors[style.fg];
       buf.text(x + 1, y + i, line.text, style);
