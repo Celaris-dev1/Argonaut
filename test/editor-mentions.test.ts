@@ -4,6 +4,7 @@ import {
   applyMention,
   findMention,
   formatLineRange,
+  fuzzyFilter,
   fuzzyMatch,
   mcpResourcePaths,
   parseLineRange,
@@ -445,5 +446,28 @@ describe('truncate', () => {
   test('handles tiny widths', () => {
     expect(truncate('abcdef', 0)).toBe('');
     expect(truncate('abcdef', 1)).toBe('…');
+  });
+});
+
+describe('fuzzyFilter', () => {
+  test('keeps only matching items, best score first', () => {
+    const items = ['src/app.ts', 'README.md', 'src/apple/x.ts', 'docs/guide.md'];
+    const out = fuzzyFilter('app', items, 10);
+    expect(out).not.toContain('README.md');
+    expect(out).not.toContain('docs/guide.md');
+    expect(out[0]).toBe('src/app.ts');
+  });
+
+  test('ties keep input order', () => {
+    expect(fuzzyFilter('', ['b', 'a', 'c'], 10)).toEqual(['b', 'a', 'c']);
+  });
+
+  test('respects the limit', () => {
+    expect(fuzzyFilter('a', ['a1', 'a2', 'a3'], 2)).toEqual(['a1', 'a2']);
+    expect(fuzzyFilter('a', ['a1'], 0)).toEqual([]);
+  });
+
+  test('returns nothing when no item matches', () => {
+    expect(fuzzyFilter('zzz', ['alpha', 'beta'], 10)).toEqual([]);
   });
 });

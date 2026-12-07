@@ -619,3 +619,17 @@ export function applyMention(
   const next = before + replacement + after;
   return { text: next, cursor: before.length + replacement.length };
 }
+
+/**
+ * Rank `items` against `q` with {@link fuzzyMatch}: best score first, ties in
+ * input order, non-matches dropped, at most `limit` results.
+ */
+export function fuzzyFilter(q: string, items: string[], limit: number): string[] {
+  const scored: Array<{ item: string; score: number; index: number }> = [];
+  items.forEach((item, index) => {
+    const m = fuzzyMatch(q, item);
+    if (m) scored.push({ item, score: m.score, index });
+  });
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.slice(0, Math.max(0, limit)).map((s) => s.item);
+}
