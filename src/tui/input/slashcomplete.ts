@@ -80,9 +80,6 @@ export function slashFuzzyScore(query: string, candidate: string): number {
   let score = 100 - idx * 2;
   if (idx === 0) score += 50; // prefix match
   if (c.length === q.length) score += 25; // exact match
-  score += Math.round(20 * (q.length / c.length)); // coverage: longer matched prefix wins
-  // prefer commands that share a word boundary with the query (e.g. 'm' -> 'model' over 'mcp')
-  if (c[idx + q.length] === undefined) score += 8;
   return score;
 }
 
@@ -133,7 +130,8 @@ export class SlashComplete {
         score,
       });
     }
-    scored.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+    // stable sort: equal scores keep registry order
+    scored.sort((a, b) => b.score - a.score);
     this.rows = scored.map((s) => s.item);
 
     if (this.rows.length === 0) {
