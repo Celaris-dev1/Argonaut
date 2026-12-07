@@ -51,6 +51,8 @@ export class App {
 
   /** Optional hook: return true if the action was handled (skips default toast). */
   onAction: ((a: Action) => boolean) | null = null
+  /** Re-render the timeline from the session's messages, after a rollback changed them. */
+  refreshConversation: (() => Promise<void>) | null = null
 
   private pendingSeq: KeyEvent[] = []
   private leaderTimer: ReturnType<typeof setTimeout> | null = null

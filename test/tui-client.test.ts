@@ -163,6 +163,95 @@ describe('TuiClient undo and files', () => {
   });
 });
 
+describe('TuiClient undo and rewind roll back the conversation', () => {
+  const editTurn = (): FakeStep[] => [
+    { calls: [{ name: 'read', input: { path: mathPath() } }] },
+    { calls: [{ name: 'edit', input: { path: mathPath(), old: 'return a * b;', new: 'return a + b;' } }] },
+    { text: 'fixed' },
+  ];
+
+  /** Run one turn that edits math.ts and return the client, session id and the user message id. */
+  async function editedSession(extra: FakeStep[] = []) {
+    const client = await createLocalClient({ cwd: project, env });
+    const original = await readFile(mathPath(), 'utf8');
+    useProvider(client, [...editTurn(), ...extra]);
+    const meta = await client.createSession({});
+    const off = autoReply(client, 'once');
+    await client.prompt(meta.id, 'fix it');
+    off();
+    const { messages } = await client.resumeSession(meta.id);
+    const userMessageId = messages[0]!.id;
+    expect(messages[0]!.role).toBe('user');
+    return { client, meta, original, userMessageId, count: messages.length };
+  }
+
+  const countMessages = async (client: TuiClient, id: string): Promise<number> =>
+    (await client.resumeSession(id)).messages.length;
+
+  test('undo rolls back the code and the turn messages; redo brings both back', async () => {
+    const { client, meta, original, count } = await editedSession();
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+
+    const undone = await client.undo();
+    expect(undone?.some((p) => p.endsWith('src/math.ts'))).toBe(true);
+    expect(await readFile(mathPath(), 'utf8')).toBe(original);
+    expect(await countMessages(client, meta.id)).toBe(0);
+
+    expect(await client.redo()).not.toBeNull();
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+    expect(await countMessages(client, meta.id)).toBe(count);
+
+    expect(await client.redo()).toBeNull();
+  });
+
+  test('rewind in conversation mode hides the messages and keeps the code; redo restores them', async () => {
+    const { client, meta, userMessageId, count } = await editedSession();
+    await client.rewind(userMessageId, 'conversation');
+    expect(await countMessages(client, meta.id)).toBe(0);
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+
+    await client.redo();
+    expect(await countMessages(client, meta.id)).toBe(count);
+  });
+
+  test('rewind in code mode restores the files and keeps the messages', async () => {
+    const { client, meta, original, userMessageId, count } = await editedSession();
+    await client.rewind(userMessageId, 'code');
+    expect(await readFile(mathPath(), 'utf8')).toBe(original);
+    expect(await countMessages(client, meta.id)).toBe(count);
+
+    await client.redo();
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+  });
+
+  test('rewind in both mode rolls back files and messages; redo reverses both', async () => {
+    const { client, meta, original, userMessageId, count } = await editedSession();
+    await client.rewind(userMessageId, 'both');
+    expect(await readFile(mathPath(), 'utf8')).toBe(original);
+    expect(await countMessages(client, meta.id)).toBe(0);
+
+    await client.redo();
+    expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
+    expect(await countMessages(client, meta.id)).toBe(count);
+  });
+
+  test('a new prompt after an undo ends the redo history', async () => {
+    const { client, meta, original } = await editedSession([{ text: 'a fresh answer' }]);
+    await client.undo();
+    expect(await readFile(mathPath(), 'utf8')).toBe(original);
+
+    const off = autoReply(client, 'once');
+    await client.prompt(meta.id, 'something else');
+    off();
+
+    expect(await client.redo()).toBeNull();
+    // Only the new turn remains in the conversation: the undone turn is gone for good.
+    const { messages } = await client.resumeSession(meta.id);
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(await readFile(mathPath(), 'utf8')).toBe(original);
+  });
+});
+
 describe('TuiClient state and settings', () => {
   test('state reflects the model, agent and mode that were set', async () => {
     const client = await createLocalClient({ cwd: project, env });
@@ -181,9 +270,19 @@ describe('TuiClient state and settings', () => {
     expect(() => client.setModel('nosuchprovider/x')).toThrow();
   });
 
-  test('rewind supports code mode only and says so for the others', async () => {
+  test('rewind to a message with no checkpoint fails and changes nothing', async () => {
     const client = await createLocalClient({ cwd: project, env });
+    await client.createSession({});
     const err = await client.rewind('msg_x', 'both').catch((e: unknown) => e);
+    expect(String(err)).toContain('no checkpoint');
+  });
+
+  test('rewind rejects the summarize modes, which the TUI does not offer', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    await client.createSession({});
+    const err = await client
+      .rewind('msg_x', 'summarize-from' as 'both')
+      .catch((e: unknown) => e);
     expect(String(err)).toContain('not supported yet');
   });
 });

@@ -81,4 +81,11 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_snapshots_session ON snapshots_index(session_id, created_at);
     `,
   },
+  {
+    // Rewind marks messages as removed instead of deleting them, so /redo can
+    // bring them back. Purged once the redo history for the session is gone.
+    version: 2,
+    name: 'messages-removed-at',
+    sql: `ALTER TABLE messages ADD COLUMN removed_at INTEGER;`,
+  },
 ];

@@ -382,3 +382,38 @@ describe('SessionStore schema compatibility', () => {
     }
   });
 });
+
+describe('SessionStore hidden messages (rewind and redo)', () => {
+  test('removeFrom hides the message and everything after it, and restoreMessages brings them back', async () => {
+    await store.create(meta({ id: 'ses_hide' }));
+    for (const id of ['msg_1', 'msg_2', 'msg_3']) {
+      await store.appendMessage(message(id, 'ses_hide', [{ type: 'text', text: id }]));
+    }
+
+    const removed = await store.removeFrom('ses_hide', 'msg_2');
+    expect(removed).toEqual(['msg_2', 'msg_3']);
+    expect((await store.getMessages('ses_hide')).map((m) => m.id)).toEqual(['msg_1']);
+
+    await store.restoreMessages('ses_hide', removed);
+    expect((await store.getMessages('ses_hide')).map((m) => m.id)).toEqual(['msg_1', 'msg_2', 'msg_3']);
+    expect((await store.getMessages('ses_hide'))[1]!.parts).toEqual([{ type: 'text', text: 'msg_2' }]);
+  });
+
+  test('removeFrom of an unknown message changes nothing', async () => {
+    await store.create(meta({ id: 'ses_none' }));
+    await store.appendMessage(message('msg_a', 'ses_none', [{ type: 'text', text: 'a' }]));
+    expect(await store.removeFrom('ses_none', 'msg_zzz')).toEqual([]);
+    expect(await store.getMessages('ses_none')).toHaveLength(1);
+  });
+
+  test('purgeRemoved deletes hidden messages and their parts for good', async () => {
+    await store.create(meta({ id: 'ses_purge' }));
+    await store.appendMessage(message('msg_keep', 'ses_purge', [{ type: 'text', text: 'keep' }]));
+    await store.appendMessage(message('msg_gone', 'ses_purge', [{ type: 'text', text: 'gone' }]));
+    await store.removeFrom('ses_purge', 'msg_gone');
+
+    await store.purgeRemoved('ses_purge');
+    await store.restoreMessages('ses_purge', ['msg_gone']);
+    expect((await store.getMessages('ses_purge')).map((m) => m.id)).toEqual(['msg_keep']);
+  });
+});

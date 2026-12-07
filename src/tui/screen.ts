@@ -10,6 +10,13 @@ import type { Theme } from './theme.ts';
 import type { RenderCtx } from './ui/component.ts';
 import { Component } from './ui/component.ts';
 import { Timeline } from './components/timeline.ts';
+import { SlashRegistry } from './commands/registry.ts';
+import type { SlashCommand } from './commands/registry.ts';
+import { registerEditCommands } from './commands/edit.ts';
+import { registerSessionCommands } from './commands/session.ts';
+import { registerModelCommands } from './commands/model.ts';
+import { registerConfigCommands } from './commands/config.ts';
+import { registerMiscCommands } from './commands/misc.ts';
 import { StatusBar } from './components/statusbar.ts';
 import { Editor } from './input/editor.ts';
 import type { EditorKey } from './input/editor.ts';
@@ -68,12 +75,31 @@ export interface ScreenHost {
   pushComponent(c: Component): void;
   dirty: boolean;
   onAction: ((a: string) => boolean) | null;
+  refreshConversation: (() => Promise<void>) | null;
 }
 
 /**
  * Put the screen on the App and connect it to a run loop. Returns a stop function
  * that detaches the run loop from the bus.
  */
+/** Every built-in slash command, registered once per screen. */
+function slashRegistry(): SlashRegistry {
+  const registry = new SlashRegistry();
+  registerEditCommands(registry);
+  registerSessionCommands(registry);
+  registerModelCommands(registry);
+  registerConfigCommands(registry);
+  registerMiscCommands(registry);
+  return registry;
+}
+
+/** The command a `/name args` line runs, or null when the line is an ordinary prompt. */
+function slashCommandFor(text: string, registry: SlashRegistry): SlashCommand | null {
+  const match = /^\/([A-Za-z][\w-]*)(\s|$)/.exec(text.trim());
+  if (!match) return null;
+  return registry.get(match[1]!) ?? null;
+}
+
 export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig): () => void {
   const screen = new Screen(themeFor(tui.theme), client);
 
@@ -87,8 +113,17 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
   };
   const runloop = new TuiRunLoop(client, host);
 
+  const slash = slashRegistry();
   screen.editor.onSubmit = (text) => {
     screen.editor.clear();
+    const command = slashCommandFor(text, slash);
+    if (command) {
+      const args = text.trim().slice(command.name.length + 1).trim();
+      void Promise.resolve(
+        command.run(args, { app, client, print: (line) => app.toast?.(line, 'info') }),
+      ).catch((err: unknown) => app.toast?.(err instanceof Error ? err.message : String(err), 'error'));
+      return;
+    }
     void runloop.submit(text);
   };
 
@@ -99,6 +134,13 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
       return true;
     }
     return prevAction ? prevAction(action) : false;
+  };
+
+  app.refreshConversation = async () => {
+    const messages = await client.activeMessages();
+    screen.timeline.clear();
+    for (const m of messages) screen.timeline.append(m);
+    app.dirty = true;
   };
 
   app.pushComponent(screen);

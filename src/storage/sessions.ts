@@ -39,6 +39,7 @@ interface MessageRow {
   model: string | null;
   agent: string | null;
   parent_message_id: string | null;
+  removed_at: number | null;
 }
 
 interface PartRow {
@@ -173,6 +174,12 @@ export class SessionStore {
         PRIMARY KEY (session_id, path)
       );
     `);
+    // Migration 2 adds `removed_at`; add it here too so a store opened without
+    // `Db.migrate()` has the same shape.
+    const cols = this.db.query<{ name: string }>('PRAGMA table_info(messages)');
+    if (!cols.some((c) => c.name === 'removed_at')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN removed_at INTEGER');
+    }
   }
 
   /* -------------------------------------------------------------- sessions */
@@ -327,7 +334,9 @@ export class SessionStore {
 
   async getMessages(sessionId: string): Promise<Message[]> {
     const rows = this.db.query<MessageRow>(
-      'SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
+      `SELECT * FROM messages
+        WHERE session_id = ? AND removed_at IS NULL
+        ORDER BY created_at ASC, rowid ASC`,
       [sessionId],
     );
     if (rows.length === 0) return [];
@@ -336,7 +345,7 @@ export class SessionStore {
       `SELECT p.message_id AS message_id, p.json AS json
          FROM parts p
          JOIN messages m ON m.id = p.message_id
-        WHERE m.session_id = ?
+        WHERE m.session_id = ? AND m.removed_at IS NULL
         ORDER BY p.rowid_seq ASC`,
       [sessionId],
     );
@@ -350,6 +359,51 @@ export class SessionStore {
     }
 
     return rows.map((r) => toMessage(r, byMessage.get(r.id) ?? []));
+  }
+
+  /**
+   * Hide the message `messageId` and every message after it, in conversation
+   * order. Nothing is deleted yet: the ids are returned so `restoreMessages` can
+   * bring them back for /redo. Returns `[]` when the message is not in the
+   * session's active conversation.
+   */
+  async removeFrom(sessionId: string, messageId: string): Promise<string[]> {
+    const active = this.db.query<{ id: string }>(
+      `SELECT id FROM messages
+        WHERE session_id = ? AND removed_at IS NULL
+        ORDER BY created_at ASC, rowid ASC`,
+      [sessionId],
+    );
+    const at = active.findIndex((r) => r.id === messageId);
+    if (at === -1) return [];
+    const ids = active.slice(at).map((r) => r.id);
+    const now = Date.now();
+    for (const id of ids) {
+      this.db.exec('UPDATE messages SET removed_at = ? WHERE id = ?', [now, id]);
+    }
+    this.touch(sessionId);
+    return ids;
+  }
+
+  /** Bring back messages hidden by `removeFrom`. */
+  async restoreMessages(sessionId: string, messageIds: string[]): Promise<void> {
+    for (const id of messageIds) {
+      this.db.exec(
+        'UPDATE messages SET removed_at = NULL WHERE session_id = ? AND id = ?',
+        [sessionId, id],
+      );
+    }
+    if (messageIds.length > 0) this.touch(sessionId);
+  }
+
+  /** Delete hidden messages for good; called once they can no longer be redone. */
+  async purgeRemoved(sessionId: string): Promise<void> {
+    this.db.exec(
+      `DELETE FROM parts WHERE message_id IN
+         (SELECT id FROM messages WHERE session_id = ? AND removed_at IS NOT NULL)`,
+      [sessionId],
+    );
+    this.db.exec('DELETE FROM messages WHERE session_id = ? AND removed_at IS NOT NULL', [sessionId]);
   }
 
   /* -------------------------------------------------------------- read set */

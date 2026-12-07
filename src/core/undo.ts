@@ -214,6 +214,14 @@ export class UndoStack {
     this.cursor = 0;
   }
 
+  /**
+   * Move the cursor to `position` (0..size). Used by the caller to undo a
+   * rewind it applied itself, so redo lands where it stood before the rewind.
+   */
+  seek(position: number): void {
+    this.cursor = Math.max(0, Math.min(this.entries.length, Math.trunc(position)));
+  }
+
   /* ---------------------------------------------------------------- */
   /* Rewind                                                            */
   /* ---------------------------------------------------------------- */

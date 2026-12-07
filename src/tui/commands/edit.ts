@@ -43,6 +43,7 @@ export interface EditAppLike {
   openDialog?(dialog: unknown): void;
   closeDialog?(): void;
   toast?(msg: string, kind?: 'info' | 'error'): void;
+  refreshConversation?: (() => Promise<void>) | null;
 }
 
 export interface EditCtx {
@@ -441,6 +442,7 @@ const undoCommand: EditCommand = {
       ctx.print('Nothing to undo.');
       return;
     }
+    await ctx.app.refreshConversation?.();
     ctx.print('Undid the last change.');
     printFiles(ctx, files);
   },
@@ -457,6 +459,7 @@ const redoCommand: EditCommand = {
       ctx.print('Nothing to redo.');
       return;
     }
+    await ctx.app.refreshConversation?.();
     ctx.print('Re-applied the change.');
     printFiles(ctx, files);
   },
@@ -481,6 +484,7 @@ const rewindCommand: EditCommand = {
     const rewind = requireClient(ctx, 'rewind', '/rewind');
     if (!rewind) return;
     await rewind.call(ctx.client, target, modeArg);
+    await ctx.app.refreshConversation?.();
     ctx.print(`Rewound to ${target} (${modeArg}).`);
   },
 };

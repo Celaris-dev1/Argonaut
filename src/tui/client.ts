@@ -33,6 +33,7 @@ import { loadInstructions } from '../core/instructions.ts';
 import { runLoop } from '../core/loop.ts';
 import { SnapshotStore } from '../core/snapshot.ts';
 import { UndoStack } from '../core/undo.ts';
+import type { UndoCheckpoint, UndoSessionSource } from '../core/undo.ts';
 import { compactNow } from '../core/compaction.ts';
 import { PermissionEngine } from '../permissions/engine.ts';
 import type { PermissionReply, PermissionRequest } from '../permissions/engine.ts';
@@ -99,6 +100,8 @@ export interface TuiClient {
   answerQuestion(callId: string, answer: QuestionAnswer): void;
   readFile(p: string): Promise<string>;
   listFiles(q: string, limit?: number): Promise<string[]>;
+  /** The active session's messages as the conversation currently reads them. */
+  activeMessages(): Promise<Message[]>;
   bus: EventBus;
   config: LoadedConfig;
   registry: ProviderRegistry;
@@ -115,6 +118,18 @@ export interface LocalClientOptions {
 const DEFAULT_CONTEXT_TOKENS = 128_000;
 const CHARS_PER_TOKEN = 4;
 
+/**
+ * One undo or rewind, kept so /redo can reverse it. `removed` are the messages
+ * the rollback hid; `codeSnapshot` is the working tree as it was before the
+ * rollback (absent when the rollback left files alone); `cursor` is where the
+ * undo stack stood before it.
+ */
+interface Rollback {
+  cursor: number;
+  codeSnapshot?: string;
+  removed: string[];
+}
+
 /** Prompts waiting for a reply from the UI, keyed by request id. */
 type Resolver = (reply: PermissionReply) => void;
 
@@ -126,7 +141,9 @@ class LocalClient implements TuiClient {
   private readonly runs = new Map<string, SteeringQueue>();
   private readonly queues = new Map<string, string[]>();
   private readonly undoStacks = new Map<string, UndoStack>();
-  private readonly redoSnapshots = new Map<string, string>();
+  private readonly rollbacks = new Map<string, Rollback[]>();
+  /** Messages hidden by the rewind in progress; filled by the stack's session source. */
+  private rewindRemoved: string[] = [];
   private readonly pendingReplies = new Map<string, Resolver>();
   /** Replies that arrived before the loop started waiting for them. */
   private readonly earlyReplies = new Map<string, PermissionReply>();
@@ -174,6 +191,8 @@ class LocalClient implements TuiClient {
 
   async resumeSession(id: string): Promise<{ meta: SessionMeta; messages: Message[] }> {
     const meta = await this.requireSession(id);
+    // Hidden messages can only come back through this process's redo history.
+    if ((this.rollbacks.get(id)?.length ?? 0) === 0) await this.store.purgeRemoved(id);
     const messages = await this.store.getMessages(id);
     this.active = id;
     this.current.agent = meta.agent;
@@ -229,6 +248,9 @@ class LocalClient implements TuiClient {
 
   private async runTurn(sessionId: string, steering: SteeringQueue, text: string, images: ImagePart[]): Promise<void> {
     const session = await this.requireSession(sessionId);
+    // A new prompt ends the redo history, exactly as it does for the undo stack.
+    this.rollbacks.delete(sessionId);
+    await this.store.purgeRemoved(sessionId);
 
     const parts: Part[] = [];
     if (text.length > 0) parts.push({ type: 'text', text });
@@ -299,34 +321,73 @@ class LocalClient implements TuiClient {
   /* undo, rewind, compaction                                          */
   /* ---------------------------------------------------------------- */
 
+  /** Step back one checkpoint: code and conversation roll back to before that user message. */
   async undo(): Promise<string[] | null> {
+    const sessionId = this.requireActive();
     const stack = this.undoStack();
+    const cursor = stack.position;
     const checkpoint = stack.undo();
     if (!checkpoint) return null;
-    // Remember the state being left so redo can return to it.
-    const before = await this.snapshot.create(this.requireActive(), checkpoint.messageId);
-    this.redoSnapshots.set(checkpoint.snapshotId, before.id);
-    return this.snapshot.restore(checkpoint.snapshotId, { code: true });
+    return this.rollBack(sessionId, cursor, checkpoint);
   }
 
+  /** Re-apply the most recent undo or rewind: its code and its messages come back. */
   async redo(): Promise<string[] | null> {
+    const sessionId = this.requireActive();
+    const rollback = this.rollbacks.get(sessionId)?.pop();
+    if (!rollback) return null;
     const stack = this.undoStack();
-    const checkpoint = stack.redo();
-    if (!checkpoint) return null;
-    const target = this.redoSnapshots.get(checkpoint.snapshotId);
-    if (!target) return null;
-    return this.snapshot.restore(target, { code: true });
+    stack.seek(rollback.cursor);
+    const files =
+      rollback.codeSnapshot === undefined
+        ? []
+        : await this.snapshot.restore(rollback.codeSnapshot, { code: true });
+    await this.store.restoreMessages(sessionId, rollback.removed);
+    await this.refreshTotals(sessionId);
+    return files;
   }
 
   async rewind(messageId: string, mode: 'both' | 'conversation' | 'code'): Promise<void> {
-    if (mode !== 'code') {
-      throw new ArgoError(Codes.ConfigInvalid, `rewind mode "${mode}" is not supported yet; use "code"`);
+    if (mode !== 'both' && mode !== 'conversation' && mode !== 'code') {
+      throw new ArgoError(Codes.ConfigInvalid, `rewind mode "${String(mode)}" is not supported yet`);
     }
-    const checkpoint = this.undoStack()
-      .history()
-      .find((c) => c.messageId === messageId);
+    const sessionId = this.requireActive();
+    const stack = this.undoStack();
+    const checkpoint = stack.history().find((c) => c.messageId === messageId);
     if (!checkpoint) throw new ArgoError(Codes.ConfigInvalid, `no checkpoint for message ${messageId}`);
-    await this.snapshot.restore(checkpoint.snapshotId, { code: true });
+    const cursor = stack.position;
+    // Capture the working tree first so /redo can return to it.
+    const before = mode === 'conversation' ? undefined : await this.snapshot.create(sessionId, messageId);
+    this.rewindRemoved = [];
+    await stack.rewind(messageId, mode);
+    const removed = this.rewindRemoved;
+    this.rewindRemoved = [];
+    this.pushRollback(sessionId, { cursor, codeSnapshot: before?.id, removed });
+    await this.refreshTotals(sessionId);
+  }
+
+  /**
+   * Undo's rollback: restore the checkpoint's code, hide its conversation, and
+   * record both so /redo can reverse them. Rewind goes through UndoStack instead.
+   */
+  private async rollBack(sessionId: string, cursor: number, checkpoint: UndoCheckpoint): Promise<string[]> {
+    const before = await this.snapshot.create(sessionId, checkpoint.messageId);
+    const files = await this.snapshot.restore(checkpoint.snapshotId, { code: true });
+    const removed = await this.store.removeFrom(sessionId, checkpoint.messageId);
+    this.pushRollback(sessionId, { cursor, codeSnapshot: before.id, removed });
+    await this.refreshTotals(sessionId);
+    return files;
+  }
+
+  private pushRollback(sessionId: string, rollback: Rollback): void {
+    const list = this.rollbacks.get(sessionId) ?? [];
+    list.push(rollback);
+    this.rollbacks.set(sessionId, list);
+  }
+
+  /** Recount the session's totals after its conversation changed. */
+  private async refreshTotals(sessionId: string): Promise<void> {
+    this.totals.set(sessionId, await this.tally(await this.store.getMessages(sessionId)));
   }
 
   async compact(focus?: string): Promise<void> {
@@ -399,6 +460,10 @@ class LocalClient implements TuiClient {
     // intentionally empty; see doc comment
   }
 
+  async activeMessages(): Promise<Message[]> {
+    return this.active ? this.store.getMessages(this.active) : [];
+  }
+
   async readFile(p: string): Promise<string> {
     return readFile(resolve(this.cwd, p), 'utf8');
   }
@@ -442,10 +507,20 @@ class LocalClient implements TuiClient {
   private stackFor(sessionId: string): UndoStack {
     let stack = this.undoStacks.get(sessionId);
     if (!stack) {
-      stack = new UndoStack({ sessionId, snapshots: this.snapshot, sessions: this.store });
+      stack = new UndoStack({ sessionId, snapshots: this.snapshot, sessions: this.rewindSource() });
       this.undoStacks.set(sessionId, stack);
     }
     return stack;
+  }
+
+  /** The conversation side of a rewind: hides messages, and records which ones for redo. */
+  private rewindSource(): UndoSessionSource {
+    return {
+      getMessages: (id) => this.store.getMessages(id),
+      truncateFrom: async (id, messageId) => {
+        this.rewindRemoved.push(...(await this.store.removeFrom(id, messageId)));
+      },
+    };
   }
 
   private undoStack(): UndoStack {
