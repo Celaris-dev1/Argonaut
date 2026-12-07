@@ -384,6 +384,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
       model: args.flags.model,
       agent: args.flags.agent,
       mode: args.flags.mode,
+      stderr: { write: (s: string) => err(s) },
     });
   }
 

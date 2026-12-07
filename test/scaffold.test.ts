@@ -105,11 +105,11 @@ describe('wave-2 fixtures', () => {
     expect(t).toContain('add(2, 3)).toBe(5)');
   });
 
-  test('notes fixture contains an ignored path and a log file for walker tests', () => {
+  test('notes fixture ships a .gitignore that excludes ignored/ and *.log', () => {
+    // The fixture's own .gitignore would make git ignore any ignored/ or *.log
+    // files placed in the tree, so walker tests create those paths in a copy.
     const root = join(ROOT, 'fixtures/wave2/notes');
     expect(existsSync(join(root, '.gitignore'))).toBe(true);
-    expect(existsSync(join(root, 'ignored/secret.txt'))).toBe(true);
-    expect(existsSync(join(root, 'debug.log'))).toBe(true);
     expect(existsSync(join(root, 'docs/guide.md'))).toBe(true);
     const gi = readFileSync(join(root, '.gitignore'), 'utf8');
     expect(gi).toContain('ignored/');
@@ -282,14 +282,18 @@ describe('tui routing', () => {
     expect(called).toBe(true);
   });
 
-  test('bare invocation falls back to an error when the tui module is missing', async () => {
-    const r = await runMain([], { HOME: '/nonexistent-home-for-test' });
-    // src/tui/main.ts may not exist yet in this wave; the scaffold must not
-    // crash — it reports the missing module with exit code 1.
-    if (r.code !== EXIT.ok) {
-      expect(r.code).toBe(EXIT.error);
-      expect(r.err).toContain('tui');
-    }
+  test('bare invocation without a TTY fails gracefully', () => {
+    // Run the real entry in a subprocess: other suites mock the TUI modules
+    // process-wide, and this must see the genuine no-TTY behaviour.
+    const p = Bun.spawnSync([process.execPath, 'run', join(ROOT, 'src/cli.ts')], {
+      cwd: ROOT,
+      env: { ...process.env, HOME: '/nonexistent-home-for-test' },
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(p.exitCode).toBe(EXIT.error);
+    expect(p.stderr.toString()).toContain('tui');
   });
 
   test('`-p` still routes to headless run, not the TUI', async () => {

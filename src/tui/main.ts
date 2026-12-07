@@ -112,8 +112,11 @@ export interface OpenTuiOpts {
   env?: NodeJS.ProcessEnv;
   stdin?: NodeJS.ReadStream;
   stdout?: NodeJS.WriteStream;
-  stderr?: NodeJS.WriteStream;
+  stderr?: { write(s: string): unknown };
 }
+
+/** Anything that accepts written text (process.stderr or an injected sink). */
+type StderrLike = { write(s: string): unknown };
 
 /* ------------------------------------------------------------------ */
 /* Lazy module resolution                                              */
@@ -173,7 +176,7 @@ async function loadTuiConfigSafe(env: NodeJS.ProcessEnv): Promise<TuiConfigLike>
 
 async function createTerm(
   opts: OpenTuiOpts,
-  stderr: NodeJS.WriteStream,
+  stderr: StderrLike,
 ): Promise<TuiTermLike | null> {
   const mod = await tryImport('./term/raw.ts');
   if (typeof mod?.RawTerm !== 'function') {
@@ -192,7 +195,7 @@ async function createTerm(
 
 async function createClient(
   opts: OpenTuiOpts,
-  stderr: NodeJS.WriteStream,
+  stderr: StderrLike,
 ): Promise<TuiClientLike> {
   const mod = await tryImport('./client.ts');
   if (typeof mod?.createLocalClient !== 'function') {
@@ -228,7 +231,7 @@ function isTty(term: TuiTermLike): boolean {
 /** The message shown when the interactive UI cannot attach to a terminal. */
 export function nonTtyMessage(): string {
   return [
-    'argonaut: the interactive TUI requires a TTY.',
+    'argonaut tui: needs an interactive terminal (TTY).',
     'Run headless instead:  argonaut run -p "<prompt>"',
     '',
   ].join('\n');
