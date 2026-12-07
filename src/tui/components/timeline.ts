@@ -415,7 +415,7 @@ export class Timeline {
       return;
     }
 
-    buf.fill(x, y, w, h, ' ', { bg: theme.colors.bg });
+    buf.fill(x, y, w, h, ' ', {});
 
     const cw = this.contentWidth();
     const startLine = Math.floor(this.offset);
@@ -467,15 +467,15 @@ export class Timeline {
     const max = this.contentHeight - this.viewportHeight;
     if (max <= 0) return; // no scrollbar when everything fits
 
-    const trackStyle: Style = { fg: theme.colors.border, bg: theme.colors.bg };
+    const trackStyle: Style = { fg: theme.colors.border };
     for (let i = 0; i < h; i++) buf.set(sx, y + i, '\u2502', trackStyle);
 
     const thumbH = Math.max(1, Math.round((this.viewportHeight / this.contentHeight) * h));
     const thumbTop = Math.round((this.offset / max) * (h - thumbH));
-    const thumbStyle: Style = { fg: theme.colors.accent, bg: theme.colors.bg };
+    const thumbStyle: Style = { fg: theme.colors.accent };
     for (let i = 0; i < thumbH; i++) {
       const row = y + thumbTop + i;
-      if (row < y + h) buf.set(sx, row, '\u2588', thumbStyle);
+      if (row < y + h) buf.set(sx, row, '\u2503', thumbStyle);
     }
   }
 

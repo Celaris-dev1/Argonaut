@@ -13,8 +13,7 @@
 // its reply (some free models stream the same sentence twice).
 
 import type { Message, Part, ToolCallPart } from '../../core/types.ts';
-import { parseMarkdown } from '../md/parser.ts';
-import { renderBody } from './message.ts';
+import { renderMarkdown } from './markdown.ts';
 import type { MessageRenderer, RenderedLine, Span, Style, Theme } from './timeline.ts';
 
 export interface ToolState {
@@ -152,6 +151,12 @@ export class RichRenderer implements MessageRenderer {
 
   private system(m: Message, w: number, theme: Theme, out: RenderedLine[]): void {
     const text = m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n');
+    if (m.id.startsWith('err-')) {
+      wrap(text, w - 2).forEach((line, i) =>
+        out.push({ text: '', spans: [{ text: i === 0 ? '✕ ' : '  ', style: { fg: c(theme, 'error') } }, { text: line, style: { fg: c(theme, 'error') } }] }),
+      );
+      return;
+    }
     for (const line of wrap(text, w - 2)) {
       out.push({ text: '  ' + line, style: { fg: c(theme, 'muted') } });
     }
@@ -209,13 +214,9 @@ export class RichRenderer implements MessageRenderer {
   }
 
   private markdown(text: string, w: number, theme: Theme, out: RenderedLine[]): void {
-    const body = renderBody(parseMarkdown(text), w - 2, theme);
-    body.forEach((line, i) => {
-      const lead: Span =
-        i === 0
-          ? { text: '● ', style: { fg: c(theme, 'assistant') } }
-          : { text: '  ', style: {} };
-      out.push({ text: '', spans: [lead, ...inlineCode(line.text, line.style, theme)] });
+    renderMarkdown(text, w - 2, theme).forEach((spans, i) => {
+      const lead: Span = i === 0 ? { text: '● ', style: { fg: c(theme, 'assistant') } } : { text: '  ', style: {} };
+      out.push({ text: '', spans: [lead, ...spans] });
     });
   }
 
@@ -327,20 +328,4 @@ export function diffLines(edits: Array<{ old: string; new: string }>): Array<{ k
     for (const l of b.slice(s, eb)) out.push({ kind: '+', text: l });
   }
   return out;
-}
-
-/** Split `code` spans out of a line and colour them. */
-function inlineCode(text: string, base: Style, theme: Theme): Span[] {
-  if (!text.includes('`')) return [{ text, style: base }];
-  const spans: Span[] = [];
-  const re = /`([^`]+)`/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    if (m.index > last) spans.push({ text: text.slice(last, m.index), style: base });
-    spans.push({ text: m[1]!, style: { ...base, fg: c(theme, 'accent') } });
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) spans.push({ text: text.slice(last), style: base });
-  return spans;
 }

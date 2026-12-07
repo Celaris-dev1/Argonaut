@@ -303,12 +303,12 @@ describe('Timeline: scrolling', () => {
     const buf = new TestBuffer(10, 5);
     tl.render(ctx(buf));
     // fits: no thumb glyph
-    expect(buf.snapshot()).not.toContain('\u2588');
+    expect(buf.snapshot()).not.toContain('\u2503');
 
     for (let i = 0; i < 20; i++) tl.append(msg('user', `m${i}`, `x${i}`));
     const buf2 = new TestBuffer(10, 5);
     tl.render(ctx(buf2));
-    expect(buf2.snapshot()).toContain('\u2588');
+    expect(buf2.snapshot()).toContain('\u2503');
   });
 });
 

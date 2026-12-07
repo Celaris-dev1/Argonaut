@@ -390,9 +390,9 @@ describe('StatusBar.render', () => {
     expect(buf.line(0)).toBe('');
   });
 
-  test('fills the row background from the theme', () => {
+  test('leaves the terminal background showing', () => {
     const { buf } = renderBar(makeState(), 80);
-    expect(buf.styleAt(0, 0).bg).toBe('#000000');
+    expect(buf.styleAt(0, 0).bg).toBeUndefined();
   });
 
   test('uses theme colors per tone', () => {

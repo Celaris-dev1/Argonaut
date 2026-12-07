@@ -261,7 +261,7 @@ export function buildSegments(state: StatusState): StatusSegment[] {
   const tokens = state.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
   const pct = clampPct(state.contextUsedPct);
   return [
-    seg('model', 'model', orNone(state.model)),
+    seg('model', 'model', orNone(prettyModel(state.model))),
     seg('agent', 'agent', orNone(state.agent)),
     seg('mode', 'mode', `${modeGlyph(state.mode)} ${state.mode}`, 'accent'),
     seg('ctx', 'ctx', `${contextBar(pct)} ${formatPct(pct)}`, contextTone(pct)),
@@ -269,6 +269,42 @@ export function buildSegments(state: StatusState): StatusSegment[] {
     seg('cost', 'cost', formatCost(state.sessionCost), 'muted'),
     seg('branch', 'branch', orNone(state.gitBranch), 'muted'),
   ];
+}
+
+/**
+ * Friendly names for Argo's hosted models, so the bar reads "Nemotron 3 Ultra (free)" rather than
+ * "argo/nemotron-3-ultra-550b-a55b-uncensored:free". Other providers show their id unchanged.
+ */
+const ARGO_NAMES: Record<string, string> = {
+  'nemotron-3-ultra-550b-a55b-uncensored': 'Nemotron 3 Ultra Uncensored',
+  'nemotron-3.5-lightning-30b-a3b': 'Nemotron 3.5 Lightning',
+  'laguna-xs-2.1': 'Laguna XS 2.1',
+  'mistral-large-4-1t-a52b': 'Mistral Large 4',
+  'glm-5.3-flash': 'GLM 5.3 Flash',
+  'glm-5.3': 'GLM 5.3',
+  'particle-1-uncensored': 'Particle 1 Uncensored',
+  'nemotron-3-ultra': 'Nemotron 3 Ultra',
+  'nemotron-3.5-lightning': 'Nemotron 3.5 Lightning',
+  'inkling-2-small': 'Inkling 2 Small',
+  'minimax-m3.1-flash': 'MiniMax M3.1 Flash',
+  'step-5-preview': 'Step 5 Preview',
+  'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
+  'kimi-k3.1-pro': 'Kimi K3.1 Pro',
+  'kimi-k3': 'Kimi K3',
+  'qwen3.8-27b': 'Qwen 3.8 27B',
+  'qwen4-35b-a3b-abliterated': 'Qwen4 35B Abliterated',
+  'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash Fast',
+  'deepseek-v4.1-flash-abliterated-fast': 'DeepSeek V4.1 Flash Abliterated',
+};
+
+export function prettyModel(spec: string): string {
+  if (!spec || !spec.startsWith('argo/')) return spec;
+  let id = spec.slice(5);
+  const free = id.endsWith(':free');
+  id = id.replace(/:free$/, '');
+  const via = id.startsWith('nim/') ? ' · NVIDIA' : id.startsWith('river/') ? ' · River' : '';
+  id = id.replace(/^(nim|river)\//, '');
+  return (ARGO_NAMES[id] ?? id) + via + (free ? ' (free)' : '');
 }
 
 /** Total rendered width of a segment list, separators included. */
@@ -390,7 +426,7 @@ export class StatusBar implements ComponentLike {
     const { x, y, w, h } = this.rect;
     if (!this.visible || w <= 0 || h <= 0) return;
 
-    const bg = theme.colors['bg'];
+    const bg: string | undefined = undefined;
     const base: Style = bg === undefined ? {} : { bg };
     buf.fill(x, y, w, 1, ' ', base);
 

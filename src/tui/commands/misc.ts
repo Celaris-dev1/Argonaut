@@ -303,6 +303,15 @@ export const loginCommand: SlashCommand = {
   args: '[provider]',
   async run(args, ctx) {
     const provider = args.trim() || undefined;
+    const onArgo = String(ctx.client.state?.().model ?? '').startsWith('argo/');
+    if (provider === 'argo' || (!provider && onArgo)) {
+      // Argo's browser sign-in: print the link and code into the conversation and wait.
+      const { loginMain } = await import('../../cli/login.ts');
+      const io = { out: (s: string) => s.trim() && ctx.print(s.trim()), err: (s: string) => s.trim() && notify(ctx, s.trim(), 'error') };
+      const code = await loginMain('login', { env: ctx.client.env ?? process.env, io });
+      if (code === 0) (ctx.app as { onSignedIn?: () => void }).onSignedIn?.();
+      return;
+    }
     try {
       const code = await authMain('login', provider, authOpts(ctx));
       if (code !== 0) {

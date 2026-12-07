@@ -20,7 +20,7 @@ import { registerSessionCommands } from './commands/session.ts';
 import { registerModelCommands } from './commands/model.ts';
 import { registerConfigCommands } from './commands/config.ts';
 import { registerMiscCommands } from './commands/misc.ts';
-import { StatusBar } from './components/statusbar.ts';
+import { StatusBar, prettyModel } from './components/statusbar.ts';
 import { Editor } from './input/editor.ts';
 import type { EditorKey } from './input/editor.ts';
 import { TuiRunLoop } from './runloop.ts';
@@ -44,6 +44,8 @@ export class Screen extends Component {
   busySince: number | null = null;
   /** Shown in the welcome card. */
   cwd = '';
+  /** False when Argo's sign-in is missing and the model is an Argo one. */
+  signedIn = true;
   private readonly client: TuiClient;
 
   constructor(theme: Theme, client: TuiClient) {
@@ -67,7 +69,7 @@ export class Screen extends Component {
     const topRule = editorY - 1;
     const busyY = topRule - 1;
 
-    buf.fill(0, 0, w, h, ' ', { bg: col('bg') });
+    buf.fill(0, 0, w, h, ' ', {});
     const timelineH = Math.max(0, busyY);
     this.timeline.rect = { x: 1, y: 0, w: Math.max(0, w - 2), h: timelineH };
     this.editor.rect = { x: PROMPT_WIDTH + 1, y: editorY, w: Math.max(0, w - PROMPT_WIDTH - 2), h: editorRows };
@@ -105,10 +107,12 @@ export class Screen extends Component {
       ['✦ Argonaut', { fg: col('accent'), bold: true }],
       ['The uncensored coding agent, by Argo.', { fg: col('fg') }],
       ['', {}],
-      [`model   ${st.model}`, { fg: col('muted') }],
+      [`model   ${prettyModel(st.model)}`, { fg: col('muted') }],
       [`folder  ${(this.cwd || process.cwd()).replace(process.env.HOME ?? '\0', '~')}`, { fg: col('muted') }],
       ['', {}],
-      ['/help commands · /model switch model · esc interrupt', { fg: col('muted'), dim: true }],
+      ...(this.signedIn
+        ? ([['/help commands · /model switch model · esc interrupt', { fg: col('muted'), dim: true }]] as Array<[string, Record<string, unknown>]>)
+        : ([['Type /login to sign in with your free Argo account.', { fg: col('warn'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
       ['', {}],
     ];
     const top = Math.max(0, Math.min(1, rows - lines.length - 2));
@@ -167,7 +171,8 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
   const screen = new Screen(themeFor(tui.theme), client);
 
   const host: RunLoopHost = {
-    toast: (msg, kind) => app.toast(msg, kind),
+    // Errors stay in the conversation; a toast that fades is easy to miss.
+    toast: (msg, kind) => (kind === 'error' ? info(msg.replace('Run `argonaut login`.', 'Type /login to sign in.'), 'error') : app.toast(msg, kind)),
     appendMessage: (m) => screen.timeline.append(m),
     updateMessage: (m) => screen.timeline.update(m),
     setBusy: (busy) => {
@@ -194,8 +199,14 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
   let infoSeq = 0;
   let lastInfo: { m: Message; at: number } | null = null;
   // Lines a command prints in one go become one block in the conversation.
-  const info = (line: string) => {
+  const info = (line: string, kind: 'info' | 'error' = 'info') => {
     const now = Date.now();
+    if (kind === 'error') {
+      screen.timeline.append({ id: `err-${now}-${infoSeq++}`, sessionId: '', role: 'system', parts: [{ type: 'text', text: line }], createdAt: now });
+      lastInfo = null;
+      app.dirty = true;
+      return;
+    }
     if (lastInfo && now - lastInfo.at < 200) {
       const part = lastInfo.m.parts[0] as { type: 'text'; text: string };
       lastInfo.m = { ...lastInfo.m, parts: [{ type: 'text', text: part.text + '\n' + line }] };
@@ -239,6 +250,20 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
     for (const m of messages) screen.timeline.append(m);
     app.dirty = true;
   };
+
+  (app as { onSignedIn?: () => void }).onSignedIn = () => {
+    screen.signedIn = true;
+    app.dirty = true;
+  };
+  if ((client.state().model ?? '').startsWith('argo/')) {
+    void import('../providers/argo.ts')
+      .then(async ({ loadSignIn }) => {
+        const { getKeychain } = await import('../core/keychain.ts');
+        screen.signedIn = (await loadSignIn(getKeychain())) !== null;
+        app.dirty = true;
+      })
+      .catch(() => {});
+  }
 
   app.pushComponent(screen);
   return () => {
