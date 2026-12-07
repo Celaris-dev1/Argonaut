@@ -415,6 +415,7 @@ export async function headlessMain(
       steering,
       budget,
       effort: flags.effort as EffortLevel | undefined,
+      mode,
       allowedTools: allowed,
       disallowedTools: disallowed,
       instructions,

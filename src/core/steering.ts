@@ -48,6 +48,14 @@ export class SteeringQueue {
     return null;
   }
 
+  /**
+   * Next injected message only, or `null`. Queued (end-of-turn) messages are
+   * left in place; the loop drains them after a tool batch with this method.
+   */
+  popInjected(): string | null {
+    return this.injected.shift() ?? null;
+  }
+
   /** All pending messages in delivery order (injected first, then queued). */
   peek(): string[] {
     return [...this.injected, ...this.queued];
