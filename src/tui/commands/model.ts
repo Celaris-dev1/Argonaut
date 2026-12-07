@@ -13,6 +13,9 @@
  * without a hard import cycle.
  */
 
+import { BUNDLED_MODELS } from '../../providers/models.ts';
+import { ModelPickerDialog } from '../dialogs/model.ts';
+import { prettyModel } from '../components/statusbar.ts';
 import type { EffortLevel, ModelInfo, PermissionMode, Usage } from '../../core/types.ts';
 
 /* ------------------------------------------------------------------ */
@@ -107,6 +110,19 @@ export const modelCommand: SlashCommand = {
   args: '[provider/model]',
   run(args, ctx) {
     const spec = args.trim();
+    const app = ctx.app as { openDialog?: (d: unknown) => void; closeDialog?: () => void };
+    if (spec === '' && typeof app.openDialog === 'function') {
+      // A searchable menu: Argo's hosted models first, then the other bundled ones.
+      const current = ctx.client.state().model;
+      const models = [...BUNDLED_MODELS].sort((a, b) => Number(b.provider === 'argo') - Number(a.provider === 'argo'));
+      const dialog = new ModelPickerDialog(models, current ? [current] : [], (chosen: string) => {
+        ctx.client.setModel(chosen);
+        notify(ctx, `Model: ${prettyModel(chosen)}`);
+      });
+      void dialog.result.then(() => app.closeDialog?.());
+      app.openDialog(dialog);
+      return;
+    }
     if (spec === '') {
       notify(ctx, `model: ${ctx.client.state().model} (pass a spec to switch, e.g. /model anthropic/claude-sonnet-4)`);
       return;

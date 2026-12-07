@@ -130,9 +130,9 @@ type StderrLike = { write(s: string): unknown };
  * type-checker from hard-failing when the module has not been written yet, and
  * lets us fall back gracefully at runtime.
  */
-async function tryImport(spec: string): Promise<any | null> {
+async function tryImport(load: () => Promise<any>): Promise<any | null> {
   try {
-    return await import(/* @vite-ignore */ spec);
+    return await load();
   } catch {
     return null;
   }
@@ -154,7 +154,7 @@ const FALLBACK_CAPS: TermCapsLike = {
 const FALLBACK_TUI: TuiConfigLike = {};
 
 async function detectCapsSafe(env: NodeJS.ProcessEnv): Promise<TermCapsLike> {
-  const mod = await tryImport('./term/caps.ts');
+  const mod = await tryImport(() => import('./term/caps.ts'));
   if (typeof mod?.detectCaps === 'function') {
     try {
       return mod.detectCaps(env) as TermCapsLike;
@@ -166,7 +166,7 @@ async function detectCapsSafe(env: NodeJS.ProcessEnv): Promise<TermCapsLike> {
 }
 
 async function loadTuiConfigSafe(env: NodeJS.ProcessEnv): Promise<TuiConfigLike> {
-  const mod = await tryImport('./tuiconfig.ts');
+  const mod = await tryImport(() => import('./tuiconfig.ts'));
   if (typeof mod?.loadTuiConfig === 'function') {
     try {
       return (await mod.loadTuiConfig(env)) as TuiConfigLike;
@@ -181,7 +181,7 @@ async function createTerm(
   opts: OpenTuiOpts,
   stderr: StderrLike,
 ): Promise<TuiTermLike | null> {
-  const mod = await tryImport('./term/raw.ts');
+  const mod = await tryImport(() => import('./term/raw.ts'));
   if (typeof mod?.RawTerm !== 'function') {
     stderr.write('argonaut: terminal module unavailable\n');
     return null;
@@ -200,7 +200,7 @@ async function createClient(
   opts: OpenTuiOpts,
   stderr: StderrLike,
 ): Promise<TuiClientLike> {
-  const mod = await tryImport('./client.ts');
+  const mod = await tryImport(() => import('./client.ts'));
   if (typeof mod?.createLocalClient !== 'function') {
     throw new Error('client module unavailable');
   }
@@ -358,7 +358,7 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
     }
   }
 
-  const appMod = await tryImport('./app.ts');
+  const appMod = await tryImport(() => import('./app.ts'));
   if (typeof appMod?.App !== 'function') {
     stderr.write('argonaut: app module unavailable\n');
     return EXIT.error;
@@ -367,9 +367,9 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
   const app = new appMod.App(client, term, caps, tui) as AppLike;
 
   // Permission requests from the loop become dialogs; the answers go back to the client.
-  const permMod = await tryImport('./permhandler.ts');
-  const dialogMod = await tryImport('./dialogs/permission.ts');
-  const questionMod = await tryImport('./dialogs/question.ts');
+  const permMod = await tryImport(() => import('./permhandler.ts'));
+  const dialogMod = await tryImport(() => import('./dialogs/permission.ts'));
+  const questionMod = await tryImport(() => import('./dialogs/question.ts'));
   const bus = (client as { bus?: { on?: unknown } }).bus;
   const bridge =
     permMod?.PermissionBridge && typeof bus?.on === 'function'
@@ -388,14 +388,14 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
   bridge?.start();
 
   // Hot reload: a saved tui.jsonc is applied to the running UI.
-  const tuiMod = await tryImport('./tuiconfig.ts');
+  const tuiMod = await tryImport(() => import('./tuiconfig.ts'));
   const stopWatch: (() => void) | undefined =
     typeof tuiMod?.watchTuiConfig === 'function' && typeof app.applyTuiConfig === 'function'
       ? tuiMod.watchTuiConfig((cfg: TuiConfigLike) => void app.applyTuiConfig?.(cfg), env)
       : undefined;
 
   // The screen: timeline, prompt and status bar, connected to a run loop.
-  const screenMod = await tryImport('./screen.ts');
+  const screenMod = await tryImport(() => import('./screen.ts'));
   const unmount: (() => void) | undefined =
     typeof screenMod?.mountScreen === 'function' && typeof app.pushComponent === 'function'
       ? screenMod.mountScreen(app, client, tui)

@@ -1,0 +1,48 @@
+name: release
+
+# Push a tag like v0.1.0 to build Argonaut for every platform and publish a GitHub release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux-x64 }
+          - { os: ubuntu-latest, target: linux-arm64 }
+          - { os: ubuntu-latest, target: windows-x64, ext: .exe }
+          - { os: macos-latest, target: darwin-arm64 }
+          - { os: macos-latest, target: darwin-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun build --compile --minify --target=bun-${{ matrix.target }} src/cli.ts --outfile dist/argonaut-${{ matrix.target }}${{ matrix.ext }}
+      # Apple Silicon refuses unsigned binaries; an ad-hoc signature is enough to run.
+      - if: startsWith(matrix.target, 'darwin')
+        run: codesign --force --sign - dist/argonaut-${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: argonaut-${{ matrix.target }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

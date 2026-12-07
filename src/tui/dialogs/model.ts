@@ -6,6 +6,10 @@
  * wave-2 contract so it can be tested in isolation with a fake buffer.
  */
 import type { ModelInfo } from '../../core/types.ts';
+import { prettyModel } from '../components/statusbar.ts';
+
+/** Argo models the free plan cannot use. */
+const ARGO_PAID = new Set(['river/kimi-k3.1-pro', 'river/kimi-k3', 'river/glm-5.3', 'river/qwen3.8-27b']);
 
 /* ------------------------------------------------------------------ */
 /* Minimal UI surface (matches tui/ui/component.ts contract)           */
@@ -162,6 +166,7 @@ export class ModelPickerDialog extends BaseComponent {
       .map((r) => {
         const s = Math.max(
           fuzzyScore(this.query, r.model.id),
+          r.model.provider === 'argo' ? fuzzyScore(this.query, prettyModel(r.spec)) : -1,
           fuzzyScore(this.query, r.model.provider) >> 1,
         );
         return { r, s };
@@ -293,9 +298,10 @@ export class ModelPickerDialog extends BaseComponent {
     buf.text(x + 2, y + 1, `search: ${this.query}▏`, { fg: theme.colors.fg ?? 'ansi7' });
 
     const rows = this.filtered();
-    const view = Math.max(1, h - 4);
-    // header row
-    buf.text(x + 2, y + 2, pad('MODEL', 28) + pad('CTX', 7) + pad('IN/OUT', 12) + 'CAPS', {
+    const view = Math.max(1, h - 5);
+    // header row: Argo models show their plan; other providers show context, price and capabilities
+    const argoOnly = rows.slice(this.scroll, this.scroll + view).every((r) => r.model.provider === 'argo');
+    buf.text(x + 2, y + 2, argoOnly ? '  ' + pad('Model', Math.max(10, w - 18)) + 'Plan' : pad('MODEL', 28) + pad('CTX', 7) + pad('IN/OUT', 12) + 'CAPS', {
       fg: muted,
       dim: true,
     });
@@ -306,6 +312,14 @@ export class ModelPickerDialog extends BaseComponent {
       if (!row) continue;
       const isSel = this.scroll + i === this.cursor;
       const style: Style = isSel ? { bg: sel, fg: theme.colors.fg, bold: true } : { fg: theme.colors.fg };
+      if (row.model.provider === 'argo') {
+        const tag = ARGO_PAID.has(row.model.id) ? 'paid plans' : 'free';
+        const name = prettyModel(row.spec).replace(/ \(free\)$/, '');
+        const line = (row.recent ? '● ' : '  ') + pad(name, Math.max(10, w - 18)) + tag;
+        buf.text(x + 2, ly, line.slice(0, w - 4), isSel ? style : { fg: theme.colors.fg });
+        if (!isSel) buf.text(x + 2 + line.length - tag.length, ly, tag, { fg: tag === 'free' ? (theme.colors.success ?? muted) : muted });
+        continue;
+      }
       const label =
         (row.recent ? '● ' : '  ') +
         pad(row.model.id, 26) +

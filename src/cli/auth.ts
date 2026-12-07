@@ -249,9 +249,7 @@ function fileKeychain(env: NodeJS.ProcessEnv): AuthKeychain {
 async function resolveKeychain(opts: AuthOptions): Promise<AuthKeychain> {
   if (opts.keychain) return opts.keychain;
   try {
-    // Indirection keeps this module compilable before core/keychain lands.
-    const spec = '../core/keychain';
-    const mod = (await import(spec)) as { getKeychain?: () => AuthKeychain };
+    const mod = (await import('../core/keychain.ts')) as { getKeychain?: () => AuthKeychain };
     if (typeof mod.getKeychain === 'function') return mod.getKeychain();
   } catch {
     /* module not present yet — fall through to the file-backed store */

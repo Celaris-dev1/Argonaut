@@ -53,9 +53,9 @@ const NOT_IMPLEMENTED = new Set(['mcp', 'update', 'uninstall', 'serve']);
  * type-checker from hard-failing when the module has not been written yet, and
  * lets us fall back gracefully at runtime.
  */
-async function tryImport(spec: string): Promise<any | null> {
+async function tryImport(load: () => Promise<any>): Promise<any | null> {
   try {
-    return await import(/* @vite-ignore */ spec);
+    return await load();
   } catch {
     return null;
   }
@@ -263,8 +263,8 @@ export function formatPaths(paths: ArgoPaths, field?: string): string {
 /** Build the shared storage stack for commands that need persistence. */
 export async function openStore(paths: ArgoPaths): Promise<{ db: any; store: any }> {
   await ensureDirs(paths);
-  const dbMod = await tryImport('./storage/db.ts');
-  const sessMod = await tryImport('./storage/sessions.ts');
+  const dbMod = await tryImport(() => import('./storage/db.ts'));
+  const sessMod = await tryImport(() => import('./storage/sessions.ts'));
   if (!dbMod?.Db || !sessMod?.SessionStore) {
     throw new Error('storage modules unavailable');
   }
@@ -334,7 +334,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     return EXIT.ok;
   }
 
-  const argsMod = await tryImport('./cli/args.ts');
+  const argsMod = await tryImport(() => import('./cli/args.ts'));
   let args: CliArgs;
   try {
     args = argsMod?.parseArgs ? argsMod.parseArgs(argv) : fallbackParseArgs(argv);
@@ -363,7 +363,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   }
 
   if (command === 'run' || args.flags.print) {
-    const runMod = await tryImport('./cli/run.ts');
+    const runMod = await tryImport(() => import('./cli/run.ts'));
     if (!runMod?.headlessMain) {
       err('run: headless-run module unavailable\n');
       return EXIT.error;
@@ -377,7 +377,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     if (io.tui) {
       return io.tui({ cwd, argv });
     }
-    const tuiMod = await tryImport('./tui/main.ts');
+    const tuiMod = await tryImport(() => import('./tui/main.ts'));
     if (!tuiMod?.openTui) {
       err('tui: module unavailable\n');
       return EXIT.error;
@@ -394,7 +394,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   }
 
   if (command === 'login' || command === 'logout' || command === 'whoami') {
-    const loginMod = await tryImport('./cli/login.ts');
+    const loginMod = await tryImport(() => import('./cli/login.ts'));
     if (!loginMod?.loginMain) {
       err(`${command}: not available\n`);
       return EXIT.error;
@@ -403,7 +403,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   }
 
   if (command === 'auth') {
-    const authMod = await tryImport('./cli/auth.ts');
+    const authMod = await tryImport(() => import('./cli/auth.ts'));
     if (!authMod?.authMain) {
       err('auth: not implemented\n');
       return EXIT.error;
@@ -414,8 +414,8 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   }
 
   if (command === 'doctor') {
-    const loaderMod = await tryImport('./config/loader.ts');
-    const doctorMod = await tryImport('./cli/doctor.ts');
+    const loaderMod = await tryImport(() => import('./config/loader.ts'));
+    const doctorMod = await tryImport(() => import('./cli/doctor.ts'));
     if (!loaderMod?.loadConfig || !doctorMod?.doctor) {
       err('doctor: modules unavailable\n');
       return EXIT.error;
