@@ -287,15 +287,17 @@ export class App {
       d.render({ ...ctx, focused: d === top && i === this.dialogs.length - 1 })
     })
 
-    // toasts: bottom-left, newest at the bottom
-    let y = rows - 1
-    const styleFor = (kind: string): Style =>
-      kind === 'error' ? { fg: 'error' } : { fg: 'accent' }
-    for (let i = this.toasts.length - 1; i >= 0 && y >= 0; i--) {
+    // toasts: top-right pills, newest at the top
+    const tc = (k: string) => this.deps.theme?.colors?.[k] ?? k
+    let ty = 0
+    for (let i = this.toasts.length - 1; i >= 0 && ty < rows - 3; i--) {
       const t = this.toasts[i]
       if (!t) continue
-      buf.text(1, y, `[${t.kind}] ${t.msg}`, styleFor(t.kind))
-      y--
+      const label = ` ${t.kind === 'error' ? '✕' : '•'} ${t.msg} `
+      const text = label.length > cols - 2 ? label.slice(0, Math.max(0, cols - 3)) + '… ' : label
+      const x = Math.max(0, cols - text.length - 1)
+      buf.text(x, ty, text, t.kind === 'error' ? { fg: '#ffffff', bg: tc('error'), bold: true } : { fg: tc('fg'), bg: tc('sel') })
+      ty++
     }
 
     const r = this.deps.renderer

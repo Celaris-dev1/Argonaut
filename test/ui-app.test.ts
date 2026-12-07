@@ -272,7 +272,7 @@ describe('App orchestrator', () => {
     const { term, app } = boot()
     app.toast('hello', 'error')
     app.tick()
-    expect(term.lastFrame()).toContain('[error] hello')
+    expect(term.lastFrame()).toContain('✕ hello')
     await Bun.sleep(70)
     app.tick()
     expect(term.lastFrame()).not.toContain('hello')

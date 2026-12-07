@@ -441,7 +441,7 @@ class LocalClient implements TuiClient {
       agent: this.current.agent,
       mode: this.current.mode,
       sessionCost: totals?.cost ?? 0,
-      contextUsedPct: Math.min(100, Math.round(((totals?.contextTokens ?? 0) / contextWindow) * 100)),
+      contextUsedPct: Math.min(100, Math.ceil(((totals?.contextTokens ?? 0) / contextWindow) * 100)),
       tokens: totals?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
       gitBranch: gitBranchOf(this.cwd),
     };

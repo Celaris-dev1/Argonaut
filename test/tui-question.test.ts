@@ -128,7 +128,8 @@ describe('question dialog on the virtual terminal', () => {
     term.feedKey('enter'); // submit
 
     await waitFor(() => term.text().includes('Using Postgres.'), 'streamed reply after the answer');
-    expect(term.text()).not.toContain('Which database?');
+    // The dialog is gone: the unchosen option is no longer on screen.
+    expect(term.text()).not.toContain('SQLite');
 
     term.feedKey('ctrl+c');
     expect(await exit).toBe(0);

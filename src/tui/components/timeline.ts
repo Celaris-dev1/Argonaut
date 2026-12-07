@@ -81,9 +81,18 @@ export interface MouseEventLike {
  * (wrapping is the renderer's job since it knows the content), scrolling and
  * clipping; the renderer owns what a message looks like.
  */
+export interface Span {
+  text: string;
+  style: Style;
+}
+
 export interface RenderedLine {
   text: string;
   style?: Style;
+  /** Styled runs drawn left to right instead of `text` when present. */
+  spans?: Span[];
+  /** Background colour painted across the whole row first. */
+  fill?: string;
 }
 
 export interface MessageRenderer {
@@ -258,6 +267,17 @@ export class Timeline {
     if (this.stick) this.scrollToBottom();
   }
 
+  /** Re-render every message (e.g. a tool finished and its view changed). */
+  refresh(): void {
+    for (const e of this.entries) {
+      e.lines = [];
+      e.height = 0;
+    }
+    this.dirty = true;
+    this.relayout();
+    if (this.stick) this.scrollToBottom();
+  }
+
   remove(id: string): void {
     const entry = this.byId.get(id);
     if (!entry) return;
@@ -418,6 +438,18 @@ export class Timeline {
         const row = y + (ln - startLine);
         const line = e.lines[ln - e.top];
         if (!line) continue;
+        if (line.fill) buf.fill(x, row, cw, 1, ' ', { bg: line.fill });
+        if (line.spans) {
+          let cx = x;
+          for (const span of line.spans) {
+            const room = x + cw - cx;
+            if (room <= 0) break;
+            const t = span.text.length > room ? span.text.slice(0, room) : span.text;
+            buf.text(cx, row, t, line.fill && !span.style.bg ? { ...span.style, bg: line.fill } : span.style);
+            cx += t.length;
+          }
+          continue;
+        }
         const text = line.text.length > cw ? line.text.slice(0, cw) : line.text;
         buf.text(x, row, text, line.style);
       }
@@ -554,7 +586,8 @@ export class Timeline {
       if (e.top + e.height <= startLine) continue;
       if (e.top >= endLine) break;
       for (let ln = Math.max(e.top, startLine); ln < Math.min(e.top + e.height, endLine); ln++) {
-        out.push(e.lines[ln - e.top]?.text ?? '');
+        const l = e.lines[ln - e.top];
+        out.push(l?.spans ? l.spans.map((sp) => sp.text).join('') : (l?.text ?? ''));
       }
     }
     return out;
