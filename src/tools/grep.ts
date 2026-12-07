@@ -272,7 +272,7 @@ function trimLine(text: string): string {
 
 /** ripgrep escapes NUL bytes as the literal text `\x00` in JSON payloads. */
 function looksBinary(text: string): boolean {
-  return text.includes('\\x00');
+  return text.includes('\u0000');
 }
 
 interface RgEvent {
