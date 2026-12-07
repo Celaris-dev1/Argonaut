@@ -16,3 +16,4 @@ This log records how long each stage took.
 - 18:32: wave 2 moved from a paid provider to a free private Qwen 3.8 27B model to save credit; 50 builders instead of 70.
 - 19:04: restarted from the saved wave 2 plan after the new model failed to produce a plan in one long reply.
 - 20:00: paused when the free model's hosts stopped answering; it resumes on its own when they return.
+- 2026-12-07: completion pass. Suite now 3189 pass, 0 fail (was 3135 pass, 16 fail). Added term-buffer, term-virtual, tuiconfig, SlashRegistry, fuzzyFilter. Still missing: core agent loop (src/core/loop.ts), snapshot store, keychain (referenced by src but never committed), so tui client, subagent tool and tui-exit test are blocked.
