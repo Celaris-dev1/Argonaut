@@ -230,6 +230,7 @@ class Loop {
       tools: context.tools,
       signal: this.signal,
       cacheHints: true,
+      sessionId,
     };
     if (opts.effort !== undefined) request.effort = opts.effort;
 

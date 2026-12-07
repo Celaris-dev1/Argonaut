@@ -229,13 +229,25 @@ describe('headlessMain — prompt sourcing', () => {
 });
 
 describe('headlessMain — config and flags', () => {
-  test('requires a model', async () => {
+  test('requires a model when another provider is configured', async () => {
     const h = makeHarness({
-      loadConfig: async () => ({ config: {}, layers: [], invalidKeys: [] }),
+      loadConfig: async () => ({
+        config: { providers: { anthropic: { apiKey: 'k' } } },
+        layers: [],
+        invalidKeys: [],
+      }),
     });
     const code = await headlessMain(args(), h.deps);
     expect(code).toBe(2);
     expect(h.err.join('')).toContain('no model');
+  });
+
+  test('uses the Argo default model when no other provider is configured', async () => {
+    const h = makeHarness({
+      loadConfig: async () => ({ config: {}, layers: [], invalidKeys: [] }),
+    });
+    await headlessMain(args(), h.deps);
+    expect(h.calls.created[0].model).toBe('argo/nemotron-3-ultra-550b-a55b-uncensored:free');
   });
 
   test('--model overrides config', async () => {

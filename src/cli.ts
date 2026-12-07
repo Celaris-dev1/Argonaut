@@ -27,8 +27,10 @@
 
 import { resolvePaths, ensureDirs, type ArgoPaths } from './lib/paths.ts';
 
+import { VERSION } from './lib/version.ts';
+
 /** Single source of truth for the Argonaut version (matches package.json). */
-export const VERSION = '0.1.0';
+export { VERSION };
 
 /** Exit codes per contract §8. */
 export const EXIT = {
@@ -214,6 +216,9 @@ export const USAGE = `argonaut ${VERSION} — a terminal coding agent
 Usage:
   argonaut                    open the interactive TUI
   argonaut run "prompt"       headless run (also: argonaut -p "prompt")
+  argonaut login              sign in to Argo (the default provider)
+  argonaut logout             sign out of Argo
+  argonaut whoami             show the Argo plan and limits
   argonaut auth <sub>         manage provider credentials
   argonaut doctor             check the local installation
   argonaut debug paths [k]    print resolved data/config/cache/log/db paths
@@ -386,6 +391,15 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
       mode: args.flags.mode,
       stderr: { write: (s: string) => err(s) },
     });
+  }
+
+  if (command === 'login' || command === 'logout' || command === 'whoami') {
+    const loginMod = await tryImport('./cli/login.ts');
+    if (!loginMod?.loginMain) {
+      err(`${command}: not available\n`);
+      return EXIT.error;
+    }
+    return loginMod.loginMain(command, { env, io: { out, err } });
   }
 
   if (command === 'auth') {

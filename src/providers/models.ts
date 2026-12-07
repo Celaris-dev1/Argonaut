@@ -66,6 +66,22 @@ const OPENAI: ModelInfo[] = [
   m('openai', 'o4-mini', 200_000, 100_000, 1.1, 4.4, { vision: true, reasoning: true }),
 ];
 
+/**
+ * Argo's hosted models, served through the signed-in Argo account. The server is
+ * authoritative for limits; these placeholders only size the UI and context budget.
+ */
+const ARGO: ModelInfo[] = [
+  m('argo', 'nemotron-3-ultra-550b-a55b-uncensored:free', 131_072, 16_384, 0, 0),
+  m('argo', 'nemotron-3.5-lightning-30b-a3b:free', 131_072, 16_384, 0, 0),
+  m('argo', 'laguna-xs-2.1:free', 131_072, 16_384, 0, 0),
+  m('argo', 'mistral-large-4-1t-a52b:free', 131_072, 16_384, 0, 0),
+  m('argo', 'glm-5.3-flash:free', 131_072, 16_384, 0, 0),
+  m('argo', 'particle-1-uncensored:free', 131_072, 16_384, 0, 0),
+  m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
+  m('argo', 'deepseek-v4.1-flash-fast', 131_072, 16_384, 0, 0),
+  m('argo', 'deepseek-v4.1-flash-abliterated-fast', 131_072, 16_384, 0, 0),
+];
+
 const GOOGLE: ModelInfo[] = [
   m('google', 'gemini-2.5-pro', 1_048_576, 65_536, 1.25, 10, { vision: true, reasoning: true }),
   m('google', 'gemini-2.5-flash', 1_048_576, 65_536, 0.3, 2.5, { vision: true, reasoning: true }),
@@ -92,6 +108,7 @@ const OLLAMA: ModelInfo[] = [
 
 /** Static catalog of bundled models across the wave-1 providers. */
 export const BUNDLED_MODELS: ModelInfo[] = [
+  ...ARGO,
   ...ANTHROPIC,
   ...OPENAI,
   ...GOOGLE,

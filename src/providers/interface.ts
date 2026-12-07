@@ -60,6 +60,8 @@ export interface PromptRequest {
   maxTokens?: number;
   signal: AbortSignal;
   cacheHints?: boolean;
+  /** The Argonaut session making the request; some providers sign or attribute by it. */
+  sessionId?: string;
 }
 
 export interface ToolSchema {
@@ -90,6 +92,8 @@ export interface ProviderCtx {
   http: HttpTransport;
   keychain: Keychain;
   config: LoadedConfig;
+  /** Process environment the provider reads paths and overrides from. Defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface ResolvedModel {

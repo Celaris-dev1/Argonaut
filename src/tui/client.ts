@@ -47,6 +47,8 @@ import type { ToolRegistry } from '../tools/interface.ts';
 import { registry } from '../providers/interface.ts';
 import type { ProviderRegistry, ResolvedModel } from '../providers/interface.ts';
 import { configureProviders } from '../providers/setup.ts';
+import { defaultModelSpec } from '../providers/argo.ts';
+import { getKeychain } from '../core/keychain.ts';
 import { Db } from '../storage/db.ts';
 import { SessionStore } from '../storage/sessions.ts';
 import { exportSession } from '../storage/session-ops.ts';
@@ -673,6 +675,8 @@ export async function createLocalClient(opts: LocalClientOptions): Promise<TuiCl
   const store = new SessionStore(db);
 
   const client = new LocalClient(loaded, store, cwd, paths.data);
+  const fallbackModel = await defaultModelSpec(loaded, getKeychain(env), env);
+  if (fallbackModel !== undefined) client.setModel(fallbackModel);
   if (opts.sessionId !== undefined) {
     await client.resumeSession(opts.sessionId);
   } else if (opts.continueLast === true) {

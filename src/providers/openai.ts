@@ -874,6 +874,14 @@ function httpError(status: number, detail: string): ArgoError {
 /* Factory                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The OpenAI-compatible adapter under another provider id. Other adapters (Argo)
+ * wrap it with their own transport and sign-in; the wire format stays here.
+ */
+export function openAICompatible(cfg: ProviderConfig, ctx: ProviderCtx, id: string): Provider {
+  return new OpenAIProvider(cfg, ctx, id);
+}
+
 export const factory: ProviderFactory = {
   type: 'openai',
   create(cfg: ProviderConfig, ctx: ProviderCtx): Provider {

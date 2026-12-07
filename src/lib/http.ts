@@ -92,11 +92,23 @@ async function readErrorBody(res: Response): Promise<string> {
   }
 }
 
+/** An HTTP failure that keeps its status and response body for callers that classify them. */
+export class HttpStatusError extends ArgoError {
+  constructor(
+    code: string,
+    message: string,
+    readonly status: number,
+    readonly body: string,
+  ) {
+    super(code, message);
+  }
+}
+
 function httpError(status: number, body: string): ArgoError {
   const code =
     status === 401 || status === 403 ? Codes.ProviderAuth : Codes.ProviderHttp;
   const detail = body ? `: ${body}` : '';
-  return new ArgoError(code, `HTTP ${status}${detail}`);
+  return new HttpStatusError(code, `HTTP ${status}${detail}`, status, body);
 }
 
 /** Merge caller headers with defaults, preserving caller casing. */

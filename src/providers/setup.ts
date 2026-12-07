@@ -14,12 +14,13 @@ import { factory as openai } from './openai.ts';
 import { factory as google } from './google.ts';
 import { factory as openrouter } from './openrouter.ts';
 import { factory as local } from './local.ts';
+import { factory as argo } from './argo.ts';
 import { factories as cloud } from './cloud.ts';
 import { registry } from './interface.ts';
 
 export function configureProviders(cfg: LoadedConfig, env: NodeJS.ProcessEnv = process.env): void {
-  registry.setContext({ http: new HttpClient(), keychain: getKeychain(env), config: cfg });
-  for (const f of [anthropic, openai, google, openrouter, local, ...cloud]) {
+  registry.setContext({ http: new HttpClient(), keychain: getKeychain(env), config: cfg, env });
+  for (const f of [argo, anthropic, openai, google, openrouter, local, ...cloud]) {
     registry.register(f);
   }
 }

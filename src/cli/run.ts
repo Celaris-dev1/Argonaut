@@ -15,6 +15,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve as resolvePath } from 'node:path';
 import type { CliArgs } from './args';
+import { getKeychain } from '../core/keychain';
+import { defaultModelSpec } from '../providers/argo';
 import { ArgoError, Codes } from '../core/errors';
 import type {
   EffortLevel,
@@ -295,7 +297,8 @@ export async function headlessMain(
     const cfg = loaded.config;
     deps.configureProviders(loaded, deps.env);
 
-    const model = flags.model ?? cfg.model;
+    const model =
+      flags.model ?? cfg.model ?? (await defaultModelSpec(loaded, getKeychain(deps.env), deps.env));
     if (!model) {
       throw usageError('no model configured (use --model or set "model" in settings)');
     }
