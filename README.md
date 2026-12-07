@@ -12,7 +12,11 @@ macOS and Linux:
 curl -fsSL https://argoai.top/argonaut/install.sh | sh
 ```
 
-Windows: download `argonaut-windows-x64.exe` from the [latest release](https://github.com/Celaris-dev1/Argonaut/releases/latest).
+Windows (PowerShell):
+
+```powershell
+irm https://argoai.top/argonaut/install.ps1 | iex
+```
 
 ## Use
 

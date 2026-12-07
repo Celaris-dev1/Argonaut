@@ -11,7 +11,7 @@ arch=$(uname -m)
 case "$os" in
   linux) os=linux ;;
   darwin) os=darwin ;;
-  *) echo "argonaut: $os is not supported by this installer. On Windows, download argonaut-windows-x64.exe from https://github.com/$REPO/releases/latest" >&2; exit 1 ;;
+  *) echo "argonaut: $os is not supported by this installer. On Windows, run this in PowerShell instead: irm https://argoai.top/argonaut/install.ps1 | iex" >&2; exit 1 ;;
 esac
 case "$arch" in
   x86_64|amd64) arch=x64 ;;
