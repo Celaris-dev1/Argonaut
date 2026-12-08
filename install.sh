@@ -47,7 +47,7 @@ if [ -n "$rg_target" ]; then
   else
     wget -q "$rg_url" -O "$DIR/rg.tar.gz" || true
   fi
-  if [ -f "$DIR/rg.tar.gz" ] && tar -xzf "$DIR/rg.tar.gz" -C "$DIR" --strip-components=1 "ripgrep-$RG_VERSION-$rg_target/rg" 2>/dev/null; then
+  if [ -f "$DIR/rg.tar.gz" ] && tar --no-same-owner -xzf "$DIR/rg.tar.gz" -C "$DIR" --strip-components=1 "ripgrep-$RG_VERSION-$rg_target/rg" 2>/dev/null; then
     chmod +x "$DIR/rg"
     [ "$os" = darwin ] && xattr -d com.apple.quarantine "$DIR/rg" 2>/dev/null || true
   else
