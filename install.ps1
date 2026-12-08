@@ -10,6 +10,18 @@ Write-Host 'Downloading Argonaut for Windows...'
 $ProgressPreference = 'SilentlyContinue'
 Invoke-WebRequest -UseBasicParsing "https://github.com/$repo/releases/latest/download/argonaut-windows-x64.exe" -OutFile "$exe.tmp"
 Move-Item -Force "$exe.tmp" $exe
+# Bundled ripgrep for the grep tool, dropped next to the argonaut binary.
+try {
+  $rgVersion = '14.1.1'
+  $rgZip = Join-Path $dir 'rg.zip'
+  Write-Host 'Downloading ripgrep for the grep tool...'
+  Invoke-WebRequest -UseBasicParsing "https://github.com/BurntSushi/ripgrep/releases/download/$rgVersion/ripgrep-$rgVersion-x86_64-pc-windows-msvc.zip" -OutFile $rgZip
+  Expand-Archive -Force $rgZip (Join-Path $dir 'rg-extract')
+  Move-Item -Force (Join-Path $dir "rg-extract\ripgrep-$rgVersion-x86_64-pc-windows-msvc\rg.exe") (Join-Path $dir 'rg.exe')
+  Remove-Item -Recurse -Force $rgZip, (Join-Path $dir 'rg-extract')
+} catch {
+  Write-Host 'argonaut: ripgrep download failed; the grep tool needs rg on PATH.'
+}
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if (($userPath -split ';') -notcontains $dir) {
   [Environment]::SetEnvironmentVariable('Path', "$dir;$userPath", 'User')

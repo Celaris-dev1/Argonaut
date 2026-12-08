@@ -29,6 +29,32 @@ else
 fi
 chmod +x "$DIR/argonaut.tmp"
 mv "$DIR/argonaut.tmp" "$DIR/argonaut"
+
+# Bundled ripgrep for the grep tool, dropped next to the argonaut binary.
+RG_VERSION="14.1.1"
+case "$os-$arch" in
+  linux-x64) rg_target="x86_64-unknown-linux-musl" ;;
+  linux-arm64) rg_target="aarch64-unknown-linux-gnu" ;;
+  darwin-x64) rg_target="x86_64-apple-darwin" ;;
+  darwin-arm64) rg_target="aarch64-apple-darwin" ;;
+  *) rg_target="" ;;
+esac
+if [ -n "$rg_target" ]; then
+  rg_url="https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep-$RG_VERSION-$rg_target.tar.gz"
+  echo "Downloading ripgrep for the grep tool…"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsL "$rg_url" -o "$DIR/rg.tar.gz" || true
+  else
+    wget -q "$rg_url" -O "$DIR/rg.tar.gz" || true
+  fi
+  if [ -f "$DIR/rg.tar.gz" ] && tar -xzf "$DIR/rg.tar.gz" -C "$DIR" --strip-components=1 "ripgrep-$RG_VERSION-$rg_target/rg" 2>/dev/null; then
+    chmod +x "$DIR/rg"
+    [ "$os" = darwin ] && xattr -d com.apple.quarantine "$DIR/rg" 2>/dev/null || true
+  else
+    echo "argonaut: ripgrep download failed; the grep tool needs rg on PATH." >&2
+  fi
+  rm -f "$DIR/rg.tar.gz"
+fi
 # macOS quarantines downloaded binaries; clear it so the first run is not blocked.
 [ "$os" = darwin ] && xattr -d com.apple.quarantine "$DIR/argonaut" 2>/dev/null || true
 

@@ -86,6 +86,19 @@ export function resolveRipgrepBinary(): string {
   if (override && override.trim() !== '') return override;
 
   const name = binaryName();
+
+  // Installed layout: the installer drops `rg` next to the argonaut binary
+  // (~/.argonaut/bin/rg). In a compiled binary import.meta.url points into
+  // the embedded filesystem, so the vendor walk below cannot find it.
+  const execDir = dirname(process.execPath);
+  for (const candidate of [
+    join(execDir, name),
+    join(execDir, 'vendor', 'ripgrep', platformDir(), name),
+    join(process.env.HOME ?? '', '.argonaut', 'bin', name),
+  ]) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+
   let dir = dirname(fileURLToPath(import.meta.url));
   for (let i = 0; i < 8; i += 1) {
     const candidate = join(dir, 'vendor', 'ripgrep', platformDir(), name);

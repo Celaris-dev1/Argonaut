@@ -488,7 +488,12 @@ interface RipgrepHit {
 
 function findRipgrep(vendorDir: string): RipgrepHit | null {
   const binaryName = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  const execDir = path.dirname(process.execPath);
   const candidates = [
+    // Installed layout: installer drops rg next to the argonaut binary.
+    path.join(execDir, binaryName),
+    path.join(execDir, 'vendor', 'ripgrep', `${process.platform}-${process.arch}`, binaryName),
+    path.join(process.env.HOME ?? '', '.argonaut', 'bin', binaryName),
     path.join(vendorDir, 'ripgrep', `${process.platform}-${process.arch}`, binaryName),
     path.join(vendorDir, 'ripgrep', process.platform, binaryName),
     path.join(vendorDir, 'ripgrep', binaryName),
@@ -506,6 +511,13 @@ function findRipgrep(vendorDir: string): RipgrepHit | null {
   walkForBinary(vendorDir, 0, binaryName, matches);
   for (const match of matches) {
     const hit = statBinary(match);
+    if (hit) return hit;
+  }
+
+  // System ripgrep on PATH also satisfies the grep tool.
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const hit = statBinary(path.join(dir, binaryName));
     if (hit) return hit;
   }
   return null;
