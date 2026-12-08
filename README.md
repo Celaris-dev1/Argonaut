@@ -31,6 +31,26 @@ The first time, type `/login` and approve the sign-in in your browser. Then ask 
 - `/help` lists every command
 - `argonaut run -p "fix the failing test"` runs once without the interface
 
+## Skills
+
+A skill is a folder with a `SKILL.md` (name + description frontmatter, then
+instructions). Drop one into `.argonaut/skills/` in your project or the user
+skills folder and Argonaut picks it up. Manage them from the terminal:
+
+```sh
+argonaut skills list
+argonaut skills add ./my-skill
+argonaut skills add github:owner/repo
+argonaut skills add https://example.com/skills.zip
+argonaut skills new my-skill
+argonaut skills remove my-skill
+argonaut skills path
+```
+
+`add` accepts a single skill or a pack of many, installs into the user
+skills folder, and never runs install scripts. Argonaut ships with a bundled
+security skills pack.
+
 ## Models
 
 The free plan includes 16 hosted models, among them Nemotron 3 Ultra Uncensored (the default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3 Flash, Mistral Large 4 and MiniMax M3.1 Flash, with 5M tokens a day. Paid Argo plans add Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8.

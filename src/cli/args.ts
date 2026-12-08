@@ -105,6 +105,7 @@ const SUBCOMMANDS = new Set([
   'mcp',
   'debug',
   'doctor',
+  'skills',
   'update',
   'uninstall',
 ]);

@@ -167,6 +167,20 @@ function parseFrontmatter(raw: string): Frontmatter {
     const key = normalizeKey(kv[1]!);
     const value = kv[2]!.trim();
 
+    if (/^[>|][+-]?$/.test(value)) {
+      // YAML block scalar: indented lines that follow form the value.
+      const parts: string[] = [];
+      while (i + 1 < end) {
+        const next = lines[i + 1]!;
+        if (next.trim() !== '' && !/^\s/.test(next)) break;
+        parts.push(next.trim());
+        i++;
+      }
+      data[key] = parts.filter(Boolean).join(value.startsWith('>') ? ' ' : '\n');
+      listKey = null;
+      continue;
+    }
+
     if (value === '') {
       data[key] = [];
       listKey = key;
@@ -237,7 +251,7 @@ function cleanBody(body: string): string {
   return body.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
 }
 
-function projectSkillDirs(root: string): string[] {
+export function projectSkillDirs(root: string): string[] {
   return [
     join(root, '.argonaut', 'skills'),
     join(root, '.claude', 'skills'),
@@ -246,7 +260,7 @@ function projectSkillDirs(root: string): string[] {
   ];
 }
 
-function userSkillDirs(env: NodeJS.ProcessEnv): string[] {
+export function userSkillDirs(env: NodeJS.ProcessEnv): string[] {
   const explicit = env.ARGONAUT_CONFIG_DIR;
   const xdg = env.XDG_CONFIG_HOME;
   const home = env.HOME && env.HOME.trim().length > 0 ? env.HOME : homedir();
@@ -381,9 +395,11 @@ async function readSkill(
  * the native `.argonaut` layout shadows the compat layouts. Results are sorted
  * by name so callers (and tests) see a stable order.
  */
-export async function loadSkills(cwd: string): Promise<Skill[]> {
+export async function loadSkills(
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Skill[]> {
   const root = resolve(cwd);
-  const env = process.env;
   const roots = [...projectSkillDirs(root), ...userSkillDirs(env)];
 
   const byName = new Map<string, Skill>();

@@ -113,6 +113,14 @@ const DOCTOR_FLAGS: FlagDoc[] = [
   { flags: '--json', desc: 'emit results as JSON instead of plain text' },
 ];
 
+const SKILLS_FLAGS: FlagDoc[] = [
+  { flags: 'list', arg: '[--json]', desc: 'list discovered skills with descriptions and paths' },
+  { flags: 'add', arg: '<source> [--force]', desc: 'install from a folder, .zip/.tar.gz, https URL, or github:owner/repo[/subdir][@ref]' },
+  { flags: 'new', arg: '<name> [--user]', desc: 'scaffold a new skill in .argonaut/skills (or the user folder)' },
+  { flags: 'remove', arg: '<name>', desc: 'remove an installed skill' },
+  { flags: 'path', desc: 'print the drop-in skill directories' },
+];
+
 const MCP_FLAGS: FlagDoc[] = [
   { flags: 'serve', desc: 'expose argonaut tools over the MCP stdio transport' },
   { flags: 'list', desc: 'list configured MCP servers' },
@@ -177,6 +185,17 @@ export const COMMANDS: CommandHelp[] = [
       'Exits 0 when every check passes, 1 otherwise.',
     ],
     flags: DOCTOR_FLAGS,
+  },
+  {
+    name: 'skills',
+    summary: 'manage drop-in skills',
+    usage: 'argonaut skills <list|add|new|remove|path> [args]',
+    description: [
+      'A skill is a folder with a SKILL.md. Drop one into a skills folder',
+      'and Argonaut discovers it; `skills add` installs a skill or a whole',
+      'pack from a folder, archive, URL, or GitHub repo.',
+    ],
+    flags: SKILLS_FLAGS,
   },
   {
     name: 'mcp',

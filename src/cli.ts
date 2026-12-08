@@ -221,6 +221,7 @@ Usage:
   argonaut whoami             show the Argo plan and limits
   argonaut auth <sub>         manage provider credentials
   argonaut doctor             check the local installation
+  argonaut skills <sub>       list/add/new/remove drop-in skills
   argonaut debug paths [k]    print resolved data/config/cache/log/db paths
 
 Options:
@@ -332,6 +333,17 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   if (argv.includes('--version') || argv.includes('-V')) {
     out(`${VERSION}\n`);
     return EXIT.ok;
+  }
+
+  // `skills` parses its own flags (--force, --user, github: sources), so it
+  // is dispatched before the general argv parser sees it.
+  if (argv[0] === 'skills') {
+    const skillsMod = await tryImport(() => import('./cli/skills.ts'));
+    if (!skillsMod?.skillsMain) {
+      err('skills: module unavailable\n');
+      return EXIT.error;
+    }
+    return skillsMod.skillsMain(argv.slice(1), { cwd, env, out, err });
   }
 
   const argsMod = await tryImport(() => import('./cli/args.ts'));
