@@ -55,6 +55,22 @@ if [ -n "$rg_target" ]; then
   fi
   rm -f "$DIR/rg.tar.gz"
 fi
+# Bundled security skills (hack-skills + defensive checks) into the user
+# skills directory Argonaut discovers: <config>/argonaut/skills.
+SKILLS_DIR="${ARGONAUT_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/argonaut}/skills"
+echo "Downloading bundled security skills…"
+mkdir -p "$SKILLS_DIR"
+if command -v curl >/dev/null 2>&1; then
+  curl -fsL "https://codeload.github.com/$REPO/tar.gz/refs/heads/main" -o "$DIR/skills.tar.gz" || true
+else
+  wget -q "https://codeload.github.com/$REPO/tar.gz/refs/heads/main" -O "$DIR/skills.tar.gz" || true
+fi
+if [ -f "$DIR/skills.tar.gz" ] && tar --no-same-owner -xzf "$DIR/skills.tar.gz" -C "$SKILLS_DIR" --strip-components=2 "Argonaut-main/skills" 2>/dev/null; then
+  echo "Security skills installed to $SKILLS_DIR"
+else
+  echo "argonaut: skills download failed; Argonaut still works without them." >&2
+fi
+rm -f "$DIR/skills.tar.gz"
 # macOS quarantines downloaded binaries; clear it so the first run is not blocked.
 [ "$os" = darwin ] && xattr -d com.apple.quarantine "$DIR/argonaut" 2>/dev/null || true
 

@@ -22,6 +22,21 @@ try {
 } catch {
   Write-Host 'argonaut: ripgrep download failed; the grep tool needs rg on PATH.'
 }
+# Bundled security skills into the user skills directory Argonaut discovers.
+try {
+  $configBase = if ($env:ARGONAUT_CONFIG_DIR) { $env:ARGONAUT_CONFIG_DIR } elseif ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME 'argonaut' } else { Join-Path $HOME '.config\argonaut' }
+  $skillsDir = Join-Path $configBase 'skills'
+  New-Item -ItemType Directory -Force -Path $skillsDir | Out-Null
+  $skillsZip = Join-Path $dir 'skills.zip'
+  Write-Host 'Downloading bundled security skills...'
+  Invoke-WebRequest -UseBasicParsing "https://codeload.github.com/$repo/zip/refs/heads/main" -OutFile $skillsZip
+  Expand-Archive -Force $skillsZip (Join-Path $dir 'skills-extract')
+  Copy-Item -Recurse -Force (Join-Path $dir 'skills-extract\Argonaut-main\skills\*') $skillsDir
+  Remove-Item -Recurse -Force $skillsZip, (Join-Path $dir 'skills-extract')
+  Write-Host "Security skills installed to $skillsDir"
+} catch {
+  Write-Host 'argonaut: skills download failed; Argonaut still works without them.'
+}
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if (($userPath -split ';') -notcontains $dir) {
   [Environment]::SetEnvironmentVariable('Path', "$dir;$userPath", 'User')

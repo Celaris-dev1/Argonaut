@@ -30,6 +30,7 @@ import { SteeringQueue } from '../core/steering.ts';
 import { TurnBudget } from '../core/budget.ts';
 import { AgentRegistry } from '../core/agents.ts';
 import { loadInstructions } from '../core/instructions.ts';
+import { loadSkills } from '../core/skills.ts';
 import { runLoop } from '../core/loop.ts';
 import { SnapshotStore } from '../core/snapshot.ts';
 import { UndoStack } from '../core/undo.ts';
@@ -298,7 +299,7 @@ class LocalClient implements TuiClient {
         askUser: this.askUserFor(sessionId, steering.signal),
         effort: this.current.effort,
         instructions: instructions.text ? [instructions.text] : [],
-        skills: [],
+        skills: await loadSkills(this.cwd).catch(() => []),
         mode: this.current.mode,
       });
       await this.addTotals(sessionId, result.usage, result.costUsd ?? 0);
