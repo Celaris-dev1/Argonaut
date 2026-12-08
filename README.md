@@ -1,10 +1,43 @@
 # Argonaut
 
-The uncensored coding agent for your terminal, by [Argo](https://argoai.top).
+**The coding agent that doesn't lecture you.**
 
-Argonaut reads your code, edits files, runs commands and checks its own work, using open models that don't refuse. It's free to use with an Argo account.
+Argonaut is an uncensored coding agent for your terminal, by
+[Argo](https://argoai.top). It reads your code, edits files, runs commands
+and checks its own work — using open models that don't refuse legitimate
+security research, red-teaming, or automation work just because a keyword
+tripped a filter.
 
-## Install
+Free with an Argo account. No API key needed to start.
+
+![Argonaut home screen](docs/argonaut-home.png)
+
+## Why Argonaut exists
+
+Mainstream coding agents are excellent — until your work looks like
+security work. Audit your own auth flow, write a fuzzer, test how your app
+handles a malformed payload, automate something a platform would rather you
+did by hand: that's where refusals, lectures and account warnings start.
+
+Argonaut is built for that work:
+
+- **Uncensored models by default** — Nemotron 3 Ultra Uncensored out of the
+  box, plus abliterated and open models that answer the question you asked.
+- **105 bundled security skills** — offensive and defensive playbooks
+  (recon, auth bypass testing, SSRF, IDOR, secrets scanning, red-team tool
+  index and more) installed automatically, ready for the agent to use.
+- **A real terminal agent** — reads the repo, edits files, runs your tests,
+  greps with bundled ripgrep, and iterates until the work checks out.
+- **Free to start** — 16 hosted models and 5M tokens a day on the free
+  Argo plan. Paid plans add more models and higher limits.
+- **Bring your own keys too** — Anthropic, OpenAI, Google, OpenRouter, or a
+  local Ollama, if you prefer.
+
+Argonaut is the terminal companion to [Argo](https://argoai.top), the
+platform that gives AI agents their own computers — 1,099 users and
+growing, with no paid marketing.
+
+## Install (30 seconds)
 
 macOS and Linux:
 
@@ -18,24 +51,71 @@ Windows (PowerShell):
 irm https://argoai.top/argonaut/install.ps1 | iex
 ```
 
-## Use
+Then:
 
 ```sh
 cd your-project
 argonaut
 ```
 
-The first time, type `/login` and approve the sign-in in your browser. Then ask for what you want built, fixed or explained.
+First run: type `/login` and approve the sign-in in your browser with your
+free Argo account. That's it — ask for what you want built, fixed or
+explained.
 
-- `/model` picks a model
-- `/help` lists every command
-- `argonaut run -p "fix the failing test"` runs once without the interface
+Prebuilt binaries for Linux, macOS and Windows are on the
+[releases page](https://github.com/Celaris-dev1/Argonaut/releases).
+Short link: [argonautcli.com](https://argonautcli.com).
 
-## Skills
+## See it work
+
+A security review of your own codebase — the kind of task that gets
+refused elsewhere:
+
+```text
+$ argonaut
+> Audit the auth flow in src/auth for IDOR and broken access control.
+  List every route that takes a user id, check it verifies ownership,
+  and write a failing test for anything that doesn't.
+
+  Reading src/auth/routes.ts, src/auth/session.ts …
+  Found 14 routes taking a user id. 12 verify ownership.
+  2 don't: GET /api/users/:id/invoices, DELETE /api/users/:id/keys
+  Writing test/auth-idor.test.ts …
+  Running tests: 2 failing, as expected — the holes are real.
+  Want me to patch both routes and re-run?
+```
+
+Or headless, in scripts and CI:
+
+```sh
+argonaut run -p "fix the failing test in test/parser.test.ts"
+argonaut skills list          # see the 105 bundled security skills
+argonaut doctor               # check your install
+```
+
+![Argonaut commands](docs/argonaut-commands.png)
+
+## Argonaut vs Claude Code / Codex
+
+Honest version:
+
+| | Argonaut | Claude Code / Codex |
+|---|---|---|
+| Security research, red-teaming, fuzzing your own systems | Built for it, 105 bundled skills | Frequently refused or lectured |
+| Models | Open/uncensored hosted models, free tier, or your own keys | Frontier proprietary models |
+| Raw reasoning strength | Good, improving | Still the strongest available |
+| Price to start | Free (5M tokens/day) | Paid subscription / API billing |
+| Terminal workflow | TUI + headless runs, skills, MCP | TUI + headless runs, skills, MCP |
+
+If you want the smartest model for everyday product code and never touch
+security work, the frontier tools are great. If your agent keeps refusing
+your actual job, Argonaut won't.
+
+## Skills: drop-in expertise
 
 A skill is a folder with a `SKILL.md` (name + description frontmatter, then
-instructions). Drop one into `.argonaut/skills/` in your project or the user
-skills folder and Argonaut picks it up. Manage them from the terminal:
+instructions). Argonaut ships with 105 security skills and picks up yours
+automatically:
 
 ```sh
 argonaut skills list
@@ -47,17 +127,47 @@ argonaut skills remove my-skill
 argonaut skills path
 ```
 
-`add` accepts a single skill or a pack of many, installs into the user
-skills folder, and never runs install scripts. Argonaut ships with a bundled
-security skills pack.
+`add` accepts a single skill or a whole pack, installs into your user
+skills folder, and never runs install scripts. Project skills live in
+`.argonaut/skills/`.
 
 ## Models
 
-The free plan includes 16 hosted models, among them Nemotron 3 Ultra Uncensored (the default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3 Flash, Mistral Large 4 and MiniMax M3.1 Flash, with 5M tokens a day. Paid Argo plans add Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8.
+Free plan: 16 hosted models, including Nemotron 3 Ultra Uncensored (the
+default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3 Flash,
+Mistral Large 4 and MiniMax M3.1 Flash — 5M tokens a day.
 
-You can also bring your own keys for Anthropic, OpenAI, Google, OpenRouter or a local Ollama.
+Paid Argo plans add Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8 with
+higher limits. `/model` switches anytime.
 
 Uncensored models powered by Uncensored Labs.
+
+## FAQ
+
+**Is it really free?**
+Yes. Sign in with a free Argo account and you get 16 hosted models with
+5M tokens a day. Paid Argo plans raise limits and add models.
+
+**Do I need an API key?**
+No. Hosted models work after `/login`. Bring-your-own-key is optional.
+
+**What does "uncensored" mean here?**
+The default models don't refuse security research, red-teaming or
+automation tasks on your own systems. You're still responsible for what
+you run and where you point it — only test systems you own or have
+permission to test.
+
+**Which platforms?**
+Linux, macOS and Windows. One install command each, above.
+
+**How is this different from Argo?**
+[Argo](https://argoai.top) gives AI agents their own cloud computers.
+Argonaut is the same idea in your terminal, on your machine, in your repo.
+One account covers both.
+
+**Something's broken.**
+Run `argonaut doctor` first — it checks config, providers and bundled
+tools. Then open an issue with its output.
 
 ## Build from source
 
@@ -66,3 +176,7 @@ bun install
 bun run src/cli.ts
 bun test
 ```
+
+---
+
+Built by [Argo](https://argoai.top) · [argonautcli.com](https://argonautcli.com)
