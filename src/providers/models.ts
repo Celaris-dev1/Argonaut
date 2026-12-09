@@ -91,6 +91,10 @@ const ARGO: ModelInfo[] = [
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
   // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
   m('argo', 'glm-5.4', 131_072, 16_384, 0, 0, { reasoning: true }),
+  // Luminia AETHOS, free for all plans (dedicated node, may be slow).
+  m('argo', 'aethos-symbiosis-v2', 131_072, 16_384, 0, 0, { reasoning: true }),
+  m('argo', 'aethos-palamedes', 131_072, 16_384, 0, 0, { reasoning: true }),
+  m('argo', 'aethos-cerberus', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'deepseek-v4.1-flash-fast', 131_072, 16_384, 0, 0),
   m('argo', 'deepseek-v4.1-flash-abliterated-fast', 131_072, 16_384, 0, 0),
 ];

@@ -1,6 +1,6 @@
 {
   "name": "argonaut",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Argonaut — a terminal coding agent.",
   "type": "module",
