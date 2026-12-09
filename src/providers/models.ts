@@ -89,6 +89,8 @@ const ARGO: ModelInfo[] = [
   m('argo', 'river/glm-5.3', 131_072, 16_384, 0, 0),
   m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
+  // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
+  m('argo', 'glm-5.4', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'deepseek-v4.1-flash-fast', 131_072, 16_384, 0, 0),
   m('argo', 'deepseek-v4.1-flash-abliterated-fast', 131_072, 16_384, 0, 0),
 ];
