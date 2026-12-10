@@ -89,6 +89,9 @@ const ARGO: ModelInfo[] = [
   m('argo', 'river/glm-5.3', 131_072, 16_384, 0, 0),
   m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
+  // GPT-6.1 Sol free for all plans; GPT-6 Astra paid only (gateway serves free accounts Sol).
+  m('argo', 'gpt-6.1-sol', 131_072, 16_384, 0, 0, { reasoning: true }),
+  m('argo', 'gpt-6-astra', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
   m('argo', 'glm-5.4', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Luminia AETHOS, free for all plans (dedicated node, may be slow).
