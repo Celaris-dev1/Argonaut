@@ -9,7 +9,7 @@
  * calls `replyPermission`, which settles the loop's pending prompt. Interrupting a
  * turn settles any prompt it is waiting on as a rejection.
  */
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type {
@@ -48,7 +48,7 @@ import type { ToolRegistry } from '../tools/interface.ts';
 import { registry } from '../providers/interface.ts';
 import type { ProviderRegistry, ResolvedModel } from '../providers/interface.ts';
 import { configureProviders } from '../providers/setup.ts';
-import { defaultModelSpec } from '../providers/argo.ts';
+import { defaultModelSpec, loadSignIn } from '../providers/argo.ts';
 import { getKeychain } from '../core/keychain.ts';
 import { Db } from '../storage/db.ts';
 import { SessionStore } from '../storage/sessions.ts';
@@ -78,6 +78,8 @@ export interface TuiState {
   contextUsedPct: number;
   tokens: Usage;
   gitBranch: string;
+  /** Signed-in Argo plan name, when known. */
+  plan?: string;
 }
 
 export interface TuiClient {
@@ -98,7 +100,7 @@ export interface TuiClient {
   redo(): Promise<string[] | null>;
   rewind(messageId: string, mode: 'both' | 'conversation' | 'code'): Promise<void>;
   compact(focus?: string): Promise<void>;
-  setModel(spec: string): void;
+  setModel(spec: string, opts?: { persist?: boolean }): void;
   setAgent(name: string): void;
   setMode(m: PermissionMode): void;
   setEffort(e: EffortLevel): void;
@@ -163,11 +165,15 @@ class LocalClient implements TuiClient {
   private readonly agents: AgentRegistry;
   private current: { model: string; agent: string; mode: PermissionMode; effort?: EffortLevel };
 
+  /** Signed-in Argo plan name, set at startup when known. */
+  plan: string | undefined;
+
   constructor(
     readonly config: LoadedConfig,
     private readonly store: SessionStore,
     private readonly cwd: string,
     dataDir: string,
+    private readonly configDir?: string,
   ) {
     this.tools = createBuiltinTools();
     this.permissions = new PermissionEngine(config as ConstructorParameters<typeof PermissionEngine>[0], cwd);
@@ -416,9 +422,15 @@ class LocalClient implements TuiClient {
   /* settings and state                                                */
   /* ---------------------------------------------------------------- */
 
-  setModel(spec: string): void {
+  setModel(spec: string, opts?: { persist?: boolean }): void {
     registry.resolve(spec);
     this.current.model = spec;
+    if (opts?.persist === false) return;
+    // Persist so the choice survives restart: session meta + user config.
+    // Best-effort and async; a failed write never blocks the switch.
+    this.config.config.model = spec;
+    if (this.active) void this.store.setModel(this.active, spec).catch(() => {});
+    if (this.configDir) void persistUserModel(this.configDir, spec).catch(() => {});
   }
 
   setAgent(name: string): void {
@@ -445,6 +457,7 @@ class LocalClient implements TuiClient {
       contextUsedPct: Math.min(100, Math.ceil(((totals?.contextTokens ?? 0) / contextWindow) * 100)),
       tokens: totals?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
       gitBranch: gitBranchOf(this.cwd),
+      ...(this.plan !== undefined ? { plan: this.plan } : {}),
     };
   }
 
@@ -662,6 +675,27 @@ function gitBranchOf(cwd: string): string {
   }
 }
 
+/**
+ * Write `model` into the user settings.json, preserving other keys.
+ * A malformed existing file is left untouched (the switch still applies
+ * for this session) rather than being overwritten.
+ */
+export async function persistUserModel(configDir: string, spec: string): Promise<void> {
+  const file = join(configDir, 'settings.json');
+  let settings: Record<string, unknown> = {};
+  try {
+    const raw = await readFile(file, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    settings = parsed as Record<string, unknown>;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return;
+  }
+  settings.model = spec;
+  await mkdir(configDir, { recursive: true });
+  await writeFile(file, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+}
+
 /** Build the in-process client: loads config and providers, opens storage, and picks the session. */
 export async function createLocalClient(opts: LocalClientOptions): Promise<TuiClient> {
   const env = opts.env ?? process.env;
@@ -675,9 +709,11 @@ export async function createLocalClient(opts: LocalClientOptions): Promise<TuiCl
   db.migrate();
   const store = new SessionStore(db);
 
-  const client = new LocalClient(loaded, store, cwd, paths.data);
+  const client = new LocalClient(loaded, store, cwd, paths.data, paths.config);
+  const signIn = await loadSignIn(getKeychain(env)).catch(() => null);
+  if (signIn?.plan) client.plan = signIn.plan;
   const fallbackModel = await defaultModelSpec(loaded, getKeychain(env), env);
-  if (fallbackModel !== undefined) client.setModel(fallbackModel);
+  if (fallbackModel !== undefined) client.setModel(fallbackModel, { persist: false });
   if (opts.sessionId !== undefined) {
     await client.resumeSession(opts.sessionId);
   } else if (opts.continueLast === true) {

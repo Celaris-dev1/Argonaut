@@ -7,9 +7,17 @@
  */
 import type { ModelInfo } from '../../core/types.ts';
 import { prettyModel } from '../components/statusbar.ts';
+import {
+  ARGO_DESCRIPTORS,
+  ARGO_FREE_SUBSTITUTE,
+  argoTierTag,
+  isArgoPaid,
+  isPaidPlan,
+  modelSection,
+  sortModelsForPicker,
+} from '../../providers/models.ts';
 
-/** Argo models the free plan cannot use. */
-const ARGO_PAID = new Set(['river/kimi-k3.1-pro', 'river/kimi-k3', 'river/glm-5.3', 'river/qwen3.8-27b']);
+export { isArgoPaid };
 
 /* ------------------------------------------------------------------ */
 /* Minimal UI surface (matches tui/ui/component.ts contract)           */
@@ -115,6 +123,16 @@ export interface ModelRow {
   model: ModelInfo;
   spec: string;
   recent: boolean;
+  /** True for the model currently in use (marked \u2713). */
+  current: boolean;
+  section: string;
+}
+
+export interface ModelPickerOptions {
+  /** Spec of the model currently in use. */
+  current?: string;
+  /** Signed-in Argo plan name (e.g. 'scout', 'navigator'); undefined = unknown. */
+  plan?: string;
 }
 
 export class ModelPickerDialog extends BaseComponent {
@@ -125,11 +143,14 @@ export class ModelPickerDialog extends BaseComponent {
   private _result: Promise<string | null>;
   private resolve!: (v: string | null) => void;
   private done = false;
+  /** Paid model awaiting free-plan confirmation, if any. */
+  private confirmRow: ModelRow | null = null;
 
   constructor(
     private models: ModelInfo[],
     private recent: string[],
     private cb: (spec: string) => void,
+    private opts: ModelPickerOptions = {},
   ) {
     super();
     this._result = new Promise<string | null>((res) => (this.resolve = res));
@@ -139,23 +160,24 @@ export class ModelPickerDialog extends BaseComponent {
     return this._result;
   }
 
-  /** All rows: recent models first (in recent order), then the rest. */
+  /**
+   * All rows in picker order: recommended Argo models first, then Argo free,
+   * Argo paid, then other providers. Recent/current are flags, not positions,
+   * so the list never reshuffles under the user.
+   */
   rows(): ModelRow[] {
-    const bySpec = new Map(this.models.map((m) => [modelSpec(m), m]));
-    const seen = new Set<string>();
-    const out: ModelRow[] = [];
-    for (const spec of this.recent) {
-      const m = bySpec.get(spec);
-      if (m && !seen.has(spec)) {
-        out.push({ model: m, spec, recent: true });
-        seen.add(spec);
-      }
-    }
-    for (const m of this.models) {
+    const recent = new Set(this.recent);
+    const current = this.opts.current ?? this.recent[0];
+    return sortModelsForPicker(this.models).map((m) => {
       const spec = modelSpec(m);
-      if (!seen.has(spec)) out.push({ model: m, spec, recent: false });
-    }
-    return out;
+      return {
+        model: m,
+        spec,
+        recent: recent.has(spec),
+        current: spec === current,
+        section: modelSection(m),
+      };
+    });
   }
 
   /** Filtered + ranked rows for the current query. */
@@ -204,26 +226,78 @@ export class ModelPickerDialog extends BaseComponent {
     }
   }
 
+  /** Free plan picking a paid Argo model: confirm the substitute instead of silently swapping. */
+  private needsConfirm(row: ModelRow): boolean {
+    return (
+      row.model.provider === 'argo' &&
+      isArgoPaid(row.model.id) &&
+      this.opts.plan !== undefined &&
+      !isPaidPlan(this.opts.plan)
+    );
+  }
+
   private choose(row: ModelRow): void {
     if (this.done) return;
+    if (this.confirmRow !== row && this.needsConfirm(row)) {
+      this.confirmRow = row;
+      return;
+    }
+    this.confirmRow = null;
     this.done = true;
-    this.cb(row.spec);
-    this.resolve(row.spec);
+    // On a free plan the gateway serves the substitute; select it honestly
+    // rather than labelling the session with a model that is not running.
+    const spec = this.needsConfirm(row) ? (ARGO_FREE_SUBSTITUTE[row.model.id] ?? row.spec) : row.spec;
+    this.cb(spec);
+    this.resolve(spec);
+  }
+
+  /** Display lines: section headers interleaved with rows (unfiltered view). */
+  lines(): Array<{ header: string } | { row: ModelRow; index: number }> {
+    const rows = this.filtered();
+    if (this.query) return rows.map((row, index) => ({ row, index }));
+    const out: Array<{ header: string } | { row: ModelRow; index: number }> = [];
+    let section = '';
+    rows.forEach((row, index) => {
+      if (row.section !== section) {
+        section = row.section;
+        out.push({ header: section });
+      }
+      out.push({ row, index });
+    });
+    return out;
   }
 
   private clampScroll(): void {
     const f = this.filtered();
-    const view = Math.max(1, this.rect.h - 5); // title + query + header + footer + borders
-    if (this.cursor < this.scroll) this.scroll = this.cursor;
-    if (this.cursor >= this.scroll + view) this.scroll = this.cursor - view + 1;
-    if (this.scroll > Math.max(0, f.length - view)) this.scroll = Math.max(0, f.length - view);
     if (this.cursor >= f.length) this.cursor = Math.max(0, f.length - 1);
+    const lines = this.lines();
+    const view = Math.max(1, this.rect.h - 5); // title + query + header + footer + borders
+    const cursorLine = lines.findIndex((l) => 'row' in l && l.index === this.cursor);
+    if (cursorLine >= 0) {
+      if (cursorLine < this.scroll) this.scroll = cursorLine;
+      if (cursorLine >= this.scroll + view) this.scroll = cursorLine - view + 1;
+    }
+    if (this.scroll > Math.max(0, lines.length - view)) this.scroll = Math.max(0, lines.length - view);
+    if (this.scroll < 0) this.scroll = 0;
   }
 
   onKey(e: KeyEvent): boolean | 'bubble' {
     const mods = e.mods ?? [];
     if (mods.includes('ctrl') && e.key === 'c') {
       this.dismiss();
+      return true;
+    }
+    if (this.confirmRow) {
+      if (e.key === 'enter') {
+        const row = this.confirmRow;
+        // No known substitute: hard-block rather than fake the paid label.
+        if (ARGO_FREE_SUBSTITUTE[row.model.id]) this.choose(row);
+        return true;
+      }
+      if (e.key === 'esc') {
+        this.confirmRow = null;
+        return true;
+      }
       return true;
     }
     if (e.key === 'esc') {
@@ -299,30 +373,37 @@ export class ModelPickerDialog extends BaseComponent {
 
     const rows = this.filtered();
     const view = Math.max(1, h - 5);
-    // header row: Argo models show their plan; other providers show context, price and capabilities
-    const argoOnly = rows.slice(this.scroll, this.scroll + view).every((r) => r.model.provider === 'argo');
-    buf.text(x + 2, y + 2, argoOnly ? '  ' + pad('Model', Math.max(10, w - 18)) + 'Plan' : pad('MODEL', 28) + pad('CTX', 7) + pad('IN/OUT', 12) + 'CAPS', {
+    buf.text(x + 2, y + 2, '  ' + pad('Model', Math.max(10, w - 26)) + 'Plan', {
       fg: muted,
       dim: true,
     });
 
+    const lines = this.lines();
     for (let i = 0; i < view; i++) {
-      const row = rows[this.scroll + i];
+      const entry = lines[this.scroll + i];
       const ly = y + 3 + i;
-      if (!row) continue;
-      const isSel = this.scroll + i === this.cursor;
+      if (!entry) continue;
+      if ('header' in entry) {
+        buf.text(x + 2, ly, entry.header, { fg: accent, bold: true, dim: true });
+        continue;
+      }
+      const row = entry.row;
+      const isSel = entry.index === this.cursor;
       const style: Style = isSel ? { bg: sel, fg: theme.colors.fg, bold: true } : { fg: theme.colors.fg };
+      const marker = row.current ? '\u2713 ' : '  ';
       if (row.model.provider === 'argo') {
-        const tag = ARGO_PAID.has(row.model.id) ? 'paid plans' : 'free';
+        const tag = argoTierTag(row.model.id);
         const name = prettyModel(row.spec).replace(/ \(free\)$/, '');
-        const line = (row.recent ? '● ' : '  ') + pad(name, Math.max(10, w - 18)) + tag;
-        buf.text(x + 2, ly, line.slice(0, w - 4), isSel ? style : { fg: theme.colors.fg });
-        if (!isSel) buf.text(x + 2 + line.length - tag.length, ly, tag, { fg: tag === 'free' ? (theme.colors.success ?? muted) : muted });
+        const desc = ARGO_DESCRIPTORS[row.model.id];
+        const label = desc ? `${name} \u2014 ${desc}` : name;
+        const line = marker + pad(label, Math.max(10, w - 26)) + tag;
+        buf.text(x + 2, ly, line.slice(0, w - 4), style);
+        if (!isSel) buf.text(x + 2 + Math.min(line.length, w - 4) - tag.length, ly, tag, { fg: tag === 'free' ? (theme.colors.success ?? muted) : muted });
         continue;
       }
       const label =
-        (row.recent ? '● ' : '  ') +
-        pad(row.model.id, 26) +
+        marker +
+        pad(`${row.model.provider}/${row.model.id}`, 30) +
         pad(fmtContext(row.model.context), 7) +
         pad(`${fmtCost(row.model.inputCost)}/${fmtCost(row.model.outputCost)}`, 12) +
         capGlyphs(row.model);
@@ -331,11 +412,23 @@ export class ModelPickerDialog extends BaseComponent {
     if (rows.length === 0) {
       buf.text(x + 2, y + 3, 'no matching models', { fg: muted, dim: true });
     }
-    // footer hint
-    buf.text(x + 2, y + h - 2, '↑/↓ move · enter select · esc cancel · F2 recent', {
-      fg: muted,
-      dim: true,
-    });
+    // footer: free-plan confirmation replaces the hint while it is up
+    if (this.confirmRow) {
+      const row = this.confirmRow;
+      const sub = ARGO_FREE_SUBSTITUTE[row.model.id];
+      const name = prettyModel(row.spec).replace(/ \(free\)$/, '');
+      const warn = { fg: theme.colors.warn ?? accent, bold: true };
+      buf.text(x + 2, y + h - 3, `${name} needs Navigator/Desktop.`.slice(0, w - 4), warn);
+      const msg = sub
+        ? `Enter: use ${prettyModel(sub)} instead \u00b7 esc cancel \u00b7 argoai.top/plans`
+        : `esc back \u00b7 upgrade: argoai.top/plans`;
+      buf.text(x + 2, y + h - 2, msg.slice(0, w - 4), warn);
+    } else {
+      buf.text(x + 2, y + h - 2, '\u2191/\u2193 move \u00b7 enter select \u00b7 esc cancel \u00b7 F2 recent \u00b7 \u2713 current', {
+        fg: muted,
+        dim: true,
+      });
+    }
     this.clampScroll();
   }
 }

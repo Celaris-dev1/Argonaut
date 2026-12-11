@@ -281,3 +281,21 @@ test('commands work when app has no toast (headless)', async () => {
   expect(record.model).toBe('openai/gpt-5');
   expect(lines).toHaveLength(1);
 });
+
+test('/model paid Argo model on a free plan warns about substitution + upgrade', async () => {
+  const record: Recorded = {};
+  const { ctx, lines } = makeCtx(makeClient(record, { plan: 'scout' } as never));
+  await modelCommand.run('argo/gpt-6-astra', ctx);
+  expect(record.model).toBe('argo/gpt-6-astra');
+  expect(lines.join('\n')).toContain('GPT-6 Astra');
+  expect(lines.join('\n')).toContain('substitute');
+  expect(lines.join('\n')).toContain('argoai.top/plans');
+});
+
+test('/model free Argo model shows pretty name, no warning', async () => {
+  const record: Recorded = {};
+  const { ctx, lines } = makeCtx(makeClient(record, { plan: 'scout' } as never));
+  await modelCommand.run('argo/gpt-6.1-sol', ctx);
+  expect(lines.join('\n')).toContain('GPT-6.1 Sol');
+  expect(lines.join('\n')).not.toContain('substitute');
+});

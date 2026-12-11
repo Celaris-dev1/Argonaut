@@ -13,7 +13,7 @@
  * without a hard import cycle.
  */
 
-import { BUNDLED_MODELS } from '../../providers/models.ts';
+import { BUNDLED_MODELS, isArgoPaid, isPaidPlan, sortModelsForPicker } from '../../providers/models.ts';
 import { ModelPickerDialog } from '../dialogs/model.ts';
 import { prettyModel } from '../components/statusbar.ts';
 import type { EffortLevel, ModelInfo, PermissionMode, Usage } from '../../core/types.ts';
@@ -50,6 +50,8 @@ export interface SlashClient {
     contextUsedPct: number;
     tokens: Usage;
     gitBranch: string;
+    /** Signed-in Argo plan name, when known. */
+    plan?: string;
   };
 }
 
@@ -112,13 +114,18 @@ export const modelCommand: SlashCommand = {
     const spec = args.trim();
     const app = ctx.app as { openDialog?: (d: unknown) => void; closeDialog?: () => void };
     if (spec === '' && typeof app.openDialog === 'function') {
-      // A searchable menu: Argo's hosted models first, then the other bundled ones.
-      const current = ctx.client.state().model;
-      const models = [...BUNDLED_MODELS].sort((a, b) => Number(b.provider === 'argo') - Number(a.provider === 'argo'));
-      const dialog = new ModelPickerDialog(models, current ? [current] : [], (chosen: string) => {
-        ctx.client.setModel(chosen);
-        notify(ctx, `Model: ${prettyModel(chosen)}`);
-      });
+      // A searchable menu: recommended Argo models first, then Argo free/paid, then own keys.
+      const state = ctx.client.state();
+      const current = state.model;
+      const dialog = new ModelPickerDialog(
+        sortModelsForPicker(BUNDLED_MODELS),
+        current ? [current] : [],
+        (chosen: string) => {
+          ctx.client.setModel(chosen);
+          notify(ctx, `Model: ${prettyModel(chosen)}`);
+        },
+        { current, plan: state.plan },
+      );
       void dialog.result.then(() => app.closeDialog?.());
       app.openDialog(dialog);
       return;
@@ -128,7 +135,15 @@ export const modelCommand: SlashCommand = {
       return;
     }
     ctx.client.setModel(spec);
-    notify(ctx, `model set to ${spec}`);
+    const plan = ctx.client.state().plan;
+    if (spec.startsWith('argo/') && isArgoPaid(spec) && plan !== undefined && !isPaidPlan(plan)) {
+      notify(
+        ctx,
+        `model set to ${prettyModel(spec)} \u2014 note: it needs Navigator/Desktop, so Argo will serve a substitute on your free plan. Upgrade: argoai.top/plans`,
+      );
+    } else {
+      notify(ctx, `model set to ${prettyModel(spec)}`);
+    }
   },
 };
 

@@ -75,7 +75,7 @@ export interface TuiClientLike {
   listSessions(): Promise<Array<{ id: string }>>;
   forkSession(id: string): Promise<{ id: string }>;
   renameSession(id: string, title: string): Promise<void>;
-  setModel(spec: string): void;
+  setModel(spec: string, opts?: { persist?: boolean }): void;
   setAgent(name: string): void;
   setMode(m: PermissionMode): void;
   [k: string]: unknown;
@@ -278,7 +278,7 @@ export function openTuiOptsFromFlags(
 
 /** Apply model/agent/mode selections to the client, ignoring absent values. */
 function applySelections(client: TuiClientLike, opts: OpenTuiOpts): void {
-  if (opts.model) client.setModel(opts.model);
+  if (opts.model) client.setModel(opts.model, { persist: false }); // CLI flag: this run only
   if (opts.agent) client.setAgent(opts.agent);
   if (opts.mode) client.setMode(opts.mode);
 }

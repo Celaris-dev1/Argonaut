@@ -102,6 +102,89 @@ const ARGO: ModelInfo[] = [
   m('argo', 'deepseek-v4.1-flash-abliterated-fast', 131_072, 16_384, 0, 0),
 ];
 
+/* ------------------------------------------------------------------ */
+/* Argo plan tiers + picker ordering                                   */
+/* ------------------------------------------------------------------ */
+
+/** Argo models only Navigator/Desktop plans can use; the gateway substitutes free accounts. */
+const ARGO_PAID_IDS = new Set([
+  'gpt-6-astra',
+  'glm-5.4',
+  'river/kimi-k3.1-pro',
+  'river/kimi-k3',
+  'river/glm-5.3',
+  'river/qwen3.8-27b',
+]);
+
+/** True when an Argo model id (or `argo/<id>` spec) needs a paid plan. */
+export function isArgoPaid(idOrSpec: string): boolean {
+  const id = idOrSpec.startsWith('argo/') ? idOrSpec.slice(5) : idOrSpec;
+  return ARGO_PAID_IDS.has(id);
+}
+
+/** Plan tag shown next to an Argo model in the picker. */
+export function argoTierTag(idOrSpec: string): 'free' | 'Navigator \u00b7 Desktop' {
+  return isArgoPaid(idOrSpec) ? 'Navigator \u00b7 Desktop' : 'free';
+}
+
+/** True for Navigator/Desktop (paid) plan names; false for Scout/free/unknown. */
+export function isPaidPlan(plan: string | undefined): boolean {
+  return !!plan && /navigator|desktop|paid|pro/i.test(plan);
+}
+
+/** Recommended Argo models, shown first in the picker in this order. */
+export const ARGO_RECOMMENDED: readonly string[] = [
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+  'glm-5.4',
+  'qwen4-35b-a3b-abliterated',
+];
+
+/** Short, known-fact descriptors for headline models (picker subtitle). */
+export const ARGO_DESCRIPTORS: Record<string, string> = {
+  'gpt-6.1-sol': 'free for everyone',
+  'gpt-6-astra': 'paid plans',
+  'glm-5.4': 'paid plans',
+  'qwen4-35b-a3b-abliterated': 'free \u00b7 abliterated',
+  'aethos-symbiosis-v2': 'free \u00b7 may be slow',
+  'aethos-palamedes': 'free \u00b7 may be slow',
+  'aethos-cerberus': 'free \u00b7 may be slow',
+};
+
+/** Known free substitute the gateway serves free accounts, by paid model id. */
+export const ARGO_FREE_SUBSTITUTE: Record<string, string> = {
+  'gpt-6-astra': 'argo/gpt-6.1-sol',
+};
+
+/** Picker section a model belongs to. */
+export function modelSection(model: ModelInfo): string {
+  if (model.provider !== 'argo') return 'Your own keys';
+  if (ARGO_RECOMMENDED.includes(model.id)) return 'Recommended';
+  return isArgoPaid(model.id) ? 'Argo \u00b7 Navigator/Desktop' : 'Argo \u00b7 free';
+}
+
+const SECTION_ORDER = ['Recommended', 'Argo \u00b7 free', 'Argo \u00b7 Navigator/Desktop', 'Your own keys'];
+
+/**
+ * Picker order: recommended Argo models first (Sol, Astra, GLM 5.4, Qwen),
+ * then the rest of Argo free, Argo paid, then other providers. Stable within
+ * a section, so catalog order is preserved there.
+ */
+export function sortModelsForPicker(models: ModelInfo[]): ModelInfo[] {
+  return models
+    .map((model, i) => ({ model, i }))
+    .sort((a, b) => {
+      const sa = SECTION_ORDER.indexOf(modelSection(a.model));
+      const sb = SECTION_ORDER.indexOf(modelSection(b.model));
+      if (sa !== sb) return sa - sb;
+      if (sa === 0) {
+        return ARGO_RECOMMENDED.indexOf(a.model.id) - ARGO_RECOMMENDED.indexOf(b.model.id);
+      }
+      return a.i - b.i;
+    })
+    .map((x) => x.model);
+}
+
 const GOOGLE: ModelInfo[] = [
   m('google', 'gemini-2.5-pro', 1_048_576, 65_536, 1.25, 10, { vision: true, reasoning: true }),
   m('google', 'gemini-2.5-flash', 1_048_576, 65_536, 0.3, 2.5, { vision: true, reasoning: true }),

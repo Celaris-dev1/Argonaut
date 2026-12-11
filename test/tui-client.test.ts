@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createLocalClient } from '../src/tui/client.ts';
+import { createLocalClient, persistUserModel } from '../src/tui/client.ts';
 import type { TuiClient } from '../src/tui/client.ts';
 import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
@@ -313,5 +313,26 @@ describe('TuiClient session management', () => {
     expect(again.state().agent).toBeDefined();
     const { meta: resumed } = await again.resumeSession(meta.id);
     expect(resumed.id).toBe(meta.id);
+  });
+});
+
+describe('persistUserModel', () => {
+  test('writes model into user settings.json, preserving other keys', async () => {
+    const dir = join(root, 'cfg');
+    await persistUserModel(dir, 'argo/gpt-6.1-sol');
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))).toEqual({ model: 'argo/gpt-6.1-sol' });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ theme: 'dark', model: 'x/y' }));
+    await persistUserModel(dir, 'argo/glm-5.4');
+    expect(JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))).toEqual({ theme: 'dark', model: 'argo/glm-5.4' });
+  });
+
+  test('leaves a malformed settings.json untouched', async () => {
+    const dir = join(root, 'cfg2');
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'settings.json'), '{oops');
+    await persistUserModel(dir, 'argo/gpt-6.1-sol');
+    expect(await readFile(join(dir, 'settings.json'), 'utf8')).toBe('{oops');
   });
 });

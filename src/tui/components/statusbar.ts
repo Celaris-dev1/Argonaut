@@ -295,6 +295,13 @@ const ARGO_NAMES: Record<string, string> = {
   'qwen4-35b-a3b-abliterated': 'Qwen4 35B Abliterated',
   'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash Fast',
   'deepseek-v4.1-flash-abliterated-fast': 'DeepSeek V4.1 Flash Abliterated',
+  'gpt-6.1-sol': 'GPT-6.1 Sol',
+  'gpt-6-astra': 'GPT-6 Astra',
+  'glm-5.4': 'GLM 5.4',
+  'aethos-symbiosis-v2': 'AETHOS Symbiosis v2',
+  'aethos-palamedes': 'AETHOS Palamedes',
+  'aethos-cerberus': 'AETHOS Cerberus',
+  'daisanome-v1': 'Daisanome v1',
 };
 
 export function prettyModel(spec: string): string {

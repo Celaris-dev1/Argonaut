@@ -28,6 +28,7 @@ import type { RunLoopHost } from './runloop.ts';
 import { themeFor } from './theme.ts';
 import type { TuiConfig } from './tuiconfig.ts';
 import type { KeyEvent } from './term/keys.ts';
+import { PaletteDialog } from './dialogs/palette.ts';
 
 const PROMPT_GLYPH = '❯ ';
 const PROMPT_WIDTH = 2;
@@ -139,6 +140,8 @@ export class Screen extends Component {
 /** The subset of App the screen needs. */
 export interface ScreenHost {
   toast(msg: string, kind?: 'info' | 'error'): void;
+  openDialog?(d: unknown): void;
+  closeDialog?(): void;
   pushComponent(c: Component): void;
   dirty: boolean;
   onAction: ((a: string) => boolean) | null;
@@ -235,10 +238,35 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
     void runloop.submit(text);
   };
 
+  const runSlash = (name: string, args = '') => {
+    const command = slash.get(name);
+    if (!command) return false;
+    void Promise.resolve(command.run(args, { app, client, print: info })).catch(
+      (err: unknown) => app.toast?.(err instanceof Error ? err.message : String(err), 'error'),
+    );
+    return true;
+  };
+
   const prevAction = app.onAction;
   app.onAction = (action) => {
     if (action === 'interrupt') {
       runloop.cancel();
+      return true;
+    }
+    // ctrl+x m: model picker (same path as /model).
+    if (action === 'model_picker') return runSlash('model');
+    // ctrl+p: command palette over slash commands + keybind actions.
+    if (action === 'palette' && typeof app.openDialog === 'function') {
+      const dialog = new PaletteDialog({
+        commands: slash.list().map((c) => ({ name: c.name, description: c.description, args: c.args })),
+        onSelect: (result) => {
+          app.closeDialog?.();
+          if (result.kind === 'command') runSlash(result.name, result.args);
+          else if (result.action !== 'palette') app.onAction?.(result.action);
+        },
+      });
+      void dialog.result.then(() => app.closeDialog?.());
+      app.openDialog(dialog);
       return true;
     }
     return prevAction ? prevAction(action) : false;

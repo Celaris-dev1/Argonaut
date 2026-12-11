@@ -232,6 +232,11 @@ export class SessionStore {
     this.db.exec('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?', [title, Date.now(), id]);
   }
 
+  async setModel(id: string, model: string): Promise<void> {
+    this.requireSession(id);
+    this.db.exec('UPDATE sessions SET model = ?, updated_at = ? WHERE id = ?', [model, Date.now(), id]);
+  }
+
   async archive(id: string): Promise<void> {
     this.requireSession(id);
     this.db.exec('UPDATE sessions SET archived = 1, updated_at = ? WHERE id = ?', [Date.now(), id]);
