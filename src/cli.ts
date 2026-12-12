@@ -307,11 +307,103 @@ export interface MainIO {
   err?: (s: string) => void;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
+  /** Test seam: whether stdin/stdout are an interactive terminal. */
+  interactive?: boolean;
+  /** Test seams for the first-run Argo sign-in gate. */
+  effectiveModel?: () => Promise<string | undefined>;
+  signedIn?: () => Promise<boolean>;
+  login?: () => Promise<number>;
   /**
    * Test seam: override the TUI entry point. When supplied, bare invocations
    * and `argonaut tui` call this instead of importing src/tui/main.ts.
    */
   tui?: (opts: { cwd: string; argv: string[] }) => Promise<number>;
+}
+
+
+/**
+ * First-run gate: Argonaut's free hosted models need a free Argo account, so
+ * an interactive first run with an Argo model (the default) signs in before
+ * opening the TUI or running a prompt — instead of landing in a UI that only
+ * errors on the first message. Bring-your-own-key models skip the gate, as
+ * do non-interactive runs (CI/headless), which keep the provider's own
+ * "run `argonaut login`" error.
+ */
+export async function ensureFirstRunLogin(
+  args: CliArgs,
+  io: MainIO,
+  out: (s: string) => void,
+  err: (s: string) => void,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<number> {
+  const interactive =
+    io.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
+  if (!interactive) return EXIT.ok;
+
+  let model: string | undefined;
+  try {
+    if (io.effectiveModel) {
+      model = await io.effectiveModel();
+    } else if (args.flags.model) {
+      model = args.flags.model;
+    } else {
+      const loaderMod = await tryImport(() => import('./config/loader.ts'));
+      const argoMod = await tryImport(() => import('./providers/argo.ts'));
+      const keychainMod = await tryImport(() => import('./core/keychain.ts'));
+      if (!loaderMod?.loadConfig || !argoMod?.defaultModelSpec || !keychainMod?.getKeychain) {
+        return EXIT.ok;
+      }
+      const loaded = await loaderMod.loadConfig({ cwd, env });
+      model =
+        loaded.config.model ??
+        (await argoMod.defaultModelSpec(loaded, keychainMod.getKeychain(env), env));
+    }
+  } catch {
+    return EXIT.ok; // config errors surface in the TUI/run path itself
+  }
+  // No model means a BYO provider credential is configured; a non-Argo model
+  // needs no Argo account either.
+  if (!model || !model.startsWith('argo/')) return EXIT.ok;
+
+  let signedIn = false;
+  try {
+    if (io.signedIn) {
+      signedIn = await io.signedIn();
+    } else {
+      const argoMod = await tryImport(() => import('./providers/argo.ts'));
+      const keychainMod = await tryImport(() => import('./core/keychain.ts'));
+      if (argoMod?.loadSignIn && keychainMod?.getKeychain) {
+        const signIn = await argoMod.loadSignIn(keychainMod.getKeychain(env));
+        signedIn =
+          signIn !== null && (signIn.expiresAt === null || signIn.expiresAt > Date.now());
+      }
+    }
+  } catch {
+    signedIn = false;
+  }
+  if (signedIn) return EXIT.ok;
+
+  out(
+    'Welcome to Argonaut — the free models need a free Argo account.\n' +
+      'Sign in to continue (opens your browser):\n',
+  );
+  let code: number;
+  if (io.login) {
+    code = await io.login();
+  } else {
+    const loginMod = await tryImport(() => import('./cli/login.ts'));
+    if (!loginMod?.loginMain) {
+      err('login: not available\n');
+      return EXIT.error;
+    }
+    code = await loginMod.loginMain('login', { env, io: { out, err } });
+  }
+  if (code !== EXIT.ok) {
+    err('Sign-in is required for the free Argo models. Run `argonaut login` to try again.\n');
+    return code;
+  }
+  return EXIT.ok;
 }
 
 /**
@@ -372,6 +464,11 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
     }
     err(`unknown debug target: ${rest[0] ?? '(none)'}\n`);
     return EXIT.usage;
+  }
+
+  if (command === 'run' || args.flags.print || command === undefined || command === 'tui') {
+    const gate = await ensureFirstRunLogin(args, io, out, err, env, cwd);
+    if (gate !== EXIT.ok) return gate;
   }
 
   if (command === 'run' || args.flags.print) {

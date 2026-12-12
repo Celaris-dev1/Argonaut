@@ -43,4 +43,4 @@ if (($userPath -split ';') -notcontains $dir) {
   $env:Path = "$dir;$env:Path"
   Write-Host "Added $dir to your PATH. Open a new terminal if 'argonaut' is not found."
 }
-Write-Host "Argonaut $(& $exe --version) installed. Run: argonaut"
+Write-Host "Argonaut $(& $exe --version) installed. Run: argonaut (first run signs you in free)"

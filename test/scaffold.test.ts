@@ -373,3 +373,53 @@ describe('exit codes', () => {
     expect(EXIT.interrupted).toBe(143);
   });
 });
+
+describe('first-run login gate', () => {
+  const argo = async () => 'argo/nemotron-3-ultra-550b-a55b-uncensored:free';
+
+  test('interactive first run signs in before opening the TUI', async () => {
+    const order: string[] = [];
+    const r = await runMain([], {}, {
+      interactive: true,
+      effectiveModel: argo,
+      signedIn: async () => false,
+      login: async () => { order.push('login'); return 0; },
+      tui: async () => { order.push('tui'); return 0; },
+    });
+    expect(r.code).toBe(EXIT.ok);
+    expect(order).toEqual(['login', 'tui']);
+    expect(r.out).toContain('free models need a free Argo account');
+  });
+
+  test('failed sign-in does not open the TUI', async () => {
+    let tuiOpened = false;
+    const r = await runMain([], {}, {
+      interactive: true,
+      effectiveModel: argo,
+      signedIn: async () => false,
+      login: async () => 1,
+      tui: async () => { tuiOpened = true; return 0; },
+    });
+    expect(r.code).toBe(EXIT.error);
+    expect(tuiOpened).toBe(false);
+    expect(r.err).toContain('Sign-in is required');
+  });
+
+  test('already signed in, BYO model, and non-interactive runs skip the gate', async () => {
+    for (const io of [
+      { interactive: true, effectiveModel: argo, signedIn: async () => true },
+      { interactive: true, effectiveModel: async () => 'anthropic/claude', signedIn: async () => false },
+      { interactive: true, effectiveModel: async () => undefined, signedIn: async () => false },
+      { interactive: false, effectiveModel: argo, signedIn: async () => false },
+    ]) {
+      let loginCalled = false;
+      const r = await runMain([], {}, {
+        ...io,
+        login: async () => { loginCalled = true; return 0; },
+        tui: async () => 0,
+      });
+      expect(r.code).toBe(EXIT.ok);
+      expect(loginCalled).toBe(false);
+    }
+  });
+});

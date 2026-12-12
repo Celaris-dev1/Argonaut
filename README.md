@@ -58,8 +58,8 @@ cd your-project
 argonaut
 ```
 
-First run: type `/login` and approve the sign-in in your browser with your
-free Argo account. That's it — ask for what you want built, fixed or
+First run: Argonaut opens the sign-in in your browser — approve it with
+your free Argo account. That's it — ask for what you want built, fixed or
 explained.
 
 Prebuilt binaries for Linux, macOS and Windows are on the
