@@ -1,5 +1,8 @@
 # Argonaut
 
+[![GitHub stars](https://img.shields.io/github/stars/celaris-dev1/argonaut?labelColor=black&style=for-the-badge&color=2563EB)](https://github.com/celaris-dev1/argonaut/stargazers)
+[![argoai.top](https://img.shields.io/badge/Try%20Argo%20free-argoai.top-ff7a2f?labelColor=black&style=for-the-badge)](https://argoai.top/argonaut)
+
 **The coding agent that doesn't lecture you.**
 
 Argonaut is an uncensored coding agent for your terminal, by
@@ -8,7 +11,27 @@ and checks its own work — using open models that don't refuse legitimate
 security research, red-teaming, or automation work just because a keyword
 tripped a filter.
 
-Free with an Argo account. No API key needed to start.
+**Free with an Argo account — 5M tokens/day, no card, no API key needed to start.**
+
+macOS / Linux:
+
+```sh
+curl -fsSL https://argoai.top/argonaut/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://argoai.top/argonaut/install.ps1 | iex
+```
+
+> **⭐ Star Argonaut if it's useful** — stars are how developers evaluating terminal
+> coding agents find this repo. It genuinely helps.
+
+[Argo — AI teammates with their own computers](https://argoai.top) ·
+[Compare](https://argoai.top/compare) ·
+[Security](https://argoai.top/security) ·
+[Changelog](https://argoai.top/changelog)
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
@@ -34,8 +57,8 @@ Argonaut is built for that work:
   local Ollama, if you prefer.
 
 Argonaut is the terminal companion to [Argo](https://argoai.top), the
-platform that gives AI agents their own computers — 1,099 users and
-growing, with no paid marketing.
+platform that gives AI agents their own computers, free to start
+with models included.
 
 ## Install (30 seconds)
 
