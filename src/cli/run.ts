@@ -17,6 +17,7 @@ import { resolve as resolvePath } from 'node:path';
 import type { CliArgs } from './args';
 import { getKeychain } from '../core/keychain';
 import { defaultModelSpec } from '../providers/argo';
+import { isAutoModel, routeModel, formatRouterDecision } from '../core/router';
 import { ArgoError, Codes } from '../core/errors';
 import type {
   EffortLevel,
@@ -297,8 +298,16 @@ export async function headlessMain(
     const cfg = loaded.config;
     deps.configureProviders(loaded, deps.env);
 
-    const model =
+    let model =
       flags.model ?? cfg.model ?? (await defaultModelSpec(loaded, getKeychain(deps.env), deps.env));
+    // v0.2 auto router: argo/auto picks per task, fallbacks ride the chain.
+    let routerFallback: string | undefined;
+    if (model && isAutoModel(model)) {
+      const decision = routeModel(prompt);
+      model = decision.model;
+      routerFallback = decision.fallbacks[0];
+      deps.stderr(`argonaut: ${formatRouterDecision(decision)}\n`);
+    }
     if (!model) {
       throw usageError('no model configured (use --model or set "model" in settings)');
     }
@@ -421,7 +430,7 @@ export async function headlessMain(
     const result = await deps.runLoop({
       session,
       agent,
-      chain: await deps.resolveChain(model, flags.fallbackModel),
+      chain: await deps.resolveChain(model, flags.fallbackModel ?? routerFallback),
       store,
       tools,
       permissions,

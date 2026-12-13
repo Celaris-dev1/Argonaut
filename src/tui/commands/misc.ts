@@ -69,6 +69,7 @@ export interface SlashCtx {
   app: SlashApp;
   client: SlashClient;
   print(text: string): void;
+  submit?(text: string): Promise<void> | void;
   /** Registry access so /help can list every command, not just its own. */
   registry?: { list(): SlashCommand[] };
   /** Working directory (defaults to process.cwd()). */
@@ -373,13 +374,100 @@ export const editorCommand: SlashCommand = {
 /* ------------------------------------------------------------------ */
 
 const WAVE_3: Array<{ name: string; description: string }> = [
-  { name: 'mcp', description: 'Manage MCP servers' },
   { name: 'plugins', description: 'Manage plugins' },
   { name: 'hooks', description: 'Manage lifecycle hooks' },
-  { name: 'skills', description: 'Manage skills' },
-  { name: 'agents', description: 'Manage agents' },
-  { name: 'share', description: 'Share the current session' },
 ];
+
+export const goalCommand: SlashCommand = {
+  name: 'goal',
+  description: 'Persistent goal until verified done: /goal <objective>|status|pause|resume|clear',
+  args: '[objective|status|pause|resume|clear]',
+  async run(args, ctx) {
+    const g = await import('../../core/goal.ts');
+    const cwd = ctx.cwd ?? process.cwd();
+    const cmd = g.parseGoalCommand(args);
+    const existing = g.loadGoal(cwd);
+    if (cmd.kind === 'status') {
+      // Bare /goal with an active goal resumes it; with none, shows help.
+      if (existing && existing.status === 'active' && args.trim() === '' && typeof ctx.submit === 'function') {
+        ctx.print(g.formatGoalStatus(existing));
+        await ctx.submit(g.buildGoalPrompt(existing));
+        return;
+      }
+      ctx.print(g.formatGoalStatus(existing));
+      if (!existing) ctx.print('Set one: /goal <objective>  (e.g. /goal migrate auth, tests green)');
+      return;
+    }
+    if (cmd.kind === 'clear') { ctx.print(g.clearGoal(cwd) ? 'Goal cleared.' : 'No goal to clear.'); return; }
+    if (cmd.kind === 'pause' || cmd.kind === 'resume') {
+      if (!existing) { notify(ctx, 'no goal set — /goal <objective>', 'error'); return; }
+      const next = cmd.kind === 'pause' ? g.pauseGoal(existing) : g.resumeGoal(existing);
+      g.saveGoal(cwd, next); ctx.print(g.formatGoalStatus(next)); return;
+    }
+    const goal = g.createGoal(cmd.objective, {
+      criteria: cmd.criteria, maxIterations: cmd.maxIterations, tokenBudget: cmd.tokenBudget,
+      verifyCommand: cmd.verifyCommand ?? g.detectVerifyCommand(cwd) ?? undefined,
+    });
+    g.saveGoal(cwd, goal);
+    ctx.print(g.formatGoalStatus(goal));
+    if (typeof ctx.submit === 'function') await ctx.submit(g.buildGoalPrompt(goal));
+    else ctx.print('Goal saved to .argonaut/goal.json — type /goal to start it.');
+  },
+};
+
+export const cloudCommand: SlashCommand = {
+  name: 'cloud',
+  description: 'Hand task + diff to your Argo bot computer: /cloud [task] [--dry-run]',
+  args: '[task] [--dry-run]',
+  async run(args, ctx) {
+    const { cloudMain } = await import('../../cli/cloud.ts');
+    const argv = args.trim() ? [args.trim()] : [];
+    if (args.includes('--dry-run')) argv.push('--dry-run');
+    await cloudMain(argv, { cwd: ctx.cwd ?? process.cwd(), out: (s) => ctx.print(s.trimEnd()), err: (s) => notify(ctx, s.trim(), 'error') });
+  },
+};
+
+export const usageCommand: SlashCommand = {
+  name: 'usage',
+  description: 'Show Argo plan and daily limits',
+  async run(_args, ctx) {
+    const { loginMain } = await import('../../cli/login.ts');
+    await loginMain('whoami', { env: ctx.client.env ?? process.env, io: { out: (s) => ctx.print(s.trimEnd()), err: (s) => notify(ctx, s.trim(), 'error') } });
+  },
+};
+
+export const agentsCommand: SlashCommand = {
+  name: 'agents',
+  description: 'List subagents (explore / review / fix run in parallel)',
+  run(_args, ctx) {
+    ctx.print('Subagents: explore (read-only search), review (diff critique), fix (scoped edits).');
+    ctx.print('The agent spawns them automatically on multi-part tasks; ask for "3 agents in parallel" to force it.');
+  },
+};
+
+export const shareCommand: SlashCommand = {
+  name: 'share',
+  description: 'Share this session as a file you can send',
+  run(_args, ctx) {
+    ctx.print('Use /export to write the session to a file, then send it. (Public share links: coming with Argo cloud.)');
+  },
+};
+
+export const mcpCommand: SlashCommand = {
+  name: 'mcp',
+  description: 'MCP servers: configure in settings, import with `argonaut import`',
+  run(_args, ctx) {
+    ctx.print('MCP servers load from settings (mcpServers). Coming from Claude Code/Codex? Run: argonaut import');
+  },
+};
+
+export const skillsSlashCommand: SlashCommand = {
+  name: 'skills',
+  description: 'Skills: `argonaut skills list` in your shell',
+  run(_args, ctx) {
+    ctx.print('Bundled security + coding skills are active. Manage: argonaut skills list|add|new|remove');
+  },
+};
 
 export function wave3Stub(name: string, description: string): SlashCommand {
   return {
@@ -407,6 +495,13 @@ export const miscCommands: SlashCommand[] = [
   loginCommand,
   logoutCommand,
   editorCommand,
+  goalCommand,
+  cloudCommand,
+  usageCommand,
+  agentsCommand,
+  shareCommand,
+  mcpCommand,
+  skillsSlashCommand,
   ...wave3Commands,
 ];
 

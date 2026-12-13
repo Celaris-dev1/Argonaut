@@ -35,6 +35,14 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.2.0 — set a /goal, close your laptop
+
+- **`/goal <objective>`** — persistent goal in `.argonaut/goal.json`. Argonaut writes criteria, works the checklist, runs your verify command (tests/build), fixes failures, and only stops when verified done, blocked, or budget hit. `/goal status|pause|resume|clear`.
+- **`argonaut cloud "task"`** — hand the task + git diff to your Argo bot computer; it keeps working while your laptop is closed. `--dry-run` previews the payload (secrets excluded/redacted).
+- **`argo/auto` router** — picks explore/simple/hard/security models per task, with refusal fallback to uncensored models. Pick it in the model picker or `-m argo/auto`.
+- **`argonaut import`** — bring your Claude Code / Codex setup (instructions, MCP servers, skills). Secrets are never imported. Keep your setup, drop the $20 subscription.
+- **`/rewind`, `/diff`, `/plan`, subagents, `/usage`** — checkpoints before edits, per-file diff review, plan mode, parallel explore/review/fix agents, plan + daily-limit meter.
+
 ## Why Argonaut exists
 
 Mainstream coding agents are excellent — until your work looks like

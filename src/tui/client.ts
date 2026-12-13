@@ -49,6 +49,7 @@ import { registry } from '../providers/interface.ts';
 import type { ProviderRegistry, ResolvedModel } from '../providers/interface.ts';
 import { configureProviders } from '../providers/setup.ts';
 import { defaultModelSpec, loadSignIn } from '../providers/argo.ts';
+import { isAutoModel, routeModel } from '../core/router.ts';
 import { getKeychain } from '../core/keychain.ts';
 import { Db } from '../storage/db.ts';
 import { SessionStore } from '../storage/sessions.ts';
@@ -285,8 +286,10 @@ class LocalClient implements TuiClient {
       this.recordCheckpoint(sessionId, userMessage.id, p.snapshotId);
     });
     try {
-      const model = this.current.model || session.model;
-      const chain: ResolvedModel[] = registry.fallbackChain(model, []);
+      const picked = this.current.model || session.model;
+      const routed = isAutoModel(picked) ? routeModel(text, { plan: this.plan }) : null;
+      const model = routed ? routed.model : picked;
+      const chain: ResolvedModel[] = registry.fallbackChain(model, routed ? routed.fallbacks.slice(0, 2) : []);
       const instructions = await loadInstructions({ cwd: this.cwd, config: this.config });
       const agent = this.agents.resolve(this.current.agent);
       const result = await runLoop({
@@ -411,7 +414,7 @@ class LocalClient implements TuiClient {
     await compactNow({
       sessionId,
       store: this.store,
-      chain: registry.fallbackChain(this.current.model, []),
+      chain: registry.fallbackChain(isAutoModel(this.current.model) ? routeModel('compact').model : this.current.model, []),
       cfg: this.config,
       bus: this.bus,
       focus,
@@ -423,7 +426,7 @@ class LocalClient implements TuiClient {
   /* ---------------------------------------------------------------- */
 
   setModel(spec: string, opts?: { persist?: boolean }): void {
-    registry.resolve(spec);
+    if (!isAutoModel(spec)) registry.resolve(spec);
     this.current.model = spec;
     if (opts?.persist === false) return;
     // Persist so the choice survives restart: session meta + user config.

@@ -90,6 +90,8 @@ const ARGO: ModelInfo[] = [
   m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
   // GPT-6.1 Sol + GPT-6.3 Astra free for all plans (Astra 1M/day Scout).
+  // v0.2 auto router: picks per task (explore/simple/hard/security), refusal fallback.
+  m('argo', 'auto', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'gpt-6.1-sol', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'gpt-6-astra', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
@@ -133,6 +135,7 @@ export function isPaidPlan(plan: string | undefined): boolean {
 
 /** Recommended Argo models, shown first in the picker in this order. */
 export const ARGO_RECOMMENDED: readonly string[] = [
+  'auto',
   'gpt-6.1-sol',
   'gpt-6-astra',
   'glm-5.4',
@@ -141,6 +144,7 @@ export const ARGO_RECOMMENDED: readonly string[] = [
 
 /** Short, known-fact descriptors for headline models (picker subtitle). */
 export const ARGO_DESCRIPTORS: Record<string, string> = {
+  'auto': 'free \u00b7 picks the right model per task',
   'gpt-6.1-sol': 'free for everyone',
   'gpt-6-astra': 'free · 1M tokens/day',
   'glm-5.4': 'paid plans',

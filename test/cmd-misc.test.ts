@@ -353,9 +353,7 @@ describe('/editor', () => {
 
 describe('wave-3 stubs and registration', () => {
   test('each stub announces wave 3', async () => {
-    expect(wave3Commands.map((c) => c.name)).toEqual([
-      'mcp', 'plugins', 'hooks', 'skills', 'agents', 'share',
-    ]);
+    expect(wave3Commands.map((c) => c.name)).toEqual(['plugins', 'hooks']);
     for (const c of wave3Commands) {
       const { ctx, captured } = makeCtx();
       await c.run('', ctx);
@@ -369,7 +367,7 @@ describe('wave-3 stubs and registration', () => {
     const names = reg.commands.map((c) => c.name);
     expect(names).toEqual([
       'help', 'exit', 'btw', 'plan', 'tasks', 'doctor', 'login', 'logout', 'editor',
-      'mcp', 'plugins', 'hooks', 'skills', 'agents', 'share',
+      'goal', 'cloud', 'usage', 'agents', 'share', 'mcp', 'skills', 'plugins', 'hooks',
     ]);
   });
 

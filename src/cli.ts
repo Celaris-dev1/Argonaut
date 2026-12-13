@@ -222,6 +222,10 @@ Usage:
   argonaut auth <sub>         manage provider credentials
   argonaut doctor             check the local installation
   argonaut skills <sub>       list/add/new/remove drop-in skills
+  argonaut goal [objective]   persistent goal: status|pause|resume|clear, or set one
+  argonaut cloud ["task"]     hand task + diff to your Argo bot (--dry-run to preview)
+  argonaut import [--dry-run] import Claude Code / Codex setup (no secrets)
+  argonaut usage              plan + daily limits (alias: whoami)
   argonaut debug paths [k]    print resolved data/config/cache/log/db paths
 
 Options:
@@ -433,6 +437,40 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   }
   if (argv.includes('--version') || argv.includes('-V')) {
     out(`${VERSION}\n`);
+    return EXIT.ok;
+  }
+
+  // v0.2 commands parse their own flags, dispatch before general parser.
+  if (argv[0] === 'goal' || argv[0] === 'cloud' || argv[0] === 'import' || argv[0] === 'usage') {
+    if (argv[0] === 'usage') {
+      const loginMod = await tryImport(() => import('./cli/login.ts'));
+      if (!loginMod?.loginMain) { err('usage: not available\n'); return EXIT.error; }
+      return loginMod.loginMain('whoami', { env, io: { out, err } });
+    }
+    if (argv[0] === 'cloud') {
+      const m = await tryImport(() => import('./cli/cloud.ts'));
+      if (!m?.cloudMain) { err('cloud: module unavailable\n'); return EXIT.error; }
+      return m.cloudMain(argv.slice(1), { cwd, env, out, err });
+    }
+    if (argv[0] === 'import') {
+      const m = await tryImport(() => import('./cli/import.ts'));
+      if (!m?.importMain) { err('import: module unavailable\n'); return EXIT.error; }
+      return m.importMain(argv.slice(1), { cwd, env, out, err });
+    }
+    const g = await tryImport(() => import('./core/goal.ts'));
+    if (!g?.parseGoalCommand) { err('goal: module unavailable\n'); return EXIT.error; }
+    const cmd = g.parseGoalCommand(argv.slice(1));
+    const existing = g.loadGoal(cwd);
+    if (cmd.kind === 'status') { out(g.formatGoalStatus(existing) + '\n'); return EXIT.ok; }
+    if (cmd.kind === 'clear') { out(g.clearGoal(cwd) ? 'Goal cleared.\n' : 'No goal to clear.\n'); return EXIT.ok; }
+    if (cmd.kind === 'pause' || cmd.kind === 'resume') {
+      if (!existing) { err('No goal set. Run: argonaut goal "<objective>"\n'); return EXIT.error; }
+      const next = cmd.kind === 'pause' ? g.pauseGoal(existing) : g.resumeGoal(existing);
+      g.saveGoal(cwd, next); out(g.formatGoalStatus(next) + '\n'); return EXIT.ok;
+    }
+    const goal = g.createGoal(cmd.objective, { verifyCommand: g.detectVerifyCommand(cwd) ?? undefined });
+    g.saveGoal(cwd, goal);
+    out(g.formatGoalStatus(goal) + '\n\nRun `argonaut` and type /goal to start, or: argonaut -p "$(cat .argonaut/goal.json)"\n');
     return EXIT.ok;
   }
 
