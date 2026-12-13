@@ -170,7 +170,12 @@ function slashCommandFor(text: string, registry: SlashRegistry): SlashCommand | 
   return registry.get(match[1]!) ?? null;
 }
 
-export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig): () => void {
+export function mountScreen(
+  app: ScreenHost,
+  client: TuiClient,
+  tui: TuiConfig,
+  initialPrompt?: string,
+): () => void {
   const screen = new Screen(themeFor(tui.theme), client);
 
   const host: RunLoopHost = {
@@ -294,6 +299,10 @@ export function mountScreen(app: ScreenHost, client: TuiClient, tui: TuiConfig):
   }
 
   app.pushComponent(screen);
+  // First-task menu pick: submit once the TUI frame loop is up.
+  if (initialPrompt?.trim()) {
+    setTimeout(() => void runloop.submit(initialPrompt), 50);
+  }
   return () => {
     if (ticker) clearInterval(ticker);
     runloop.dispose();

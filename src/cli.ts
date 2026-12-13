@@ -317,7 +317,9 @@ export interface MainIO {
    * Test seam: override the TUI entry point. When supplied, bare invocations
    * and `argonaut tui` call this instead of importing src/tui/main.ts.
    */
-  tui?: (opts: { cwd: string; argv: string[] }) => Promise<number>;
+  tui?: (opts: { cwd: string; argv: string[]; initialPrompt?: string }) => Promise<number>;
+  /** Test seam for the first-task menu; production uses src/cli/first-task.ts. */
+  firstTask?: () => Promise<string | undefined>;
 }
 
 
@@ -329,6 +331,28 @@ export interface MainIO {
  * do non-interactive runs (CI/headless), which keep the provider's own
  * "run `argonaut login`" error.
  */
+/** The model this run would use, or undefined for BYO-credential setups. */
+export async function resolveEffectiveModel(
+  args: CliArgs,
+  io: MainIO,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): Promise<string | undefined> {
+  if (io.effectiveModel) return io.effectiveModel();
+  if (args.flags.model) return args.flags.model;
+  const loaderMod = await tryImport(() => import('./config/loader.ts'));
+  const argoMod = await tryImport(() => import('./providers/argo.ts'));
+  const keychainMod = await tryImport(() => import('./core/keychain.ts'));
+  if (!loaderMod?.loadConfig || !argoMod?.defaultModelSpec || !keychainMod?.getKeychain) {
+    return undefined;
+  }
+  const loaded = await loaderMod.loadConfig({ cwd, env });
+  return (
+    loaded.config.model ??
+    (await argoMod.defaultModelSpec(loaded, keychainMod.getKeychain(env), env))
+  );
+}
+
 export async function ensureFirstRunLogin(
   args: CliArgs,
   io: MainIO,
@@ -343,22 +367,7 @@ export async function ensureFirstRunLogin(
 
   let model: string | undefined;
   try {
-    if (io.effectiveModel) {
-      model = await io.effectiveModel();
-    } else if (args.flags.model) {
-      model = args.flags.model;
-    } else {
-      const loaderMod = await tryImport(() => import('./config/loader.ts'));
-      const argoMod = await tryImport(() => import('./providers/argo.ts'));
-      const keychainMod = await tryImport(() => import('./core/keychain.ts'));
-      if (!loaderMod?.loadConfig || !argoMod?.defaultModelSpec || !keychainMod?.getKeychain) {
-        return EXIT.ok;
-      }
-      const loaded = await loaderMod.loadConfig({ cwd, env });
-      model =
-        loaded.config.model ??
-        (await argoMod.defaultModelSpec(loaded, keychainMod.getKeychain(env), env));
-    }
+    model = await resolveEffectiveModel(args, io, env, cwd);
   } catch {
     return EXIT.ok; // config errors surface in the TUI/run path itself
   }
@@ -483,8 +492,33 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
   // Bare `argonaut` (no command, no -p) and the explicit `tui` subcommand both
   // open the interactive TUI (wave 2).
   if (command === undefined || command === 'tui') {
+    // First-task menu: once per install, interactive fresh sessions only.
+    // Production path only (io.tui seam skips it unless firstTask is injected).
+    let initialPrompt: string | undefined;
+    const freshSession =
+      !args.flags.sessionId && !args.flags.continueSession && !args.flags.resume;
+    const interactive =
+      io.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
+    if (freshSession && interactive && (io.firstTask || !io.tui)) {
+      try {
+        if (io.firstTask) {
+          initialPrompt = await io.firstTask();
+        } else {
+          // Argo-model runs only: BYO-key setups already have a workflow.
+          const model = await resolveEffectiveModel(args, io, env, cwd).catch(
+            () => undefined,
+          );
+          if (model?.startsWith('argo/')) {
+            const ftMod = await tryImport(() => import('./cli/first-task.ts'));
+            initialPrompt = await ftMod?.maybeFirstTask({ cwd, env, out });
+          }
+        }
+      } catch {
+        initialPrompt = undefined;
+      }
+    }
     if (io.tui) {
-      return io.tui({ cwd, argv });
+      return io.tui({ cwd, argv, initialPrompt });
     }
     const tuiMod = await tryImport(() => import('./tui/main.ts'));
     if (!tuiMod?.openTui) {
@@ -498,6 +532,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
       model: args.flags.model,
       agent: args.flags.agent,
       mode: args.flags.mode,
+      initialPrompt,
       stderr: { write: (s: string) => err(s) },
     });
   }

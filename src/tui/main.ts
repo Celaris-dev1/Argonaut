@@ -106,6 +106,8 @@ export interface OpenTuiOpts {
   forkSession?: string;
   /** Rename the active session (`--name`). */
   name?: string;
+  /** First-task menu pick, submitted as the opening prompt. */
+  initialPrompt?: string;
 
   /* ---- injection seams (tests / embedders) ---- */
   term?: TuiTermLike;
@@ -398,7 +400,7 @@ export async function openTui(opts: OpenTuiOpts): Promise<number> {
   const screenMod = await tryImport(() => import('./screen.ts'));
   const unmount: (() => void) | undefined =
     typeof screenMod?.mountScreen === 'function' && typeof app.pushComponent === 'function'
-      ? screenMod.mountScreen(app, client, tui)
+      ? screenMod.mountScreen(app, client, tui, opts.initialPrompt)
       : undefined;
 
   let entered = false;
