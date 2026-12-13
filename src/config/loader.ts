@@ -739,9 +739,12 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
 
   /* 3. project-local overrides ------------------------------------ */
   for (const dir of ancestors(cwd)) {
-    const p = join(dir, '.argonaut', 'settings.local.jsonc');
-    const raw = await readSettingsFile(p);
-    if (raw !== undefined) apply(raw, p, false);
+    const p = join(dir, '.argonaut', 'settings.json');
+    const raw2 = await readSettingsFile(p);
+    if (raw2 !== undefined) apply(raw2, p, false);
+    const pLocal = join(dir, '.argonaut', 'settings.local.jsonc');
+    const raw = await readSettingsFile(pLocal);
+    if (raw !== undefined) apply(raw, pLocal, false);
   }
 
   /* 4. --settings -------------------------------------------------- */
