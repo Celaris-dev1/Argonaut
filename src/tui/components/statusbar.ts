@@ -296,7 +296,7 @@ const ARGO_NAMES: Record<string, string> = {
   'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash Fast',
   'deepseek-v4.1-flash-abliterated-fast': 'DeepSeek V4.1 Flash Abliterated',
   'gpt-6.1-sol': 'GPT-6.1 Sol',
-  'gpt-6-astra': 'GPT-6 Astra',
+  'gpt-6-astra': 'GPT-6.3 Astra',
   'glm-5.4': 'GLM 5.4',
   'aethos-symbiosis-v2': 'AETHOS Symbiosis v2',
   'aethos-palamedes': 'AETHOS Palamedes',

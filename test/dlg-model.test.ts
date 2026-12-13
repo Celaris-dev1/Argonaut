@@ -257,7 +257,7 @@ describe('Argo picker ordering, tiers and paid-on-free', () => {
     const { d } = openArgo({ current: 'argo/gpt-6.1-sol' });
     const text = renderText(d);
     expect(text).toContain('\u2713 GPT-6.1 Sol');
-    expect(text).toContain('GPT-6 Astra');
+    expect(text).toContain('GPT-6.3 Astra');
     expect(text).toContain('GLM 5.4');
     expect(text).toContain('AETHOS Cerberus');
     expect(text).toContain('Navigator \u00b7 Desktop');
@@ -265,16 +265,12 @@ describe('Argo picker ordering, tiers and paid-on-free', () => {
     expect(text).not.toContain('glm-5.4');
   });
 
-  test('free plan picking Astra confirms, Enter uses Sol substitute', async () => {
+  test('free plan picks Astra directly (free 1M/day)', async () => {
     const { d, picked } = openArgo({ plan: 'scout' });
     d.onKey(key('down')); // Astra
-    d.onKey(key('enter')); // opens confirm, does not pick
-    expect(picked).toEqual([]);
-    expect(renderText(d)).toContain('argoai.top/plans');
-    expect(renderText(d)).toContain('use GPT-6.1 Sol instead');
-    d.onKey(key('enter')); // confirm substitute
-    expect(picked).toEqual(['argo/gpt-6.1-sol']);
-    expect(await d.result).toBe('argo/gpt-6.1-sol');
+    d.onKey(key('enter'));
+    expect(picked).toEqual(['argo/gpt-6-astra']);
+    expect(await d.result).toBe('argo/gpt-6-astra');
   });
 
   test('free plan picking GLM 5.4 is hard-blocked (no known substitute), esc backs out', () => {

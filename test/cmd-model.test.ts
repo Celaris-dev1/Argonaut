@@ -285,9 +285,9 @@ test('commands work when app has no toast (headless)', async () => {
 test('/model paid Argo model on a free plan warns about substitution + upgrade', async () => {
   const record: Recorded = {};
   const { ctx, lines } = makeCtx(makeClient(record, { plan: 'scout' } as never));
-  await modelCommand.run('argo/gpt-6-astra', ctx);
-  expect(record.model).toBe('argo/gpt-6-astra');
-  expect(lines.join('\n')).toContain('GPT-6 Astra');
+  await modelCommand.run('argo/glm-5.4', ctx);
+  expect(record.model).toBe('argo/glm-5.4');
+  expect(lines.join('\n')).toContain('GLM 5.4');
   expect(lines.join('\n')).toContain('substitute');
   expect(lines.join('\n')).toContain('argoai.top/plans');
 });

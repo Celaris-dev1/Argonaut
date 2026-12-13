@@ -89,7 +89,7 @@ const ARGO: ModelInfo[] = [
   m('argo', 'river/glm-5.3', 131_072, 16_384, 0, 0),
   m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
-  // GPT-6.1 Sol free for all plans; GPT-6 Astra paid only (gateway serves free accounts Sol).
+  // GPT-6.1 Sol + GPT-6.3 Astra free for all plans (Astra 1M/day Scout).
   m('argo', 'gpt-6.1-sol', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'gpt-6-astra', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
@@ -108,7 +108,6 @@ const ARGO: ModelInfo[] = [
 
 /** Argo models only Navigator/Desktop plans can use; the gateway substitutes free accounts. */
 const ARGO_PAID_IDS = new Set([
-  'gpt-6-astra',
   'glm-5.4',
   'river/kimi-k3.1-pro',
   'river/kimi-k3',
@@ -143,7 +142,7 @@ export const ARGO_RECOMMENDED: readonly string[] = [
 /** Short, known-fact descriptors for headline models (picker subtitle). */
 export const ARGO_DESCRIPTORS: Record<string, string> = {
   'gpt-6.1-sol': 'free for everyone',
-  'gpt-6-astra': 'paid plans',
+  'gpt-6-astra': 'free · 1M tokens/day',
   'glm-5.4': 'paid plans',
   'qwen4-35b-a3b-abliterated': 'free \u00b7 abliterated',
   'aethos-symbiosis-v2': 'free \u00b7 may be slow',
@@ -152,9 +151,7 @@ export const ARGO_DESCRIPTORS: Record<string, string> = {
 };
 
 /** Known free substitute the gateway serves free accounts, by paid model id. */
-export const ARGO_FREE_SUBSTITUTE: Record<string, string> = {
-  'gpt-6-astra': 'argo/gpt-6.1-sol',
-};
+export const ARGO_FREE_SUBSTITUTE: Record<string, string> = {};
 
 /** Picker section a model belongs to. */
 export function modelSection(model: ModelInfo): string {
