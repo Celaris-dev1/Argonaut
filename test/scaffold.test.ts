@@ -297,12 +297,12 @@ describe('tui routing', () => {
   });
 
   test('`-p` still routes to headless run, not the TUI', async () => {
-    const r = await runMain(['-p', 'hi'], { HOME: '/home/t' });
+    const r = await runMain(['-p', 'hi'], { HOME: '/home/t', ARGONAUT_BASE_URL: 'http://127.0.0.1:9' }); // anon lane: dead endpoint fails fast, no live network in tests
     // headless-run module exists in wave 1; it may fail on missing provider
     // auth in the test env, but it must not be reported as "tui".
     expect(r.err).not.toContain('tui:');
     expect([EXIT.ok, EXIT.error, EXIT.usage, EXIT.denied]).toContain(r.code as 0 | 1 | 2 | 3);
-  });
+  }, 20000); // anon retries against the dead endpoint take ~7s
 });
 
 /* ------------------------------------------------------------------ */
@@ -374,10 +374,10 @@ describe('exit codes', () => {
   });
 });
 
-describe('first-run login gate', () => {
-  const argo = async () => 'argo/nemotron-3-ultra-550b-a55b-uncensored:free';
+describe('no first-run login gate (free without login)', () => {
+  const argo = async () => 'argo/qwen4-35b-a3b-abliterated';
 
-  test('interactive first run signs in before opening the TUI', async () => {
+  test('interactive first run opens the TUI signed out, no login first', async () => {
     const order: string[] = [];
     const r = await runMain([], {}, {
       interactive: true,
@@ -387,11 +387,11 @@ describe('first-run login gate', () => {
       tui: async () => { order.push('tui'); return 0; },
     });
     expect(r.code).toBe(EXIT.ok);
-    expect(order).toEqual(['login', 'tui']);
-    expect(r.out).toContain('free models need a free Argo account');
+    expect(order).toEqual(['tui']);
+    expect(r.out).not.toContain('free Argo account');
   });
 
-  test('failed sign-in does not open the TUI', async () => {
+  test('even a failing login seam is never invoked signed out', async () => {
     let tuiOpened = false;
     const r = await runMain([], {}, {
       interactive: true,
@@ -400,12 +400,12 @@ describe('first-run login gate', () => {
       login: async () => 1,
       tui: async () => { tuiOpened = true; return 0; },
     });
-    expect(r.code).toBe(EXIT.error);
-    expect(tuiOpened).toBe(false);
-    expect(r.err).toContain('Sign-in is required');
+    expect(r.code).toBe(EXIT.ok);
+    expect(tuiOpened).toBe(true);
+    expect(r.err).not.toContain('Sign-in is required');
   });
 
-  test('already signed in, BYO model, and non-interactive runs skip the gate', async () => {
+  test('signed in, BYO model, and non-interactive runs also skip login', async () => {
     for (const io of [
       { interactive: true, effectiveModel: argo, signedIn: async () => true },
       { interactive: true, effectiveModel: async () => 'anthropic/claude', signedIn: async () => false },

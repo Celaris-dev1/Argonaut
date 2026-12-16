@@ -1,5 +1,8 @@
 /**
- * login-cmd — `argonaut login | logout | whoami`, the sign-in for the Argo provider.
+ * login-cmd — `argonaut login | logout | whoami` for the Argo provider.
+ * Login is optional: signed out, Argonaut runs free Qwen anonymously;
+ * signing in unlocks 5M tokens/day + more models. `whoami` signed out
+ * shows the anon plan instead of an error.
  *
  * `login` runs the device flow: it asks Argo for a code, prints where to enter it
  * (and opens the browser unless ARGONAUT_NO_BROWSER is set), then polls until the
@@ -18,6 +21,7 @@ import {
   clearSignIn,
   defaultArgoFetch,
   deviceIdFor,
+  ARGO_ANON_MODEL_ID,
   fetchAccount,
   loadSignIn,
   pollToken,
@@ -117,7 +121,40 @@ async function login(opts: Required<Pick<LoginOptions, 'io' | 'sleep' | 'now' | 
 
 async function logout(keychain: Keychain, io: LoginIO): Promise<number> {
   await clearSignIn(keychain);
-  io.out('Signed out\n');
+  io.out('Signed out — free Qwen keeps working with no login\n');
+  return 0;
+}
+
+function printAccount(io: LoginIO, plan: string, limits: Record<string, unknown>): void {
+  io.out(`plan: ${plan}\n`);
+  const entries = Object.entries(limits);
+  if (entries.length > 0) io.out('limits:\n');
+  for (const [name, value] of entries) {
+    io.out(`  ${name}: ${typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)}\n`);
+  }
+}
+
+/** The anon plan, shown signed out — from the server when it answers, else the known defaults. */
+async function whoamiAnon(opts: Required<Pick<LoginOptions, 'io'>> & LoginOptions): Promise<number> {
+  const { io } = opts;
+  const env = opts.env ?? process.env;
+  try {
+    const call: ArgoCall = {
+      site: argoSite(env),
+      device: await deviceIdFor(resolvePaths(env).data),
+      fetch: opts.fetch ?? defaultArgoFetch,
+    };
+    const account = await fetchAccount(call); // no token: anon plan/limits
+    printAccount(io, account.plan, account.limits);
+  } catch {
+    // Server unreachable or anon not live yet: the local anon defaults are
+    // still the truth about what signed-out runs get.
+    printAccount(io, 'anon (free, no login)', {
+      model: ARGO_ANON_MODEL_ID,
+      daily_tokens: 1_000_000,
+    });
+  }
+  io.out('`argonaut login` unlocks 5M tokens/day + more models.\n');
   return 0;
 }
 
@@ -127,11 +164,8 @@ async function whoami(
 ): Promise<number> {
   const { io } = opts;
   const env = opts.env ?? process.env;
-  const stored = await loadSignIn(keychain);
-  if (!stored) {
-    io.err('Not signed in. Run `argonaut login`.\n');
-    return 1;
-  }
+  const stored = await loadSignIn(keychain).catch(() => null);
+  if (!stored) return whoamiAnon(opts);
   const call: ArgoCall = {
     site: argoSite(env),
     device: await deviceIdFor(resolvePaths(env).data),
@@ -139,17 +173,14 @@ async function whoami(
   };
   try {
     const account = await fetchAccount(call, stored.token);
-    io.out(`plan: ${account.plan}\n`);
-    const limits = Object.entries(account.limits);
-    if (limits.length > 0) io.out('limits:\n');
-    for (const [name, value] of limits) {
-      io.out(`  ${name}: ${typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)}\n`);
-    }
+    printAccount(io, account.plan, account.limits);
     return 0;
   } catch (err) {
     if (err instanceof ArgoError && err.code === Codes.ProviderAuth) {
-      io.err(`${err.message}\n`);
-      return 1;
+      // Expired/rejected sign-in: free Qwen still works, so show the anon
+      // plan (with the reason) instead of failing.
+      io.out('Sign-in expired or rejected — showing the free anon plan.\n');
+      return whoamiAnon(opts);
     }
     io.err(`argonaut whoami: ${errorText(err)}\n`);
     return 1;

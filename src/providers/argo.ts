@@ -1,10 +1,13 @@
 /**
- * argo — the Argo provider. Argo is a hosted model service that signed-in
- * Argonaut users reach with the token from `argonaut login`. It speaks chat
- * completions, so the wire format is the shared OpenAI-compatible adapter; this
- * module adds what is specific to Argo: the sign-in token and its refresh, the
- * device and session headers, the per-request signature, and the failure rules
- * (429 and 403-blocked are final, 401 asks for a new sign-in, 503 falls back).
+ * argo — the Argo provider. Argonaut is free without login: signed-out
+ * (anonymous) requests use the placeholder token below and are served Qwen
+ * only, capped per device per day by the server. `argonaut login` is
+ * optional and unlocks more (the Scout 5M tokens/day plan and the other
+ * hosted models). It speaks chat completions, so the wire format is the
+ * shared OpenAI-compatible adapter; this module adds what is specific to
+ * Argo: the sign-in token and its refresh, the device and session headers,
+ * the per-request signature, and the failure rules (429 and 403-blocked are
+ * final, 401 explains that login unlocks more, 503 falls back).
  *
  * No provider API key lives in the CLI. The signing key below is a per-release
  * client key: it only stops generic proxies, it is not a secret.
@@ -34,7 +37,14 @@ import type {
 } from './interface.ts';
 
 export const ARGO_PROVIDER_ID = 'argo';
-export const ARGO_DEFAULT_MODEL = 'argo/nemotron-3-ultra-550b-a55b-uncensored:free';
+/** The only model anonymous (signed-out) requests are served; the server also forces it. */
+export const ARGO_ANON_MODEL_ID = 'qwen4-35b-a3b-abliterated';
+/** Default model with no login: free Qwen, no account needed. */
+export const ARGO_DEFAULT_MODEL = `argo/${ARGO_ANON_MODEL_ID}`;
+/** Default model once signed in, where login has unlocked the other hosted models. */
+export const ARGO_SIGNED_IN_DEFAULT_MODEL = 'argo/nemotron-3-ultra-550b-a55b-uncensored:free';
+/** Placeholder bearer sent when signed out; the server treats it (or no token) as anonymous. */
+export const ARGO_ANON_TOKEN = 'argonaut-anon';
 export const ARGO_KEYCHAIN_SERVICE = 'argonaut';
 export const ARGO_KEYCHAIN_ACCOUNT = 'argo';
 
@@ -207,10 +217,19 @@ export function serverMessage(body: string): string | undefined {
   return trimmed.slice(0, 300);
 }
 
-function notSignedIn(): ArgoError {
+/**
+ * Login is never required — free Qwen works signed out — so an auth failure
+ * says what login unlocks instead of demanding it.
+ */
+function loginUnlocksMore(anon = false): ArgoError {
   return new ArgoError(
     Codes.ProviderAuth,
-    'Argo: not signed in, or the sign-in has expired. Run `argonaut login`.',
+    anon
+      ? 'Argo: the anonymous request was rejected. Free Qwen needs no login; ' +
+          'run `argonaut login` to unlock 5M tokens/day + more models.'
+      : 'Argo: the sign-in has expired or was rejected. Run `argonaut login` to ' +
+          'unlock 5M tokens/day + more models, or `argonaut logout` to keep using ' +
+          'free Qwen without login.',
   );
 }
 
@@ -273,7 +292,7 @@ export async function refreshSignIn(call: ArgoCall, token: string): Promise<{ to
     headers: callHeaders(call, token),
   });
   const body = await res.text();
-  if (res.status === 401) throw notSignedIn();
+  if (res.status === 401) throw loginUnlocksMore();
   if (res.status !== 200) throw unexpected(res.status, body, 'sign-in refresh');
   const data = JSON.parse(body) as { token?: unknown; expires_at?: unknown };
   if (typeof data.token !== 'string' || data.token.length === 0) {
@@ -282,13 +301,40 @@ export async function refreshSignIn(call: ArgoCall, token: string): Promise<{ to
   return { token: data.token, expiresAt: parseExpiry(data.expires_at) };
 }
 
-export async function fetchAccount(call: ArgoCall, token: string): Promise<AccountInfo> {
-  const res = await call.fetch(`${call.site}/cli/me`, { method: 'GET', headers: callHeaders(call, token) });
+/**
+ * Plan and limits from `/cli/me`. With no token (or the anon placeholder) this
+ * asks for the anonymous plan: the request carries only the device header and
+ * the server answers with the anon limits.
+ */
+export async function fetchAccount(call: ArgoCall, token?: string): Promise<AccountInfo> {
+  const anon = token === undefined || token === ARGO_ANON_TOKEN;
+  const res = await call.fetch(`${call.site}/cli/me`, {
+    method: 'GET',
+    headers: callHeaders(call, anon ? undefined : token),
+  });
   const body = await res.text();
-  if (res.status === 401) throw notSignedIn();
+  if (res.status === 401) throw loginUnlocksMore(anon);
   if (res.status !== 200) throw unexpected(res.status, body, 'account');
   const data = JSON.parse(body) as { plan?: unknown; limits?: unknown };
-  const limits = data.limits && typeof data.limits === 'object' ? (data.limits as Record<string, unknown>) : {};
+  let limits: Record<string, unknown> =
+    data.limits && typeof data.limits === 'object' && !Array.isArray(data.limits)
+      ? (data.limits as Record<string, unknown>)
+      : {};
+  // The server nests the meter list as limits.limits: [{id, used, limit, ...}].
+  // Flatten it to id -> meter so whoami/usage print readable lines.
+  const meters = Array.isArray(data.limits) ? data.limits : limits.limits;
+  if (Array.isArray(meters)) {
+    const flat: Record<string, unknown> = { ...limits };
+    delete flat.limits;
+    for (const meter of meters) {
+      if (meter && typeof meter === 'object') {
+        const m = meter as Record<string, unknown>;
+        const id = typeof m.id === 'string' ? m.id : typeof m.label === 'string' ? m.label : undefined;
+        if (id) flat[id] = m;
+      }
+    }
+    limits = flat;
+  }
   return { plan: typeof data.plan === 'string' ? data.plan : 'unknown', limits };
 }
 
@@ -299,17 +345,19 @@ export async function fetchAccount(call: ArgoCall, token: string): Promise<Accou
 interface SigningState {
   device: string;
   sessionId: string;
+  /** True when signed out: the placeholder token and the Qwen-only anon plan. */
+  anon: boolean;
   /** The Argo-specific failure of the current request, read by the provider after the adapter reports an error. */
   failure: { current?: unknown };
 }
 
 /** Map a transport failure to the error the user should see and fallback should act on. */
-function classify(err: unknown): unknown {
+function classify(err: unknown, anon = false): unknown {
   if (!(err instanceof HttpStatusError)) return err;
   const message = serverMessage(err.body);
   switch (err.status) {
     case 401:
-      return notSignedIn();
+      return loginUnlocksMore(anon);
     case 403:
       if (/blocked/i.test(message ?? err.message)) {
         return new ArgoError(ARGO_BLOCKED, message ?? 'Argo blocked this request.', err);
@@ -326,7 +374,7 @@ async function* guard(source: AsyncIterable<Uint8Array>, state: SigningState): A
   try {
     for await (const chunk of source) yield chunk;
   } catch (err) {
-    state.failure.current = classify(err);
+    state.failure.current = classify(err, state.anon);
     throw state.failure.current;
   }
 }
@@ -400,31 +448,42 @@ class ArgoProvider implements Provider {
       throw new ArgoError(Codes.ConfigInvalid, 'argo: every request must carry the agent tools');
     }
     const signIn = await this.currentSignIn();
+    const anon = signIn === null;
     const state: SigningState = {
       device: await deviceIdFor(dataDirOf(this.env)),
       sessionId: req.sessionId ?? '',
+      anon,
       failure: {},
     };
     const inner = openAICompatible(
       {
         ...this.cfg,
         baseURL: this.v1,
-        apiKey: signIn.token,
+        // Signed out is not an error: the placeholder token selects the
+        // server's anonymous plan (Qwen only, per-device daily cap).
+        apiKey: signIn?.token ?? ARGO_ANON_TOKEN,
         headers: { ...(this.cfg.headers ?? {}), 'X-Argonaut-Version': VERSION },
       },
       { ...this.ctx, http: signedTransport(new HttpClient({ retries: 0 }), state) },
       ARGO_PROVIDER_ID,
     );
-    for await (const delta of inner.stream(req)) {
+    // Anon is Qwen-only. Map any other picked Argo model to Qwen client-side
+    // so the request, usage and UI agree; the server forces Qwen anyway.
+    const effectiveReq = anon && req.model !== ARGO_ANON_MODEL_ID ? { ...req, model: ARGO_ANON_MODEL_ID } : req;
+    for await (const delta of inner.stream(effectiveReq)) {
       if (delta.type === 'error' && state.failure.current !== undefined) throw state.failure.current;
       yield delta;
     }
   }
 
-  /** The saved token, refreshed first when it expires within a week. */
-  private async currentSignIn(): Promise<ArgoSignIn> {
-    const stored = await loadSignIn(this.ctx.keychain);
-    if (!stored) throw notSignedIn();
+  /**
+   * The saved token, refreshed first when it expires within a week, or null
+   * for anonymous mode. No sign-in — or one that can no longer be refreshed —
+   * falls back to free anon Qwen instead of blocking the run.
+   */
+  private async currentSignIn(): Promise<ArgoSignIn | null> {
+    const stored = await loadSignIn(this.ctx.keychain).catch(() => null);
+    if (!stored) return null;
     if (stored.expiresAt === null || stored.expiresAt - Date.now() > REFRESH_BEFORE_MS) return stored;
 
     const call: ArgoCall = {
@@ -439,10 +498,12 @@ class ArgoProvider implements Provider {
       await saveSignIn(this.ctx.keychain, next);
       return next;
     } catch (err) {
-      // A rejected sign-in must be replaced. A failed refresh with a still-valid token is not fatal.
-      if (err instanceof ArgoError && err.code === Codes.ProviderAuth) throw err;
+      // A rejected/expired sign-in drops to anonymous free Qwen (login stays
+      // available to unlock more). A failed refresh with a still-valid token
+      // is not fatal either.
+      if (err instanceof ArgoError && err.code === Codes.ProviderAuth) return null;
       if (stored.expiresAt === null || stored.expiresAt > Date.now()) return stored;
-      throw err;
+      return null;
     }
   }
 }
@@ -464,9 +525,10 @@ export default factory;
 const OTHER_PROVIDERS = ['anthropic', 'openai', 'google', 'openrouter'];
 
 /**
- * The model to use when nothing configures one: Argo's default, but only for a
- * user who has no other provider configured. Undefined when a model or another
- * provider is already set up.
+ * The model to use when nothing configures one, but only for a user who has
+ * no other provider configured: free anon Qwen signed out, the signed-in
+ * default once login has unlocked the other models. Undefined when a model
+ * or another provider is already set up.
  */
 export async function defaultModelSpec(
   loaded: LoadedConfig,
@@ -482,5 +544,7 @@ export async function defaultModelSpec(
     const key = await resolveApiKey({ provider: id, keychain, env });
     if (key) return undefined;
   }
-  return ARGO_DEFAULT_MODEL;
+  const signIn = await loadSignIn(keychain).catch(() => null);
+  const signedIn = signIn !== null && (signIn.expiresAt === null || signIn.expiresAt > Date.now());
+  return signedIn ? ARGO_SIGNED_IN_DEFAULT_MODEL : ARGO_DEFAULT_MODEL;
 }

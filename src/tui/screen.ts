@@ -45,7 +45,7 @@ export class Screen extends Component {
   busySince: number | null = null;
   /** Shown in the welcome card. */
   cwd = '';
-  /** False when Argo's sign-in is missing and the model is an Argo one. */
+  /** False when signed out on an Argo model: anon free Qwen, login unlocks more. */
   signedIn = true;
   private readonly client: TuiClient;
 
@@ -113,7 +113,7 @@ export class Screen extends Component {
       ['', {}],
       ...(this.signedIn
         ? ([['/help commands · /model switch model · esc interrupt', { fg: col('muted'), dim: true }]] as Array<[string, Record<string, unknown>]>)
-        : ([['Type /login to sign in with your free Argo account.', { fg: col('warn'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
+        : ([['Free Qwen, no login. /login unlocks 5M/day + more models', { fg: col('accent'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
       ['', {}],
     ];
     const top = Math.max(0, Math.min(1, rows - lines.length - 2));
@@ -180,7 +180,7 @@ export function mountScreen(
 
   const host: RunLoopHost = {
     // Errors stay in the conversation; a toast that fades is easy to miss.
-    toast: (msg, kind) => (kind === 'error' ? info(msg.replace('Run `argonaut login`.', 'Type /login to sign in.'), 'error') : app.toast(msg, kind)),
+    toast: (msg, kind) => (kind === 'error' ? info(msg.replace('`argonaut login`', '/login').replace('`argonaut logout`', '/logout'), 'error') : app.toast(msg, kind)),
     appendMessage: (m) => screen.timeline.append(m),
     updateMessage: (m) => screen.timeline.update(m),
     setBusy: (busy) => {

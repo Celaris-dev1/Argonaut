@@ -213,12 +213,14 @@ export function fallbackParseArgs(argv: string[]): CliArgs {
 
 export const USAGE = `argonaut ${VERSION} — a terminal coding agent
 
+Free Qwen with no login. \`argonaut login\` unlocks 5M tokens/day + more models.
+
 Usage:
   argonaut                    open the interactive TUI
   argonaut run "prompt"       headless run (also: argonaut -p "prompt")
-  argonaut login              sign in to Argo (the default provider)
-  argonaut logout             sign out of Argo
-  argonaut whoami             show the Argo plan and limits
+  argonaut login              optional: unlock 5M tokens/day + more models
+  argonaut logout             sign out (free Qwen keeps working, no login)
+  argonaut whoami             show the plan and limits (anon plan signed out)
   argonaut auth <sub>         manage provider credentials
   argonaut doctor             check the local installation
   argonaut skills <sub>       list/add/new/remove drop-in skills
@@ -313,7 +315,7 @@ export interface MainIO {
   cwd?: string;
   /** Test seam: whether stdin/stdout are an interactive terminal. */
   interactive?: boolean;
-  /** Test seams for the first-run Argo sign-in gate. */
+  /** Test seams kept for model resolution; login is optional, there is no gate. */
   effectiveModel?: () => Promise<string | undefined>;
   signedIn?: () => Promise<boolean>;
   login?: () => Promise<number>;
@@ -327,14 +329,6 @@ export interface MainIO {
 }
 
 
-/**
- * First-run gate: Argonaut's free hosted models need a free Argo account, so
- * an interactive first run with an Argo model (the default) signs in before
- * opening the TUI or running a prompt — instead of landing in a UI that only
- * errors on the first message. Bring-your-own-key models skip the gate, as
- * do non-interactive runs (CI/headless), which keep the provider's own
- * "run `argonaut login`" error.
- */
 /** The model this run would use, or undefined for BYO-credential setups. */
 export async function resolveEffectiveModel(
   args: CliArgs,
@@ -357,65 +351,19 @@ export async function resolveEffectiveModel(
   );
 }
 
+/**
+ * There is no first-run login gate: Argonaut is free without login (anon
+ * Qwen), and `argonaut login` only unlocks more. Kept as a no-op so the
+ * dispatch shape and test seams stay stable.
+ */
 export async function ensureFirstRunLogin(
-  args: CliArgs,
-  io: MainIO,
-  out: (s: string) => void,
-  err: (s: string) => void,
-  env: NodeJS.ProcessEnv,
-  cwd: string,
+  _args: CliArgs,
+  _io: MainIO,
+  _out: (s: string) => void,
+  _err: (s: string) => void,
+  _env: NodeJS.ProcessEnv,
+  _cwd: string,
 ): Promise<number> {
-  const interactive =
-    io.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
-  if (!interactive) return EXIT.ok;
-
-  let model: string | undefined;
-  try {
-    model = await resolveEffectiveModel(args, io, env, cwd);
-  } catch {
-    return EXIT.ok; // config errors surface in the TUI/run path itself
-  }
-  // No model means a BYO provider credential is configured; a non-Argo model
-  // needs no Argo account either.
-  if (!model || !model.startsWith('argo/')) return EXIT.ok;
-
-  let signedIn = false;
-  try {
-    if (io.signedIn) {
-      signedIn = await io.signedIn();
-    } else {
-      const argoMod = await tryImport(() => import('./providers/argo.ts'));
-      const keychainMod = await tryImport(() => import('./core/keychain.ts'));
-      if (argoMod?.loadSignIn && keychainMod?.getKeychain) {
-        const signIn = await argoMod.loadSignIn(keychainMod.getKeychain(env));
-        signedIn =
-          signIn !== null && (signIn.expiresAt === null || signIn.expiresAt > Date.now());
-      }
-    }
-  } catch {
-    signedIn = false;
-  }
-  if (signedIn) return EXIT.ok;
-
-  out(
-    'Welcome to Argonaut — the free models need a free Argo account.\n' +
-      'Sign in to continue (opens your browser):\n',
-  );
-  let code: number;
-  if (io.login) {
-    code = await io.login();
-  } else {
-    const loginMod = await tryImport(() => import('./cli/login.ts'));
-    if (!loginMod?.loginMain) {
-      err('login: not available\n');
-      return EXIT.error;
-    }
-    code = await loginMod.loginMain('login', { env, io: { out, err } });
-  }
-  if (code !== EXIT.ok) {
-    err('Sign-in is required for the free Argo models. Run `argonaut login` to try again.\n');
-    return code;
-  }
   return EXIT.ok;
 }
 
@@ -524,7 +472,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
       err('run: headless-run module unavailable\n');
       return EXIT.error;
     }
-    return runMod.headlessMain(args);
+    return runMod.headlessMain(args, { env, cwd: () => cwd, stdout: out, stderr: err });
   }
 
   // Bare `argonaut` (no command, no -p) and the explicit `tui` subcommand both

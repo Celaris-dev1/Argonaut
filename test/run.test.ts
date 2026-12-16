@@ -242,12 +242,18 @@ describe('headlessMain — config and flags', () => {
     expect(h.err.join('')).toContain('no model');
   });
 
-  test('uses the Argo default model when no other provider is configured', async () => {
-    const h = makeHarness({
-      loadConfig: async () => ({ config: {}, layers: [], invalidKeys: [] }),
-    });
-    await headlessMain(args(), h.deps);
-    expect(h.calls.created[0].model).toBe('argo/nemotron-3-ultra-550b-a55b-uncensored:free');
+  test('uses the free anon Qwen default when no other provider is configured', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'argonaut-run-'));
+    try {
+      const h = makeHarness({
+        env: { HOME: home, ARGO_HOME: join(home, 'argo') },
+        loadConfig: async () => ({ config: {}, layers: [], invalidKeys: [] }),
+      });
+      await headlessMain(args(), h.deps);
+      expect(h.calls.created[0].model).toBe('argo/qwen4-35b-a3b-abliterated');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   test('--model overrides config', async () => {

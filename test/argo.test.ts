@@ -13,6 +13,7 @@ import { factory as argoFactory, ARGO_BLOCKED, ARGO_RATE_LIMITED, defaultModelSp
 import { getKeychain } from '../src/core/keychain';
 import { HttpClient } from '../src/lib/http';
 import { loginMain } from '../src/cli/login';
+import { VERSION } from '../src/lib/version';
 import { ArgoError, Codes } from '../src/core/errors';
 import type { PromptRequest, StreamDelta, ProviderCtx } from '../src/providers/interface';
 import type { LoadedConfig } from '../src/config/loader';
@@ -153,7 +154,7 @@ describe('argonaut login, whoami, logout', () => {
     expect(device).toBeDefined();
     const body = JSON.parse(device!.body) as { client: string; version: string; device: string };
     expect(body.client).toBe('argonaut');
-    expect(body.version).toBe('0.1.0');
+    expect(body.version).toBe(VERSION);
     expect(body.device).toMatch(/^[0-9a-f]{32}$/);
     expect(device!.headers['x-argonaut-device']).toBe(body.device);
   });
@@ -185,9 +186,17 @@ describe('argonaut login, whoami, logout', () => {
 
     const quiet = { out() {}, err() {} };
     expect(await loginMain('logout', { env, keychain: getKeychain(env), io: quiet })).toBe(0);
-    const err: string[] = [];
-    expect(await loginMain('whoami', { env, keychain: getKeychain(env), io: { out() {}, err: (s) => err.push(s) } })).toBe(1);
-    expect(err.join('')).toContain('Not signed in');
+    // Signed out is not an error: whoami shows the anon free-Qwen plan.
+    const anonOut: string[] = [];
+    const anonErr: string[] = [];
+    expect(await loginMain('whoami', { env, keychain: getKeychain(env), io: { out: (s) => anonOut.push(s), err: (s) => anonErr.push(s) } })).toBe(0);
+    expect(anonErr.join('')).toBe('');
+    expect(anonOut.join('')).toContain('plan: anon');
+    expect(anonOut.join('')).toContain('qwen4-35b-a3b-abliterated');
+    expect(anonOut.join('')).toContain('unlocks 5M tokens/day');
+    const me = stub.records.filter((r) => r.path === '/cli/me');
+    expect(me.at(-1)!.headers['authorization']).toBeUndefined();
+    expect(me.at(-1)!.headers['x-argonaut-device']).toMatch(/^[0-9a-f]{32}$/);
   });
 });
 
@@ -218,7 +227,7 @@ describe('argo provider requests', () => {
     expect(chat.length).toBe(3);
     expect(chat.every((r) => r.verified)).toBe(true);
     expect(chat[0]!.headers['x-argonaut-session']).toBe('ses_argo');
-    expect(chat[0]!.headers['x-argonaut-version']).toBe('0.1.0');
+    expect(chat[0]!.headers['x-argonaut-version']).toBe(VERSION);
     expect(chat[0]!.headers['authorization']).toBe('Bearer argo_token_1');
     expect(JSON.parse(chat[0]!.body).tools.length).toBe(1);
   });
@@ -233,16 +242,23 @@ describe('argo provider requests', () => {
     expect(stub.records.filter((r) => r.path === '/v1/chat/completions').length).toBe(0);
   });
 
-  test('without a sign-in the request asks the user to run argonaut login', async () => {
+  test('without a sign-in the request runs anonymously on free Qwen', async () => {
     stub = startArgoStub();
     env.ARGONAUT_BASE_URL = stub.url;
     const provider = argoFactory.create({}, ctxFor());
-    const err = await collect(provider.stream(prompt())).catch((e: unknown) => e as ArgoError);
-    expect((err as ArgoError).code).toBe(Codes.ProviderAuth);
-    expect((err as ArgoError).message).toContain('argonaut login');
+    // prompt() picks a non-Qwen model; anon maps it to Qwen client-side
+    // (the server forces Qwen too) instead of demanding a login.
+    const deltas = await collect(provider.stream(prompt()));
+    expect(deltas.at(-1)?.type).toBe('done');
+    const chat = stub.records.filter((r) => r.path === '/v1/chat/completions');
+    expect(chat.length).toBe(1);
+    expect(chat[0]!.verified).toBe(true);
+    expect(chat[0]!.headers['authorization']).toBe('Bearer argonaut-anon');
+    expect(JSON.parse(chat[0]!.body).model).toBe('qwen4-35b-a3b-abliterated');
+    expect(JSON.parse(chat[0]!.body).tools.length).toBe(1);
   });
 
-  test('a 401 asks for a new sign-in and is not retried', async () => {
+  test('a 401 says login unlocks more (not that it is required) and is not retried', async () => {
     stub = startArgoStub({ chat: 'unauthorized' });
     env.ARGONAUT_BASE_URL = stub.url;
     await signIn();
@@ -250,6 +266,9 @@ describe('argo provider requests', () => {
     const err = (await collect(provider.stream(prompt())).catch((e: unknown) => e)) as ArgoError;
     expect(err.code).toBe(Codes.ProviderAuth);
     expect(err.message).toContain('argonaut login');
+    expect(err.message).toContain('unlock 5M tokens/day + more models');
+    expect(err.message).toContain('free Qwen without login');
+    expect(stub.records.filter((r) => r.path === '/v1/chat/completions').length).toBe(1);
   });
 
   test('a 429 shows the server message and is final: one request, no retry', async () => {
@@ -306,7 +325,14 @@ describe('argo provider requests', () => {
 });
 
 describe('default model', () => {
-  test('Argo is the default when no other provider is configured', async () => {
+  test('free anon Qwen is the default when no other provider is configured', async () => {
+    const keychain = getKeychain(env);
+    const spec = await defaultModelSpec({ config: {}, layers: [], invalidKeys: [] } as unknown as LoadedConfig, keychain, {});
+    expect(spec).toBe('argo/qwen4-35b-a3b-abliterated');
+  });
+
+  test('signed in, the default is the unlocked signed-in model', async () => {
+    await signIn();
     const keychain = getKeychain(env);
     const spec = await defaultModelSpec({ config: {}, layers: [], invalidKeys: [] } as unknown as LoadedConfig, keychain, {});
     expect(spec).toBe('argo/nemotron-3-ultra-550b-a55b-uncensored:free');

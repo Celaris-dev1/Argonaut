@@ -2,7 +2,8 @@
  * Loopback stand-in for the Argo service, for offline tests only. It serves the
  * sign-in endpoints (/cli/device, /cli/token, /cli/me, /cli/refresh) and the chat
  * endpoint (/v1/chat/completions), and it checks every chat request the way the
- * server does: bearer token, device and version headers, a fresh timestamp, a
+ * server does: bearer token (a real one, or the `argonaut-anon` placeholder for
+ * signed-out free Qwen), device and version headers, a fresh timestamp, a
  * non-empty tools array, and the request signature over the exact body bytes.
  *
  * Nothing in the product imports this module.
@@ -127,7 +128,7 @@ function toolCallReply(id: string, name: string, input: Record<string, unknown>)
 }
 
 export function startArgoStub(options: ArgoStubOptions = {}): ArgoStub {
-  const tokens = new Set<string>([options.token ?? 'argo_token_1']);
+  const tokens = new Set<string>([options.token ?? 'argo_token_1', 'argonaut-anon']);
   const current = { token: options.token ?? 'argo_token_1' };
   const refreshed = options.refreshedToken ?? 'argo_token_2';
   const expiresAt = options.expiresAtSeconds ?? Math.floor(Date.now() / 1000) + 30 * 24 * 3600;
@@ -190,6 +191,13 @@ export function startArgoStub(options: ArgoStubOptions = {}): ArgoStub {
         return json(200, { token: current.token, expires_at: expiresAt, plan: 'pro' });
       }
       if (url.pathname === '/cli/me' && req.method === 'GET') {
+        // No token (or the anon placeholder) is the anonymous plan, not an error.
+        if (bearer === '' || bearer === 'argonaut-anon') {
+          return json(200, {
+            plan: 'anon',
+            limits: { model: 'qwen4-35b-a3b-abliterated', daily_tokens: { used: 0, limit: 1_000_000 } },
+          });
+        }
         if (!tokens.has(bearer)) return json(401, { error: 'unauthorized' });
         return json(200, { plan: 'pro', limits: { daily_messages: { used: 3, limit: 50 } } });
       }

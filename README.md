@@ -11,7 +11,7 @@ and checks its own work — using open models that don't refuse legitimate
 security research, red-teaming, or automation work just because a keyword
 tripped a filter.
 
-**Free with an Argo account — 5M tokens/day, no card, no API key needed to start.**
+**Free with no login — Qwen included, no card, no API key. Optional login unlocks 5M tokens/day + more models.**
 
 macOS / Linux:
 
@@ -35,6 +35,12 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.3.0 — free, no login
+
+- **No account needed** — install and run. Signed out you get Qwen4 35B
+  Abliterated free, 1M tokens/day per device. `argonaut login` (free Argo
+  account) unlocks 5M tokens/day and the other hosted models.
+
 ## v0.2.0 — set a /goal, close your laptop
 
 - **`/goal <objective>`** — persistent goal in `.argonaut/goal.json`. Argonaut writes criteria, works the checklist, runs your verify command (tests/build), fixes failures, and only stops when verified done, blocked, or budget hit. `/goal status|pause|resume|clear`.
@@ -52,15 +58,17 @@ did by hand: that's where refusals, lectures and account warnings start.
 
 Argonaut is built for that work:
 
-- **Uncensored models by default** — Nemotron 3 Ultra Uncensored out of the
-  box, plus abliterated and open models that answer the question you asked.
+- **Uncensored models by default** — Qwen4 35B Abliterated out of the box
+  with no login; sign in free for Nemotron 3 Ultra Uncensored and more
+  abliterated/open models that answer the question you asked.
 - **105 bundled security skills** — offensive and defensive playbooks
   (recon, auth bypass testing, SSRF, IDOR, secrets scanning, red-team tool
   index and more) installed automatically, ready for the agent to use.
 - **A real terminal agent** — reads the repo, edits files, runs your tests,
   greps with bundled ripgrep, and iterates until the work checks out.
-- **Free to start** — 16 hosted models and 5M tokens a day on the free
-  Argo plan. Paid plans add more models and higher limits.
+- **Free to start, no login** — Qwen free signed out (1M tokens/day).
+  A free Argo account unlocks 16 hosted models and 5M tokens a day.
+  Paid plans add more models and higher limits.
 - **Bring your own keys too** — Anthropic, OpenAI, Google, OpenRouter, or a
   local Ollama, if you prefer.
 
@@ -89,9 +97,9 @@ cd your-project
 argonaut
 ```
 
-First run: Argonaut opens the sign-in in your browser — approve it with
-your free Argo account. That's it — ask for what you want built, fixed or
-explained.
+That's it — no login, no API key. Ask for what you want built, fixed or
+explained. Run `argonaut login` anytime to unlock 5M tokens/day and the
+other hosted models with a free Argo account.
 
 Prebuilt binaries for Linux, macOS and Windows are on the
 [releases page](https://github.com/Celaris-dev1/Argonaut/releases).
@@ -135,7 +143,7 @@ Honest version:
 | Security research, red-teaming, fuzzing your own systems | Built for it, 105 bundled skills | Frequently refused or lectured |
 | Models | Open/uncensored hosted models, free tier, or your own keys | Frontier proprietary models |
 | Raw reasoning strength | Good, improving | Still the strongest available |
-| Price to start | Free (5M tokens/day) | Paid subscription / API billing |
+| Price to start | Free, no login (Qwen 1M/day; login unlocks 5M/day) | Paid subscription / API billing |
 | Terminal workflow | TUI + headless runs, skills, MCP | TUI + headless runs, skills, MCP |
 
 If you want the smartest model for everyday product code and never touch
@@ -164,9 +172,12 @@ skills folder, and never runs install scripts. Project skills live in
 
 ## Models
 
-Free plan: 16 hosted models, including Nemotron 3 Ultra Uncensored (the
-default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3 Flash,
-Mistral Large 4 and MiniMax M3.1 Flash — 5M tokens a day.
+No login: Qwen4 35B Abliterated, free, 1M tokens a day per device.
+
+Free account (`argonaut login`): 16 hosted models, including Nemotron 3
+Ultra Uncensored (the signed-in default), Qwen4 35B Abliterated, DeepSeek
+V4.1 Flash, GLM 5.3 Flash, Mistral Large 4 and MiniMax M3.1 Flash —
+5M tokens a day.
 
 Paid Argo plans add Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8 with
 higher limits. `/model` switches anytime.
@@ -176,11 +187,14 @@ Uncensored models powered by Uncensored Labs.
 ## FAQ
 
 **Is it really free?**
-Yes. Sign in with a free Argo account and you get 16 hosted models with
-5M tokens a day. Paid Argo plans raise limits and add models.
+Yes — and no login needed. Signed out you get Qwen free, 1M tokens a day.
+Sign in with a free Argo account to unlock 16 hosted models with 5M tokens
+a day. Paid Argo plans raise limits and add models.
 
-**Do I need an API key?**
-No. Hosted models work after `/login`. Bring-your-own-key is optional.
+**Do I need an API key or an account?**
+No. Qwen works immediately, no login, no key. `/login` is optional and
+unlocks more models and a higher daily limit. Bring-your-own-key is
+optional too.
 
 **What does "uncensored" mean here?**
 The default models don't refuse security research, red-teaming or
@@ -194,7 +208,7 @@ Linux, macOS and Windows. One install command each, above.
 **How is this different from Argo?**
 [Argo](https://argoai.top) gives AI agents their own cloud computers.
 Argonaut is the same idea in your terminal, on your machine, in your repo.
-One account covers both.
+No account needed to start; one free account covers both when you want more.
 
 **Something's broken.**
 Run `argonaut doctor` first — it checks config, providers and bundled

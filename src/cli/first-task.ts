@@ -1,5 +1,5 @@
 /**
- * First-task menu: shown once, on the first interactive run after sign-in,
+ * First-task menu: shown once, on the first interactive run (no login needed),
  * before the TUI opens. One keystroke picks a real first task instead of
  * landing on an empty prompt. Typing anything else is their first prompt;
  * Enter skips. Never shown again (marker file), never for existing installs
@@ -34,7 +34,7 @@ export function firstTaskMenu(project: boolean): string {
     ? ['  1  Explain this codebase', '  2  Find a bug in this project', '  3  Build something small for me']
     : ['  1  Build a small web app', '  2  Write a script that automates something', '  3  Explain what you can do'];
   return [
-    "You're in. Free models, 5M tokens a day, GPT-6.3 Astra free 1M/day.",
+    "You're in. Free Qwen, no login — /login unlocks 5M tokens/day + more models.",
     '',
     'Pick a first task — or just type your own:',
     ...items,

@@ -156,6 +156,29 @@ export interface CommandHelp {
 
 export const COMMANDS: CommandHelp[] = [
   {
+    name: 'login',
+    summary: 'optional: unlock 5M tokens/day + more models (free Qwen needs no login)',
+    usage: 'argonaut login',
+    description: [
+      'Argonaut is free without login: signed out you get Qwen',
+      '(qwen4-35b-a3b-abliterated), 1M tokens/day per device.',
+      'Signing in with a free Argo account unlocks 5M tokens/day',
+      'and the other hosted models. `argonaut logout` signs out;',
+      'free Qwen keeps working.',
+    ],
+    flags: [],
+  },
+  {
+    name: 'whoami',
+    summary: 'show the plan and limits (anon plan when signed out)',
+    usage: 'argonaut whoami',
+    description: [
+      'Prints the current plan and daily limits. Signed out this is',
+      'the anonymous free-Qwen plan, not an error.',
+    ],
+    flags: [],
+  },
+  {
     name: 'run',
     summary: 'run a prompt headlessly (also the default with -p)',
     usage: 'argonaut run [prompt] [flags]',
@@ -282,6 +305,8 @@ export function renderHelp(cmd?: string): string {
 function renderTopLevel(): string {
   const lines: string[] = [];
   lines.push(`argonaut ${getVersion()} — a terminal coding agent`);
+  lines.push('');
+  lines.push('Free Qwen with no login. `argonaut login` unlocks 5M tokens/day + more models.');
   lines.push('');
   lines.push('Usage:');
   lines.push('  argonaut [command] [flags]');

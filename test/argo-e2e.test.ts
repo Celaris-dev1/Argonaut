@@ -68,7 +68,10 @@ describe('argo end to end', () => {
     expect(who.out).toContain('plan: pro');
     const out = await cli(['logout'], root);
     expect(out.out).toContain('Signed out');
+    // Signed out, whoami shows the free anon plan instead of erroring.
     const after = await cli(['whoami'], root);
-    expect(after.code).toBe(1);
+    expect(after.code).toBe(0);
+    expect(after.out).toContain('plan: anon');
+    expect(after.out).toContain('unlocks 5M tokens/day');
   }, 30_000);
 });
