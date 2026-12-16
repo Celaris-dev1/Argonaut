@@ -89,14 +89,14 @@ const ARGO: ModelInfo[] = [
   m('argo', 'river/glm-5.3', 131_072, 16_384, 0, 0),
   m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
-  // GPT-6.1 Sol + GPT-6.3 Astra free for all plans (Astra 1M/day Scout).
+  // GPT-6.1 Sol free for all plans; GPT-6.3 Astra free incl. anon (5M/day no login, 10M/day Scout).
   // v0.2 auto router: picks per task (explore/simple/hard/security), refusal fallback.
   m('argo', 'auto', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'gpt-6.1-sol', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'gpt-6-astra', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
   m('argo', 'glm-5.4', 131_072, 16_384, 0, 0, { reasoning: true }),
-  // Luminia AETHOS, free for all plans (dedicated node, may be slow).
+  // Symbiosis v2 / Palamedes / Cerberus, free incl. anon, 10M/day anon, 20M/day Scout (may be slow).
   m('argo', 'aethos-symbiosis-v2', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'aethos-palamedes', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'aethos-cerberus', 131_072, 16_384, 0, 0, { reasoning: true }),
@@ -146,12 +146,12 @@ export const ARGO_RECOMMENDED: readonly string[] = [
 export const ARGO_DESCRIPTORS: Record<string, string> = {
   'auto': 'free \u00b7 picks the right model per task',
   'gpt-6.1-sol': 'free for everyone',
-  'gpt-6-astra': 'free · 1M tokens/day',
+  'gpt-6-astra': 'free \u00b7 5M/day no login \u00b7 10M/day Scout',
   'glm-5.4': 'paid plans',
-  'qwen4-35b-a3b-abliterated': 'free \u00b7 abliterated',
-  'aethos-symbiosis-v2': 'free \u00b7 may be slow',
-  'aethos-palamedes': 'free \u00b7 may be slow',
-  'aethos-cerberus': 'free \u00b7 may be slow',
+  'qwen4-35b-a3b-abliterated': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
+  'aethos-symbiosis-v2': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
+  'aethos-palamedes': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
+  'aethos-cerberus': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
 };
 
 /** Known free substitute the gateway serves free accounts, by paid model id. */

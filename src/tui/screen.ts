@@ -45,7 +45,7 @@ export class Screen extends Component {
   busySince: number | null = null;
   /** Shown in the welcome card. */
   cwd = '';
-  /** False when signed out on an Argo model: anon free Qwen, login unlocks more. */
+  /** False when signed out on an Argo model: anon free models, login unlocks more. */
   signedIn = true;
   private readonly client: TuiClient;
 
@@ -113,7 +113,7 @@ export class Screen extends Component {
       ['', {}],
       ...(this.signedIn
         ? ([['/help commands · /model switch model · esc interrupt', { fg: col('muted'), dim: true }]] as Array<[string, Record<string, unknown>]>)
-        : ([['Free Qwen, no login. /login unlocks 5M/day + more models', { fg: col('accent'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
+        : ([['Free no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. /login = Scout 20M/10M/20M', { fg: col('accent'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
       ['', {}],
     ];
     const top = Math.max(0, Math.min(1, rows - lines.length - 2));

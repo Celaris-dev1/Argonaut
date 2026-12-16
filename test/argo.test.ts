@@ -186,14 +186,16 @@ describe('argonaut login, whoami, logout', () => {
 
     const quiet = { out() {}, err() {} };
     expect(await loginMain('logout', { env, keychain: getKeychain(env), io: quiet })).toBe(0);
-    // Signed out is not an error: whoami shows the anon free-Qwen plan.
+    // Signed out is not an error: whoami shows the anon free plan.
     const anonOut: string[] = [];
     const anonErr: string[] = [];
     expect(await loginMain('whoami', { env, keychain: getKeychain(env), io: { out: (s) => anonOut.push(s), err: (s) => anonErr.push(s) } })).toBe(0);
     expect(anonErr.join('')).toBe('');
     expect(anonOut.join('')).toContain('plan: anon');
     expect(anonOut.join('')).toContain('qwen4-35b-a3b-abliterated');
-    expect(anonOut.join('')).toContain('unlocks 5M tokens/day');
+    expect(anonOut.join('')).toContain('Qwen 10M/day, Astra 5M/day');
+    expect(anonOut.join('')).toContain('10000000');
+    expect(anonOut.join('')).toContain('5000000');
     const me = stub.records.filter((r) => r.path === '/cli/me');
     expect(me.at(-1)!.headers['authorization']).toBeUndefined();
     expect(me.at(-1)!.headers['x-argonaut-device']).toMatch(/^[0-9a-f]{32}$/);
@@ -242,12 +244,12 @@ describe('argo provider requests', () => {
     expect(stub.records.filter((r) => r.path === '/v1/chat/completions').length).toBe(0);
   });
 
-  test('without a sign-in the request runs anonymously on free Qwen', async () => {
+  test('without a sign-in a non-anon model maps to free Qwen', async () => {
     stub = startArgoStub();
     env.ARGONAUT_BASE_URL = stub.url;
     const provider = argoFactory.create({}, ctxFor());
-    // prompt() picks a non-Qwen model; anon maps it to Qwen client-side
-    // (the server forces Qwen too) instead of demanding a login.
+    // prompt() picks a non-anon model; anon maps it to Qwen client-side
+    // instead of demanding a login.
     const deltas = await collect(provider.stream(prompt()));
     expect(deltas.at(-1)?.type).toBe('done');
     const chat = stub.records.filter((r) => r.path === '/v1/chat/completions');
@@ -258,6 +260,36 @@ describe('argo provider requests', () => {
     expect(JSON.parse(chat[0]!.body).tools.length).toBe(1);
   });
 
+  test('without a sign-in Astra and Symbiosis v2/Palamedes/Cerberus pass through unchanged', async () => {
+    stub = startArgoStub();
+    env.ARGONAUT_BASE_URL = stub.url;
+    const provider = argoFactory.create({}, ctxFor());
+    for (const model of ['gpt-6-astra', 'aethos-symbiosis-v2', 'aethos-palamedes', 'aethos-cerberus', 'qwen4-35b-a3b-abliterated']) {
+      const deltas = await collect(provider.stream(prompt({ model })));
+      expect(deltas.at(-1)?.type).toBe('done');
+    }
+    const chat = stub.records.filter((r) => r.path === '/v1/chat/completions');
+    expect(chat.map((r) => JSON.parse(r.body).model)).toEqual([
+      'gpt-6-astra',
+      'aethos-symbiosis-v2',
+      'aethos-palamedes',
+      'aethos-cerberus',
+      'qwen4-35b-a3b-abliterated',
+    ]);
+    expect(chat.every((r) => r.headers['authorization'] === 'Bearer argonaut-anon')).toBe(true);
+  });
+
+  test('whoami anon fallback shows Qwen 10M/day and Astra 5M/day when the server is unreachable', async () => {
+    env.ARGONAUT_BASE_URL = 'http://127.0.0.1:9';
+    const out: string[] = [];
+    expect(await loginMain('whoami', { env, keychain: getKeychain(env), io: { out: (s) => out.push(s), err() {} } })).toBe(0);
+    expect(out.join('')).toContain('anon (free, no login)');
+    expect(out.join('')).toContain('qwen_daily_tokens: 10000000');
+    expect(out.join('')).toContain('astra_daily_tokens: 5000000');
+    expect(out.join('')).toContain('symbiosis_palamedes_cerberus_daily_tokens: 10000000');
+    expect(out.join('')).toContain('Scout: Qwen 20M/day, Astra 10M/day');
+  });
+
   test('a 401 says login unlocks more (not that it is required) and is not retried', async () => {
     stub = startArgoStub({ chat: 'unauthorized' });
     env.ARGONAUT_BASE_URL = stub.url;
@@ -266,8 +298,8 @@ describe('argo provider requests', () => {
     const err = (await collect(provider.stream(prompt())).catch((e: unknown) => e)) as ArgoError;
     expect(err.code).toBe(Codes.ProviderAuth);
     expect(err.message).toContain('argonaut login');
-    expect(err.message).toContain('unlock 5M tokens/day + more models');
-    expect(err.message).toContain('free Qwen without login');
+    expect(err.message).toContain('unlock Scout (Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more models, cloud handoff and priority');
+    expect(err.message).toContain('Qwen/Astra/Symbiosis v2/Palamedes/Cerberus without login');
     expect(stub.records.filter((r) => r.path === '/v1/chat/completions').length).toBe(1);
   });
 

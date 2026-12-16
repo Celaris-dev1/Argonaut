@@ -72,6 +72,6 @@ describe('argo end to end', () => {
     const after = await cli(['whoami'], root);
     expect(after.code).toBe(0);
     expect(after.out).toContain('plan: anon');
-    expect(after.out).toContain('unlocks 5M tokens/day');
+    expect(after.out).toContain('Qwen 10M/day, Astra 5M/day');
   }, 30_000);
 });

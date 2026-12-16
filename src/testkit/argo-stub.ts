@@ -3,7 +3,7 @@
  * sign-in endpoints (/cli/device, /cli/token, /cli/me, /cli/refresh) and the chat
  * endpoint (/v1/chat/completions), and it checks every chat request the way the
  * server does: bearer token (a real one, or the `argonaut-anon` placeholder for
- * signed-out free Qwen), device and version headers, a fresh timestamp, a
+ * signed-out free models), device and version headers, a fresh timestamp, a
  * non-empty tools array, and the request signature over the exact body bytes.
  *
  * Nothing in the product imports this module.
@@ -195,7 +195,7 @@ export function startArgoStub(options: ArgoStubOptions = {}): ArgoStub {
         if (bearer === '' || bearer === 'argonaut-anon') {
           return json(200, {
             plan: 'anon',
-            limits: { model: 'qwen4-35b-a3b-abliterated', daily_tokens: { used: 0, limit: 1_000_000 } },
+            limits: { model: 'qwen4-35b-a3b-abliterated', qwen_daily_tokens: { used: 0, limit: 10_000_000 }, astra_daily_tokens: { used: 0, limit: 5_000_000 }, symbiosis_palamedes_cerberus_daily_tokens: { used: 0, limit: 10_000_000 } },
           });
         }
         if (!tokens.has(bearer)) return json(401, { error: 'unauthorized' });

@@ -1,7 +1,9 @@
 /**
  * login-cmd — `argonaut login | logout | whoami` for the Argo provider.
- * Login is optional: signed out, Argonaut runs free Qwen anonymously;
- * signing in unlocks 5M tokens/day + more models. `whoami` signed out
+ * Login is optional: signed out, Argonaut runs Qwen (10M/day), Astra
+ * (5M/day) and Symbiosis v2/Palamedes/Cerberus (free, 10M tokens/day)
+ * anonymously; signing in unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day, more models, cloud handoff and priority.
+ * `whoami` signed out
  * shows the anon plan instead of an error.
  *
  * `login` runs the device flow: it asks Argo for a code, prints where to enter it
@@ -121,7 +123,7 @@ async function login(opts: Required<Pick<LoginOptions, 'io' | 'sleep' | 'now' | 
 
 async function logout(keychain: Keychain, io: LoginIO): Promise<number> {
   await clearSignIn(keychain);
-  io.out('Signed out — free Qwen keeps working with no login\n');
+  io.out('Signed out — Qwen 10M/day, Astra 5M/day and Symbiosis v2/Palamedes/Cerberus 10M/day keep working with no login\n');
   return 0;
 }
 
@@ -151,10 +153,12 @@ async function whoamiAnon(opts: Required<Pick<LoginOptions, 'io'>> & LoginOption
     // still the truth about what signed-out runs get.
     printAccount(io, 'anon (free, no login)', {
       model: ARGO_ANON_MODEL_ID,
-      daily_tokens: 1_000_000,
+      qwen_daily_tokens: 10_000_000,
+      astra_daily_tokens: 5_000_000,
+      symbiosis_palamedes_cerberus_daily_tokens: 10_000_000,
     });
   }
-  io.out('`argonaut login` unlocks 5M tokens/day + more models.\n');
+  io.out('Free no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus free at 10M tokens/day. `argonaut login` unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day, more models, cloud handoff and priority.\n');
   return 0;
 }
 
@@ -177,7 +181,7 @@ async function whoami(
     return 0;
   } catch (err) {
     if (err instanceof ArgoError && err.code === Codes.ProviderAuth) {
-      // Expired/rejected sign-in: free Qwen still works, so show the anon
+      // Expired/rejected sign-in: free anon models still work, so show the anon
       // plan (with the reason) instead of failing.
       io.out('Sign-in expired or rejected — showing the free anon plan.\n');
       return whoamiAnon(opts);

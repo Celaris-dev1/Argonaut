@@ -259,13 +259,14 @@ describe('Argo picker ordering, tiers and paid-on-free', () => {
     expect(text).toContain('\u2713 GPT-6.1 Sol');
     expect(text).toContain('GPT-6.3 Astra');
     expect(text).toContain('GLM 5.4');
-    expect(text).toContain('AETHOS Cerberus');
+    expect(text).toContain('Cerberus');
+    expect(text).not.toContain('AETHOS');
     expect(text).toContain('Navigator \u00b7 Desktop');
     expect(text).not.toContain('gpt-6-astra');
     expect(text).not.toContain('glm-5.4');
   });
 
-  test('free plan picks Astra directly (free 1M/day)', async () => {
+  test('free plan picks Astra directly (free 5M/day, no login)', async () => {
     const { d, picked } = openArgo({ plan: 'scout' });
     d.onKey(key('down')); // Astra
     d.onKey(key('enter'));

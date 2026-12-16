@@ -11,7 +11,7 @@ and checks its own work — using open models that don't refuse legitimate
 security research, red-teaming, or automation work just because a keyword
 tripped a filter.
 
-**Free with no login — Qwen included, no card, no API key. Optional login unlocks 5M tokens/day + more models.**
+**Free with no login — Qwen 10M tokens/day, GPT-6.3 Astra 5M tokens/day, Symbiosis v2 / Palamedes / Cerberus free at 10M tokens/day. No card, no API key. Optional login unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day, more models, cloud handoff and priority.**
 
 macOS / Linux:
 
@@ -35,11 +35,19 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
-## v0.3.0 — free, no login
+## v0.3.1 — Astra + Symbiosis v2/Palamedes/Cerberus, no login
 
 - **No account needed** — install and run. Signed out you get Qwen4 35B
-  Abliterated free, 1M tokens/day per device. `argonaut login` (free Argo
-  account) unlocks 5M tokens/day and the other hosted models.
+  Abliterated free at 10M tokens/day per device, GPT-6.3 Astra at
+  5M tokens/day, and Symbiosis v2 / Palamedes / Cerberus free at
+  10M tokens/day — pick them in `/model` or with `-m argo/gpt-6-astra`.
+  `argonaut login` (free Argo account) unlocks Scout (Qwen 20M/day, Astra 10M/day,
+  Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more
+  models, cloud handoff and priority.
+
+## v0.3.0 — free, no login
+
+- **No account needed** — install and run, no login gate.
 
 ## v0.2.0 — set a /goal, close your laptop
 
@@ -58,16 +66,20 @@ did by hand: that's where refusals, lectures and account warnings start.
 
 Argonaut is built for that work:
 
-- **Uncensored models by default** — Qwen4 35B Abliterated out of the box
-  with no login; sign in free for Nemotron 3 Ultra Uncensored and more
-  abliterated/open models that answer the question you asked.
+- **Uncensored models by default** — Qwen4 35B Abliterated, GPT-6.3 Astra
+  and Symbiosis v2 / Palamedes / Cerberus out of the box with no login;
+  sign in free for Nemotron 3 Ultra Uncensored and more abliterated/open
+  models that answer the question you asked.
 - **105 bundled security skills** — offensive and defensive playbooks
   (recon, auth bypass testing, SSRF, IDOR, secrets scanning, red-team tool
   index and more) installed automatically, ready for the agent to use.
 - **A real terminal agent** — reads the repo, edits files, runs your tests,
   greps with bundled ripgrep, and iterates until the work checks out.
-- **Free to start, no login** — Qwen free signed out (1M tokens/day).
-  A free Argo account unlocks 16 hosted models and 5M tokens a day.
+- **Free to start, no login** — Qwen 10M tokens/day, Astra 5M tokens/day
+  and Symbiosis v2 / Palamedes / Cerberus 10M tokens/day signed out.
+  A free Argo account (Scout) raises that to Qwen 20M/day, Astra
+  10M/day, Symbiosis v2 / Palamedes / Cerberus 20M/day and free/shared
+  20M/day, and unlocks 16 hosted models, cloud handoff and priority.
   Paid plans add more models and higher limits.
 - **Bring your own keys too** — Anthropic, OpenAI, Google, OpenRouter, or a
   local Ollama, if you prefer.
@@ -98,8 +110,9 @@ argonaut
 ```
 
 That's it — no login, no API key. Ask for what you want built, fixed or
-explained. Run `argonaut login` anytime to unlock 5M tokens/day and the
-other hosted models with a free Argo account.
+explained. Run `argonaut login` anytime for Scout limits (Qwen 20M/day,
+Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared
+20M/day), more models, cloud handoff and priority.
 
 Prebuilt binaries for Linux, macOS and Windows are on the
 [releases page](https://github.com/Celaris-dev1/Argonaut/releases).
@@ -143,7 +156,7 @@ Honest version:
 | Security research, red-teaming, fuzzing your own systems | Built for it, 105 bundled skills | Frequently refused or lectured |
 | Models | Open/uncensored hosted models, free tier, or your own keys | Frontier proprietary models |
 | Raw reasoning strength | Good, improving | Still the strongest available |
-| Price to start | Free, no login (Qwen 1M/day; login unlocks 5M/day) | Paid subscription / API billing |
+| Price to start | Free, no login (Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day) | Paid subscription / API billing |
 | Terminal workflow | TUI + headless runs, skills, MCP | TUI + headless runs, skills, MCP |
 
 If you want the smartest model for everyday product code and never touch
@@ -172,12 +185,16 @@ skills folder, and never runs install scripts. Project skills live in
 
 ## Models
 
-No login: Qwen4 35B Abliterated, free, 1M tokens a day per device.
+No login: Qwen4 35B Abliterated (10M tokens a day per device), GPT-6.3
+Astra (5M tokens a day), and Symbiosis v2 / Palamedes / Cerberus free
+at 10M tokens/day.
 
-Free account (`argonaut login`): 16 hosted models, including Nemotron 3
-Ultra Uncensored (the signed-in default), Qwen4 35B Abliterated, DeepSeek
-V4.1 Flash, GLM 5.3 Flash, Mistral Large 4 and MiniMax M3.1 Flash —
-5M tokens a day.
+Free account — Scout (`argonaut login`): Qwen 20M tokens/day, GPT-6.3
+Astra 10M/day, Symbiosis v2 / Palamedes / Cerberus 20M/day, free/shared
+20M/day. 16 hosted models, including Nemotron 3 Ultra Uncensored (the
+signed-in default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3
+Flash, Mistral Large 4 and MiniMax M3.1 Flash, plus cloud handoff and
+priority.
 
 Paid Argo plans add Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8 with
 higher limits. `/model` switches anytime.
@@ -187,14 +204,19 @@ Uncensored models powered by Uncensored Labs.
 ## FAQ
 
 **Is it really free?**
-Yes — and no login needed. Signed out you get Qwen free, 1M tokens a day.
-Sign in with a free Argo account to unlock 16 hosted models with 5M tokens
-a day. Paid Argo plans raise limits and add models.
+Yes — and no login needed. Signed out you get Qwen free at 10M tokens a
+day, GPT-6.3 Astra at 5M tokens a day, and Symbiosis v2 / Palamedes /
+Cerberus free at 10M tokens/day. Sign in with a free Argo account
+(Scout) for Qwen 20M/day, Astra 10M/day, Symbiosis v2 / Palamedes /
+Cerberus 20M/day, free/shared 20M/day and 16 hosted models, cloud
+handoff and priority. Paid Argo plans raise limits and add models.
 
 **Do I need an API key or an account?**
-No. Qwen works immediately, no login, no key. `/login` is optional and
-unlocks more models and a higher daily limit. Bring-your-own-key is
-optional too.
+No. Qwen, Astra and Symbiosis v2 / Palamedes / Cerberus work
+immediately, no login, no key. `/login` is optional and unlocks Scout
+limits (Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus
+20M/day, free/shared 20M/day), more models, cloud handoff and
+priority. Bring-your-own-key is optional too.
 
 **What does "uncensored" mean here?**
 The default models don't refuse security research, red-teaming or

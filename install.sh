@@ -85,4 +85,4 @@ case ":$PATH:" in
     ;;
 esac
 
-echo "Argonaut $("$DIR/argonaut" --version) installed. Run: argonaut (free Qwen, no login — argonaut login unlocks more)"
+echo "Argonaut $("$DIR/argonaut" --version) installed. Run: argonaut (free no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day — login = Scout 20M/10M/20M)"

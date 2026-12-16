@@ -298,9 +298,9 @@ const ARGO_NAMES: Record<string, string> = {
   'gpt-6.1-sol': 'GPT-6.1 Sol',
   'gpt-6-astra': 'GPT-6.3 Astra',
   'glm-5.4': 'GLM 5.4',
-  'aethos-symbiosis-v2': 'AETHOS Symbiosis v2',
-  'aethos-palamedes': 'AETHOS Palamedes',
-  'aethos-cerberus': 'AETHOS Cerberus',
+  'aethos-symbiosis-v2': 'Symbiosis v2',
+  'aethos-palamedes': 'Palamedes',
+  'aethos-cerberus': 'Cerberus',
   'daisanome-v1': 'Daisanome v1',
 };
 

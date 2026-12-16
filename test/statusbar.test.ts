@@ -544,12 +544,12 @@ describe('StatusBar mouse', () => {
 });
 
 describe('prettyModel headline Argo models', () => {
-  test('Sol/Astra/GLM/AETHOS show pretty names, not raw ids', () => {
+  test('Sol/Astra/GLM/Symbiosis/Palamedes/Cerberus show pretty names, not raw ids', () => {
     expect(prettyModel('argo/gpt-6.1-sol')).toBe('GPT-6.1 Sol');
     expect(prettyModel('argo/gpt-6-astra')).toBe('GPT-6.3 Astra');
     expect(prettyModel('argo/glm-5.4')).toBe('GLM 5.4');
-    expect(prettyModel('argo/aethos-symbiosis-v2')).toBe('AETHOS Symbiosis v2');
-    expect(prettyModel('argo/aethos-palamedes')).toBe('AETHOS Palamedes');
-    expect(prettyModel('argo/aethos-cerberus')).toBe('AETHOS Cerberus');
+    expect(prettyModel('argo/aethos-symbiosis-v2')).toBe('Symbiosis v2');
+    expect(prettyModel('argo/aethos-palamedes')).toBe('Palamedes');
+    expect(prettyModel('argo/aethos-cerberus')).toBe('Cerberus');
   });
 });

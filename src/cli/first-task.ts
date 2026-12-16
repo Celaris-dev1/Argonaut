@@ -34,7 +34,7 @@ export function firstTaskMenu(project: boolean): string {
     ? ['  1  Explain this codebase', '  2  Find a bug in this project', '  3  Build something small for me']
     : ['  1  Build a small web app', '  2  Write a script that automates something', '  3  Explain what you can do'];
   return [
-    "You're in. Free Qwen, no login — /login unlocks 5M tokens/day + more models.",
+    "You're in. Free no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day — /login = Scout 20M/10M/20M.",
     '',
     'Pick a first task — or just type your own:',
     ...items,
