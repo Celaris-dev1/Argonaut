@@ -27,6 +27,7 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ArgoError, Codes } from '../core/errors.ts';
+import { SECRET_DIRS, SECRET_FILE_GLOBS, SECRET_PATHS } from '../permissions/protected.ts';
 import type { ToolOutput } from '../core/types.ts';
 import type { Tool, ToolCtx } from './interface.ts';
 
@@ -241,6 +242,12 @@ function buildArgs(input: NormalizedInput): string[] {
   if (input.multiline) args.push('--multiline', '--multiline-dotall');
   if (input.include) args.push('--glob', input.include);
   if (input.type) args.push('--type', input.type);
+
+  // Folder searches leave out files that usually hold keys. Last glob wins, so this also beats
+  // `include`. A file named directly in `path` is still searched, after the permission check.
+  for (const glob of SECRET_FILE_GLOBS) args.push('--iglob', `!${glob}`);
+  for (const dir of SECRET_DIRS) args.push('--iglob', `!**/${dir}/**`);
+  for (const file of SECRET_PATHS) args.push('--iglob', `!**/${file}`);
 
   if (input.outputMode === 'files') {
     args.push('--files-with-matches', '--null');
@@ -468,7 +475,8 @@ export const grepTool: Tool<GrepInput> = {
   description:
     'Search file contents with ripgrep. Supports regex patterns, glob/type filters, ' +
     'context lines, case modes and multiline matching. output_mode selects file paths, ' +
-    'matching lines, or per-file match counts. Use head_limit/offset to page.',
+    'matching lines, or per-file match counts. Use head_limit/offset to page. ' +
+    'Files that usually hold keys (.env, *.pem) are left out unless `path` names one.',
   isReadOnly: true,
   concurrencySafe: true,
   schema: {

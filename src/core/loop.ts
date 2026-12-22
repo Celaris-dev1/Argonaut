@@ -626,6 +626,8 @@ function targetsOf(name: string, input: Record<string, unknown>): string[] {
     const value = input[key];
     if (typeof value === 'string') return [value];
   }
+  // Searches without a path cover the opened folder.
+  if (name === 'glob' || name === 'grep') return ['.'];
   return [JSON.stringify(input)];
 }
 

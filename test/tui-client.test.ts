@@ -67,7 +67,7 @@ describe('TuiClient sessions and turns', () => {
     const client = await createLocalClient({ cwd: project, env });
     const seen: PermissionRequest[] = [];
     useProvider(client, [
-      { calls: [{ name: 'read', input: { path: mathPath() } }] },
+      { calls: [{ name: 'read', input: { path: join(project, '..', 'outside.txt') } }] },
       { text: 'could not read' },
     ]);
     const meta = await client.createSession({});

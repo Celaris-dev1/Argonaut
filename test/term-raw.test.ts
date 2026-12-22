@@ -60,6 +60,17 @@ describe('RawTerm', () => {
     await term.exit();
   });
 
+  test('keys arrive even when an earlier prompt left the input paused', async () => {
+    const input = makeInput(true);
+    input.pause();
+    const term = new RawTerm(input as never, makeOutput(true) as never);
+    const seen: string[] = [];
+    term.onData((b) => seen.push(new TextDecoder().decode(b)));
+    input.write('x');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(seen).toEqual(['x']);
+  });
+
   test('enter is idempotent', async () => {
     const input = makeInput(true);
     const output = makeOutput(true);

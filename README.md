@@ -35,6 +35,14 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.3.2 — fewer questions
+
+- **Reads and searches the folder you open without asking.** It still asks
+  before changing files, running commands, leaving the folder or opening
+  files that usually hold keys (`.env`, `*.pem`, `.ssh`).
+- **The keyboard keeps working after the first message on a new install.**
+- **`argonaut doctor` passes on a fresh install.**
+
 ## v0.3.1 — Astra + Symbiosis v2/Palamedes/Cerberus, no login
 
 - **No account needed** — install and run. Signed out you get Qwen4 35B

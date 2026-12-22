@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
-import { mkdtemp, rm, mkdir, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -210,7 +210,8 @@ describe('defaults', () => {
   test('addDirs are not treated as external', () => {
     const e = new PermissionEngine(cfg([], [], { external_directory: 'deny' }), dir);
     e.addDirs = ['/tmp/extra'];
-    expect(e.check('read', '/tmp/extra/x.ts', { mode: 'ask', toolName: 'read' }).effect).toBe('ask');
+    expect(e.check('read', '/tmp/extra/x.ts', { mode: 'ask', toolName: 'read' }).effect).toBe('allow');
+    expect(e.check('write', '/tmp/extra/x.ts', MODE).effect).toBe('ask');
   });
 
   test('external directory policy is honored', () => {
@@ -389,5 +390,83 @@ describe('recordAlways', () => {
     const raw = JSON.parse(await readFile(join(dir, '.argonaut/settings.local.jsonc'), 'utf8'));
     expect(raw.model).toBe('x/y');
     expect(raw.permissions.rules).toHaveLength(1);
+  });
+});
+
+describe('looking at files in the opened folder', () => {
+  const look = (e: PermissionEngine, action: string, target: string, mode: 'ask' | 'accept-edits' | 'plan' | 'dont-ask' = 'ask') =>
+    e.check(action, target, { mode, toolName: action }).effect;
+
+  test('reading, listing and searching never ask', () => {
+    const e = new PermissionEngine(cfg(), dir);
+    for (const mode of ['ask', 'accept-edits', 'plan', 'dont-ask'] as const) {
+      expect(look(e, 'read', join(dir, 'src/a.ts'), mode)).toBe('allow');
+      expect(look(e, 'read', 'src/credentials.ts', mode)).toBe('allow');
+      expect(look(e, 'glob', '.', mode)).toBe('allow');
+      expect(look(e, 'grep', 'src', mode)).toBe('allow');
+    }
+  });
+
+  test('changing files and running commands still ask', () => {
+    const e = new PermissionEngine(cfg(), dir);
+    for (const action of ['write', 'edit', 'multiedit', 'patch', 'shell', 'webfetch', 'mcp']) {
+      expect(look(e, action, 'src/a.ts')).toBe('ask');
+    }
+  });
+
+  test('leaving the folder asks, however the path is written', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'argo-out-'));
+    await writeFile(join(outside, 'x.txt'), 'x');
+    await symlink(outside, join(dir, 'link'));
+    await symlink(join(outside, 'x.txt'), join(dir, 'x.txt'));
+    const e = new PermissionEngine(cfg(), dir);
+    for (const target of [outside, '../other/x', join(dir, '../other/x'), 'link/x.txt', 'link/new.txt', 'x.txt', '~/notes.txt', `${dir}-twin/x`]) {
+      expect(look(e, 'read', target)).toBe('ask');
+      expect(look(e, 'grep', target)).toBe('ask');
+    }
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  test('a project opened through a symlink works', async () => {
+    const link = `${dir}-link`;
+    await symlink(dir, link);
+    expect(look(new PermissionEngine(cfg(), link), 'read', join(link, 'a.ts'))).toBe('allow');
+    await rm(link);
+  });
+
+  test('files that look like secrets ask, also behind an innocent name', async () => {
+    await writeFile(join(dir, '.env'), 'KEY=x');
+    await symlink(join(dir, '.env'), join(dir, 'notes.txt'));
+    const e = new PermissionEngine(cfg(), dir);
+    for (const target of ['.env', '.env.local', 'config/server.PEM', 'id_ed25519', '.npmrc', 'secrets.yaml', 'credentials.json', '.ssh/known_hosts', '.aws/credentials', '.git/config', '.docker/config.json', 'infra/prod.tfvars', 'notes.txt']) {
+      expect(look(e, 'read', target)).toBe('ask');
+      expect(look(e, 'grep', target)).toBe('ask');
+    }
+  });
+
+  test('the home folder and its parents are not a project', () => {
+    const home = process.env.HOME;
+    process.env.HOME = join(dir, 'home/me');
+    try {
+      expect(look(new PermissionEngine(cfg(), join(dir, 'home/me')), 'read', 'notes.txt')).toBe('ask');
+      expect(look(new PermissionEngine(cfg(), dir), 'read', 'notes.txt')).toBe('ask');
+      expect(look(new PermissionEngine(cfg(), join(dir, 'home/me/app')), 'read', 'notes.txt')).toBe('allow');
+    } finally {
+      process.env.HOME = home;
+    }
+  });
+
+  test('rules still win, and a search cannot get around a rule that limits reading', () => {
+    const rule: PermissionRule = { action: 'read', pattern: './private/**', effect: 'deny' };
+    for (const e of [new PermissionEngine(cfg([rule]), dir), new PermissionEngine(cfg([], [rule]), dir)]) {
+      expect(look(e, 'read', 'private/a.ts')).toBe('deny');
+      expect(look(e, 'read', 'src/a.ts')).toBe('allow');
+      expect(look(e, 'grep', '.')).toBe('ask');
+    }
+  });
+
+  test('"always allow" on a secret covers only that file', () => {
+    expect(buildPattern('read', join(dir, 'secrets.json'), dir)).toBe('./secrets.json');
+    expect(buildPattern('read', join(dir, 'config/.env'), dir)).toBe('./config/.env');
   });
 });
