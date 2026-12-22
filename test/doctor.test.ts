@@ -273,12 +273,27 @@ describe('doctor', () => {
     expect(check.detail).toContain('OPENAI_API_KEY');
   });
 
-  test('no providers configured and no env credentials is a failure', async () => {
+  test('a fresh install passes: Argo is used and needs no key', async () => {
     useVendorDir(true);
     const checks = await doctor(makeCfg({ config: {} }));
     const check = byCheck(checks, 'providers.credentials');
-    expect(check.ok).toBe(false);
-    expect(check.detail).toContain('no providers configured');
+    expect(check.ok).toBe(true);
+    expect(check.detail).toContain('Argo');
+    expect(checks.every((c) => c.ok)).toBe(true);
+  });
+
+  test('a saved Argo model passes without a key', async () => {
+    useVendorDir(true);
+    const checks = await doctor(makeCfg({ config: { model: 'argo/gpt-6.3-astra' } }));
+    const check = byCheck(checks, 'providers.credentials');
+    expect(check.ok).toBe(true);
+    expect(check.detail).toContain('no key needed');
+  });
+
+  test('a custom provider whose name starts with argo still needs settings', async () => {
+    useVendorDir(true);
+    const checks = await doctor(makeCfg({ config: { providers: { 'argo-custom': {} } } }));
+    expect(byCheck(checks, 'providers.credentials').ok).toBe(false);
   });
 
   test('no providers configured but env credentials present is a pass', async () => {

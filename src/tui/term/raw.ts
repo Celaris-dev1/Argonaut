@@ -176,6 +176,8 @@ export class RawTerm {
     if (this.inputAttached) return;
     this.inputAttached = true;
     this.input.on('data', this.handleData);
+    // The first-task menu leaves stdin paused, and a paused stream ignores new listeners.
+    this.input.resume();
   }
 
   private detachInputIfIdle(): void {

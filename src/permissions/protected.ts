@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 /**
@@ -218,4 +220,100 @@ export function isExternalPath(absPath: string, projectDir: string, addDirs: str
     if (isInside(target, root)) return false;
   }
   return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* reading without asking                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Names of files that usually hold keys or passwords, as case-insensitive globs.
+ * Shared by the permission check and by grep, which leaves them out of folder searches.
+ */
+export const SECRET_FILE_GLOBS = [
+  '.env*',
+  '*.pem',
+  '*.key',
+  '*.p12',
+  '*.pfx',
+  '*.jks',
+  '*.keystore',
+  '*.kdbx',
+  '*.ppk',
+  '*.tfstate',
+  '*.tfstate.*',
+  '*.tfvars',
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  '.npmrc',
+  '.yarnrc.yml',
+  '.pypirc',
+  '.netrc',
+  '_netrc',
+  '.pgpass',
+  '.htpasswd',
+  '.git-credentials',
+  '.vault-token',
+  'service-account*.json',
+  'service_account*.json',
+  // Data files only: `credentials.ts` is ordinary code.
+  'credentials',
+  ...['credentials', 'secret', 'secrets'].flatMap((name) =>
+    ['json', 'yml', 'yaml', 'toml', 'ini', 'txt', 'csv', 'xml', 'properties'].map((ext) => `${name}.${ext}`),
+  ),
+];
+
+/** Folders whose whole content counts as secret. */
+export const SECRET_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.azure', '.gcloud', '.password-store'];
+
+/** Single files that can carry an access token although their folder is ordinary. */
+export const SECRET_PATHS = ['.git/config', '.docker/config.json'];
+
+const SECRET_FILE_PATTERNS = SECRET_FILE_GLOBS.map(
+  (glob) => new RegExp('^' + glob.replace(/[.]/g, '\\.').replace(/[*]/g, '.*') + '$'),
+);
+
+/** True when a path looks like it holds keys or passwords. */
+export function isSecretPath(input: string): boolean {
+  const segs = segmentsOf(input);
+  const base = segs[segs.length - 1];
+  if (base === undefined) return false;
+  if (segs.some((s) => SECRET_DIRS.includes(s))) return true;
+  if (SECRET_PATHS.some((p) => endsWithSegments(segs, p.split('/')))) return true;
+  return SECRET_FILE_PATTERNS.some((re) => re.test(base));
+}
+
+/** Follow symlinks; for a path that does not exist yet, follow its nearest existing parent. */
+function realPath(p: string): string {
+  const missing: string[] = [];
+  let current = p;
+  for (;;) {
+    try {
+      return path.join(realpathSync(current), ...missing);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return p;
+      missing.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * True when `target` may be read without asking: it really is inside the opened folder (or an
+ * `--add-dir`) once `..` and symlinks are resolved, and it does not look like a secret.
+ *
+ * Opening the home folder, or anything above it, does not count as choosing a project.
+ */
+export function isFreelyReadable(target: string, projectDir: string, addDirs: string[]): boolean {
+  const lexical = path.resolve(projectDir, expandTilde(target));
+  const real = realPath(lexical);
+  if (isSecretPath(lexical) || isSecretPath(real)) return false;
+  const home = realPath(process.env.HOME || process.env.USERPROFILE || os.homedir());
+  return [projectDir, ...addDirs].some((dir) => {
+    const root = realPath(path.resolve(expandTilde(dir)));
+    return !isInside(home, root) && isInside(real, root);
+  });
 }

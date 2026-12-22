@@ -3,7 +3,8 @@
  *
  * Reports:
  *   1. rejected / invalid config keys (from the loader's `invalidKeys`)
- *   2. missing provider credentials (config apiKey, `{env:...}` placeholders, env vars)
+ *   2. missing provider credentials (config apiKey, `{env:...}` placeholders, env vars);
+ *      with nothing configured Argonaut uses Argo, which needs none
  *   3. malformed `mcp.servers` entries (wave 1 validates only, never connects)
  *   4. missing bundled ripgrep binary under `vendor/`
  *
@@ -53,7 +54,7 @@ const PROVIDER_ENV: Record<string, string[]> = {
 const REQUIRED_ALL = new Set(['bedrock']);
 
 /** Provider types that never require credentials. */
-const CREDENTIAL_FREE = new Set(['ollama', 'lmstudio', 'vllm', 'local', 'fake']);
+const CREDENTIAL_FREE = new Set(['argo', 'ollama', 'lmstudio', 'vllm', 'local', 'fake']);
 
 /** Every env var we know how to look at, used for the "nothing configured" probe. */
 const ALL_PROVIDER_ENV = Array.from(
@@ -173,9 +174,8 @@ function checkCredentials(cfg: LoadedConfig): DoctorCheck {
     }
     return {
       check: 'providers.credentials',
-      ok: false,
-      detail:
-        'no providers configured and no provider credentials found in the environment',
+      ok: true,
+      detail: 'using Argo, no key needed',
     };
   }
 
@@ -200,7 +200,7 @@ function credentialVerdict(
   const resolvedType = (type ?? '').toLowerCase();
 
   if (CREDENTIAL_FREE.has(resolvedType)) {
-    return { ok: true, via: 'local runtime' };
+    return { ok: true, via: resolvedType === 'argo' ? 'no key needed' : 'local runtime' };
   }
 
   // Explicit apiKey in config (may be a {env:X} / {file:...} placeholder).
@@ -256,6 +256,7 @@ function inferType(name: string, providerCfg: ProviderConfig): string | undefine
   }
   const lowered = name.toLowerCase();
   if (Object.prototype.hasOwnProperty.call(PROVIDER_ENV, lowered)) return lowered;
+  if (lowered === 'argo') return 'argo';
   // Common aliases: "openai-compat", "anthropic-main", "google-vertex", ...
   for (const known of Object.keys(PROVIDER_ENV)) {
     if (lowered.startsWith(known)) return known;

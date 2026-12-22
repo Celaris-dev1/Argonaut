@@ -382,3 +382,23 @@ describe('misc', () => {
     expect(out.text).toContain('value is $HOME');
   });
 });
+
+describe('files that hold keys', () => {
+  test('a folder search leaves them out, even when include names them', async () => {
+    write('src/a.ts', 'token here');
+    write('src/credentials.ts', 'token here');
+    for (const file of ['.env', 'server.pem', 'Secrets.YAML', '.aws/credentials', '.docker/config.json']) write(file, 'token=hunter2');
+    const all = (await run({ pattern: 'token' })).text;
+    expect(all).toContain('src/a.ts');
+    expect(all).toContain('src/credentials.ts');
+    expect(all).not.toContain('hunter2');
+    for (const include of ['.env', '*.pem', '**/*.yaml', '**/credentials', '.docker/**']) {
+      expect((await run({ pattern: 'token', include, output_mode: 'content' })).text).not.toContain('hunter2');
+    }
+  });
+
+  test('naming one in path still searches it', async () => {
+    write('.env', 'token=hunter2');
+    expect((await run({ pattern: 'token', path: '.env', output_mode: 'content' })).text).toContain('hunter2');
+  });
+});

@@ -17,11 +17,12 @@
  * negated (`!`) rules override plain rules, and within each group
  * deny > ask > allow. Unmatched targets fall back to mode-aware defaults,
  * with `.env*` always defaulting to `ask` and protected paths never being
- * auto-allowed for write actions.
+ * auto-allowed for write actions. Reading, listing and searching inside the
+ * opened folder is allowed by default, except for files that look like secrets.
  */
 import type { PermissionMode } from '../core/types';
 import { ArgoError, Codes } from '../core/errors';
-import { isExternalPath, isProtectedPath } from './protected';
+import { isExternalPath, isFreelyReadable, isProtectedPath, isSecretPath } from './protected';
 
 export { isProtectedPath };
 
@@ -243,6 +244,9 @@ function matchStructuredPattern(pattern: string, action: string, target: string)
 const WRITE_ACTIONS = new Set(['write', 'edit', 'multiedit', 'patch', 'shell']);
 const READ_TOOLS = new Set(['read', 'glob', 'grep', 'webfetch', 'todo', 'question']);
 
+/** Tools that only look at files. */
+const LOOK_ACTIONS = new Set(['read', 'glob', 'grep']);
+
 const RANK = { deny: 3, ask: 2, allow: 1 } as const;
 
 // ---- Engine ----
@@ -344,6 +348,8 @@ export class PermissionEngine {
     target: string,
     ctx: { mode: PermissionMode; toolName: string },
   ): PermissionDecision {
+    if (this.canLook(action, target)) return { effect: 'allow' };
+
     // .env* files always default to ask for file actions.
     if (this.isPathAction(action)) {
       const abs = toAbs(target, this.cwd);
@@ -381,6 +387,16 @@ export class PermissionEngine {
     if (ctx.mode === 'yolo') return { effect: 'allow' };
     if (ctx.mode === 'plan') return { effect: 'deny' };
     return { effect: 'ask' };
+  }
+
+  /** Looking at files in the opened folder needs no question, unless they look like secrets. */
+  private canLook(action: string, target: string): boolean {
+    if (!LOOK_ACTIONS.has(action)) return false;
+    // A search can show what a file says, so it must not get around a rule that limits reading.
+    const limitsReading = (r: PermissionRule): boolean =>
+      r.effect !== 'allow' && (r.action === '*' || r.action.startsWith('read'));
+    if (action !== 'read' && [...this.managedDenies, ...this.rules].some(limitsReading)) return false;
+    return isFreelyReadable(target, this.cwd, this.addDirs);
   }
 
   /** External-directory policy from config; settable for tests/wiring. */
@@ -551,6 +567,8 @@ export function buildPattern(action: string, target: unknown, base?: string): st
       // Prefer a project-relative glob when the file lives under cwd.
       const rel = relativePath(cwd.replace(/\/+$/, ''), abs);
       if (rel !== null) {
+        // "Always allow" on one secret must not open the ones next to it.
+        if (action === 'read' && isSecretPath(abs)) return `./${rel}`;
         const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
         return dir ? `./${dir}/**` : './*';
       }
