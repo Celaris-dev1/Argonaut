@@ -310,8 +310,8 @@ export function prettyModel(spec: string): string {
   let id = spec.slice(5);
   const free = id.endsWith(':free');
   id = id.replace(/:free$/, '');
-  const via = id.startsWith('nim/') ? ' · NVIDIA' : id.startsWith('river/') ? ' · River' : '';
-  id = id.replace(/^(nim|river)\//, '');
+  const via = id.startsWith('nim/') ? ' · NVIDIA' : '';
+  id = id.replace(/^nim\//, '');
   return (ARGO_NAMES[id] ?? id) + via + (free ? ' (free)' : '');
 }
 

@@ -82,12 +82,6 @@ const ARGO: ModelInfo[] = [
   m('argo', 'nim/inkling-2-small', 131_072, 16_384, 0, 0),
   m('argo', 'nim/minimax-m3.1-flash', 131_072, 16_384, 0, 0),
   m('argo', 'nim/step-5-preview', 131_072, 16_384, 0, 0),
-  m('argo', 'river/deepseek-v4.1-flash', 131_072, 16_384, 0, 0),
-  m('argo', 'river/glm-5.3-flash', 131_072, 16_384, 0, 0),
-  m('argo', 'river/kimi-k3.1-pro', 131_072, 16_384, 0, 0),
-  m('argo', 'river/kimi-k3', 131_072, 16_384, 0, 0),
-  m('argo', 'river/glm-5.3', 131_072, 16_384, 0, 0),
-  m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
   m('argo', 'mistral-5-nano-abliterated', 131_072, 16_384, 0, 0),
   // GPT-6.1 Sol free for all plans; GPT-6.3 Astra free incl. anon (5M/day no login, 10M/day Scout).
@@ -112,10 +106,6 @@ const ARGO: ModelInfo[] = [
 /** Argo models only Navigator/Desktop plans can use; the gateway substitutes free accounts. */
 const ARGO_PAID_IDS = new Set([
   'glm-5.4',
-  'river/kimi-k3.1-pro',
-  'river/kimi-k3',
-  'river/glm-5.3',
-  'river/qwen3.8-27b',
 ]);
 
 /** True when an Argo model id (or `argo/<id>` spec) needs a paid plan. */

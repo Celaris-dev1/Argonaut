@@ -91,7 +91,7 @@ function chainIds(category: TaskCategory, paid: boolean): string[] {
       ];
     case 'hard':
       return paid
-        ? ['glm-5.4', 'gpt-6-astra', 'river/kimi-k3', 'gpt-6.1-sol']
+        ? ['glm-5.4', 'gpt-6-astra', 'gpt-6.1-sol']
         : ['gpt-6-astra', 'gpt-6.1-sol', 'nemotron-3-ultra-550b-a55b-uncensored:free'];
     case 'security':
       return paid
@@ -129,7 +129,7 @@ function toSpec(id: string): string {
   return `argo/${id}`;
 }
 
-/** Normalize a spec or bare id to a bare Argo id (`argo/river/kimi-k3` -> `river/kimi-k3`). */
+/** Normalize a spec or bare id to a bare Argo id (`argo/nim/step-5-preview` -> `nim/step-5-preview`). */
 function toId(specOrId: string): string {
   const trimmed = specOrId.trim();
   const noVariant = trimmed.split('#')[0] ?? trimmed;
