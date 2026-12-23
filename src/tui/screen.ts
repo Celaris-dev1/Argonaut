@@ -29,6 +29,7 @@ import { themeFor } from './theme.ts';
 import type { TuiConfig } from './tuiconfig.ts';
 import type { KeyEvent } from './term/keys.ts';
 import { PaletteDialog } from './dialogs/palette.ts';
+import { loginTip } from '../cli/login-tip.ts';
 
 const PROMPT_GLYPH = '❯ ';
 const PROMPT_WIDTH = 2;
@@ -201,6 +202,9 @@ export function mountScreen(
       screen.tools.set(e.callId, { status: e.isError ? 'error' : 'success', output: e.output?.text ?? '', durationMs: e.durationMs });
       screen.timeline.refresh();
       app.dirty = true;
+    },
+    onAnswered: () => {
+      void loginTip({ model: client.state().model, command: '/login' }).then((tip) => tip && info(tip));
     },
   };
   let ticker: ReturnType<typeof setInterval> | null = null;

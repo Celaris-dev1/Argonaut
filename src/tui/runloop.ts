@@ -72,6 +72,8 @@ export interface RunLoopHost {
   onPermissionRequest?(req: PermissionRequest): void;
   /** The pending (Ctrl+X Enter) queue changed. */
   onQueued?(texts: string[]): void;
+  /** The run went idle after a turn that ended with an answer (no error, not interrupted). */
+  onAnswered?(): void;
   /** A steering message was injected mid-turn. */
   onSteer?(text: string): void;
 }
@@ -162,6 +164,7 @@ export class TuiRunLoop {
   private sessionPromise: Promise<string> | null = null;
   private busy = false;
   private interrupted = false;
+  private answered = false;
   private disposed = false;
 
   constructor(client: RunLoopClient, app: RunLoopHost, opts: TuiRunLoopOptions = {}) {
@@ -263,6 +266,7 @@ export class TuiRunLoop {
 
   private async runTurn(text: string, images?: ImagePart[]): Promise<void> {
     this.busy = true;
+    this.answered = false;
     this.host.setBusy?.(true);
     this.accumulator.reset();
 
@@ -270,6 +274,8 @@ export class TuiRunLoop {
       const sid = await this.ensureSession();
       this.appendUserMessage(sid, text, images);
       await this.client.prompt(sid, text, images);
+      const last = this.accumulator.current();
+      this.answered = last?.role === 'assistant' && last.parts.some((p) => p.type === 'text' && p.text.trim().length > 0);
     } catch (err) {
       if (this.isAbort(err)) {
         this.host.toast?.('interrupted', 'info');
@@ -289,6 +295,7 @@ export class TuiRunLoop {
       this.host.onQueued?.(this.queued());
       await this.runTurn(next);
     }
+    if (this.answered && !this.interrupted && !this.disposed) this.host.onAnswered?.();
   }
 
   private async ensureSession(): Promise<string> {

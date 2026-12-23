@@ -35,6 +35,12 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.3.5: signing in is optional, and now it says so
+
+- **After a good answer, Argonaut mentions that signing in is free and doubles
+  your daily tokens.** It is not compulsory. You see it on two days at most, and
+  never once you are signed in. `ARGONAUT_NO_LOGIN_TIP=1` turns it off.
+
 ## v0.3.4 — shorter model list
 
 - **The River models are gone from the model list.** If you had picked one,

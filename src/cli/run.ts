@@ -17,6 +17,7 @@ import { resolve as resolvePath } from 'node:path';
 import type { CliArgs } from './args';
 import { getKeychain } from '../core/keychain';
 import { defaultModelSpec } from '../providers/argo';
+import { loginTip } from './login-tip';
 import { isAutoModel, routeModel, formatRouterDecision } from '../core/router';
 import { ArgoError, Codes } from '../core/errors';
 import type {
@@ -462,7 +463,13 @@ export async function headlessMain(
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);
 
-    return exitCodeForStopReason(result.stopReason);
+    const code = exitCodeForStopReason(result.stopReason);
+    // For a person at a terminal only: scripts and pipes never see it.
+    if (code === EXIT_OK && result.result?.trim() && process.stdout.isTTY && process.stderr.isTTY) {
+      const tip = await loginTip({ model, command: '`argonaut login`', env: deps.env });
+      if (tip) deps.stderr(`\n${tip}\n`);
+    }
+    return code;
   } catch (err) {
     const code = exitCodeFor(err);
     const message = err instanceof Error ? err.message : String(err);

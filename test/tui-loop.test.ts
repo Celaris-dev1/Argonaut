@@ -160,6 +160,7 @@ class RecordingHost implements RunLoopHost {
   readonly permissions: PermissionRequest[] = [];
   readonly queuedSnapshots: string[][] = [];
   readonly steers: string[] = [];
+  answered = 0;
   busyStates: boolean[] = [];
 
   appendMessage(m: Message): void {
@@ -185,6 +186,9 @@ class RecordingHost implements RunLoopHost {
   }
   onQueued(texts: string[]): void {
     this.queuedSnapshots.push(texts);
+  }
+  onAnswered(): void {
+    this.answered++;
   }
   onSteer(text: string): void {
     this.steers.push(text);
@@ -541,5 +545,35 @@ describe('TuiRunLoop — bus mapping', () => {
 
     // Idempotent.
     loop.dispose();
+  });
+});
+
+describe('TuiRunLoop — answered', () => {
+  test('reports once per finished answer, after the queue is empty', async () => {
+    const { client, host, loop } = setup();
+    const release = client.provider.gate('one');
+    const first = loop.submit('one');
+    await flush();
+    loop.queue('two');
+    expect(host.answered).toBe(0);
+    release();
+    await first;
+    expect(client.calls.filter((c) => c.kind === 'prompt')).toHaveLength(2);
+    expect(host.answered).toBe(1);
+  });
+
+  test('stays silent for an error, an empty reply or an interrupted turn', async () => {
+    const { client, host, loop } = setup();
+    client.provider.script('bad', [{ type: 'text', text: 'half' }, { type: 'error', error: 'busy' }]);
+    client.provider.script('empty', [{ type: 'done', finishReason: 'stop' }]);
+    await loop.submit('bad');
+    await loop.submit('empty');
+    const release = client.provider.gate('slow');
+    const slow = loop.submit('slow');
+    await flush();
+    loop.cancel();
+    release();
+    await slow;
+    expect(host.answered).toBe(0);
   });
 });
