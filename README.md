@@ -35,6 +35,11 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.3.4 — shorter model list
+
+- **The River models are gone from the model list.** If you had picked one,
+  Argonaut keeps working and answers with the closest model available.
+
 ## v0.3.3 — Mistral 5 Nano
 
 - **Mistral 5 Nano Abliterated is in the model list**, free with an Argo login.
