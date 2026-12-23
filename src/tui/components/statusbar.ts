@@ -293,6 +293,7 @@ const ARGO_NAMES: Record<string, string> = {
   'kimi-k3': 'Kimi K3',
   'qwen3.8-27b': 'Qwen 3.8 27B',
   'qwen4-35b-a3b-abliterated': 'Qwen4 35B Abliterated',
+  'mistral-5-nano-abliterated': 'Mistral 5 Nano Abliterated',
   'deepseek-v4.1-flash-fast': 'DeepSeek V4.1 Flash Fast',
   'deepseek-v4.1-flash-abliterated-fast': 'DeepSeek V4.1 Flash Abliterated',
   'gpt-6.1-sol': 'GPT-6.1 Sol',

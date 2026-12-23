@@ -89,6 +89,7 @@ const ARGO: ModelInfo[] = [
   m('argo', 'river/glm-5.3', 131_072, 16_384, 0, 0),
   m('argo', 'river/qwen3.8-27b', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
+  m('argo', 'mistral-5-nano-abliterated', 131_072, 16_384, 0, 0),
   // GPT-6.1 Sol free for all plans; GPT-6.3 Astra free incl. anon (5M/day no login, 10M/day Scout).
   // v0.2 auto router: picks per task (explore/simple/hard/security), refusal fallback.
   m('argo', 'auto', 131_072, 16_384, 0, 0, { reasoning: true }),

@@ -35,6 +35,10 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.3.3 — Mistral 5 Nano
+
+- **Mistral 5 Nano Abliterated is in the model list**, free with an Argo login.
+
 ## v0.3.2 — fewer questions
 
 - **Reads and searches the folder you open without asking.** It still asks
