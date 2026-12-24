@@ -213,13 +213,13 @@ export function fallbackParseArgs(argv: string[]): CliArgs {
 
 export const USAGE = `argonaut ${VERSION} — a terminal coding agent
 
-Free with no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. \`argonaut login\` unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day, more models, cloud handoff and priority.
+Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. \`argonaut login\` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.
 
 Usage:
   argonaut                    open the interactive TUI
   argonaut run "prompt"       headless run (also: argonaut -p "prompt")
-  argonaut login              optional: Scout Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day
-  argonaut logout             sign out (free Qwen/Astra/Symbiosis v2/Palamedes/Cerberus keep working)
+  argonaut login              optional: Scout Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models
+  argonaut logout             sign out (free Qwen/Sol/Symbiosis v2/Palamedes/Cerberus keep working)
   argonaut whoami             show the plan and limits (anon plan signed out)
   argonaut auth <sub>         manage provider credentials
   argonaut doctor             check the local installation
@@ -353,7 +353,7 @@ export async function resolveEffectiveModel(
 
 /**
  * There is no first-run login gate: Argonaut is free without login (anon
- * Qwen/Astra/Symbiosis v2/Palamedes/Cerberus), and `argonaut login` only
+ * Qwen/Sol/Symbiosis v2/Palamedes/Cerberus), and `argonaut login` only
  * unlocks more. Kept as a no-op so the
  * dispatch shape and test seams stay stable.
  */

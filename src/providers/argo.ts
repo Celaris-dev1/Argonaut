@@ -1,9 +1,9 @@
 /**
  * argo — the Argo provider. Argonaut is free without login: signed-out
  * (anonymous) requests use the placeholder token below and can use Qwen
- * (10M tokens/day), GPT-6.3 Astra (5M tokens/day) and Symbiosis v2 /
+ * (10M tokens/day), GPT-6.1 Sol (5M tokens/day) and Symbiosis v2 /
  * Palamedes / Cerberus (free, 10M tokens/day), capped per device per day by
- * the server. `argonaut login` is optional and unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day,
+ * the server. `argonaut login` is optional and unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models,
  * more models, cloud handoff and priority. It speaks chat completions, so the wire format is the
  * shared OpenAI-compatible adapter; this module adds what is specific to
  * Argo: the sign-in token and its refresh, the device and session headers,
@@ -41,12 +41,14 @@ export const ARGO_PROVIDER_ID = 'argo';
 /** Default model anonymous (signed-out) requests are served. */
 export const ARGO_ANON_MODEL_ID = 'qwen4-35b-a3b-abliterated';
 /**
- * Models usable signed out, no login: Qwen 10M tokens/day, GPT-6.3 Astra
+ * Models usable signed out, no login: Qwen 10M tokens/day, GPT-6.1 Sol
  * 5M tokens/day, Symbiosis v2 / Palamedes / Cerberus free at 10M tokens/day.
  * Wire ids are unchanged; display names drop the aethos prefix.
  */
 export const ARGO_ANON_MODEL_IDS = new Set([
   'qwen4-35b-a3b-abliterated',
+  'gpt-6.1-sol',
+  // Paid plans only; signed out, the server answers it with Sol.
   'gpt-6-astra',
   'aethos-symbiosis-v2',
   'aethos-palamedes',
@@ -231,7 +233,7 @@ export function serverMessage(body: string): string | undefined {
 }
 
 /**
- * Login is never required — Qwen, Astra and Symbiosis v2/Palamedes/Cerberus
+ * Login is never required — Qwen, Sol and Symbiosis v2/Palamedes/Cerberus
  * work signed out — so an auth failure says what login unlocks instead of
  * demanding it.
  */
@@ -239,12 +241,12 @@ function loginUnlocksMore(anon = false): ArgoError {
   return new ArgoError(
     Codes.ProviderAuth,
     anon
-      ? 'Argo: the anonymous request was rejected. Qwen 10M/day, Astra 5M/day ' +
+      ? 'Argo: the anonymous request was rejected. Qwen 10M/day, Sol 5M/day ' +
           'and Symbiosis v2/Palamedes/Cerberus need no login; run `argonaut login` ' +
-          'to unlock Scout (Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more models, cloud handoff and priority.'
+          'to unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority.'
       : 'Argo: the sign-in has expired or was rejected. Run `argonaut login` to ' +
-          'unlock Scout (Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more models, cloud handoff and priority, or `argonaut logout` to ' +
-          'keep using Qwen/Astra/Symbiosis v2/Palamedes/Cerberus without login.',
+          'unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority, or `argonaut logout` to ' +
+          'keep using Qwen/Sol/Symbiosis v2/Palamedes/Cerberus without login.',
   );
 }
 
@@ -360,7 +362,7 @@ export async function fetchAccount(call: ArgoCall, token?: string): Promise<Acco
 interface SigningState {
   device: string;
   sessionId: string;
-  /** True when signed out: the placeholder token and the anon plan (Qwen/Astra/Symbiosis v2/Palamedes/Cerberus). */
+  /** True when signed out: the placeholder token and the anon plan (Qwen/Sol/Symbiosis v2/Palamedes/Cerberus). */
   anon: boolean;
   /** The Argo-specific failure of the current request, read by the provider after the adapter reports an error. */
   failure: { current?: unknown };
@@ -475,7 +477,7 @@ class ArgoProvider implements Provider {
         ...this.cfg,
         baseURL: this.v1,
         // Signed out is not an error: the placeholder token selects the
-        // server's anonymous plan (Qwen/Astra/Symbiosis v2/Palamedes/Cerberus,
+        // server's anonymous plan (Qwen/Sol/Symbiosis v2/Palamedes/Cerberus,
         // per-device daily caps).
         apiKey: signIn?.token ?? ARGO_ANON_TOKEN,
         headers: { ...(this.cfg.headers ?? {}), 'X-Argonaut-Version': VERSION },
@@ -483,7 +485,7 @@ class ArgoProvider implements Provider {
       { ...this.ctx, http: signedTransport(new HttpClient({ retries: 0 }), state) },
       ARGO_PROVIDER_ID,
     );
-    // Anon allowlist: Qwen, Astra and Symbiosis v2/Palamedes/Cerberus pass
+    // Anon allowlist: Qwen, Sol and Symbiosis v2/Palamedes/Cerberus pass
     // through signed out. Map any other picked Argo model to Qwen client-side
     // so the request, usage and UI agree.
     const effectiveReq = anon && !ARGO_ANON_MODEL_IDS.has(req.model) ? { ...req, model: ARGO_ANON_MODEL_ID } : req;

@@ -10,7 +10,7 @@
  * Routing rationale, cheapest sufficient model first:
  *  - explore       read-only questions / codebase tours -> fast lightning model
  *  - simple        renames, typos, one-liners           -> fast flash model
- *  - hard          refactors, debugging, design         -> Astra (free), or
+ *  - hard          refactors, debugging, design         -> Sol (free), or
  *                  GLM 5.4 first on paid Navigator/Desktop plans
  *  - security      audits / hardening / vuln fixes      -> uncensored Nemotron
  *                  Ultra (mainstream models over-refuse security work)
@@ -92,7 +92,7 @@ function chainIds(category: TaskCategory, paid: boolean): string[] {
     case 'hard':
       return paid
         ? ['glm-5.4', 'gpt-6-astra', 'gpt-6.1-sol']
-        : ['gpt-6-astra', 'gpt-6.1-sol', 'nemotron-3-ultra-550b-a55b-uncensored:free'];
+        : ['gpt-6.1-sol', 'nemotron-3-ultra-550b-a55b-uncensored:free'];
     case 'security':
       return paid
         ? [
@@ -104,7 +104,6 @@ function chainIds(category: TaskCategory, paid: boolean): string[] {
         : [
             'nemotron-3-ultra-550b-a55b-uncensored:free',
             'qwen4-35b-a3b-abliterated',
-            'gpt-6-astra',
             'gpt-6.1-sol',
           ];
     case 'refusal-prone':
@@ -456,7 +455,7 @@ export function isRefusal(text: string): boolean {
 
 /**
  * One-line summary for logs / the TUI status area, e.g.
- * `auto → argo/gpt-6-astra (hard, 82% confident: refactor/design work) · fallbacks: argo/gpt-6.1-sol`
+ * `auto → argo/gpt-6.1-sol (hard, 82% confident: refactor/design work) · fallbacks: argo/nemotron-3-ultra-550b-a55b-uncensored:free`
  */
 export function formatRouterDecision(decision: RouterDecision): string {
   const pct = Math.round(decision.confidence * 100);
