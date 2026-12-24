@@ -36,8 +36,8 @@ jobs:
           - { os: ubuntu-latest, target: linux-x64 }
           - { os: ubuntu-latest, target: linux-arm64 }
           - { os: ubuntu-latest, target: windows-x64, ext: .exe }
-          - { os: macos-latest, target: darwin-arm64 }
-          - { os: macos-latest, target: darwin-x64 }
+          # One job builds both Mac programs: GitHub often has no second Mac free.
+          - { os: macos-latest, target: darwin-arm64, also: darwin-x64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,10 +45,13 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun build --compile --minify --target=bun-${{ matrix.target }} src/cli.ts --outfile dist/argonaut-${{ matrix.target }}${{ matrix.ext }}
+      - run: |
+          for target in ${{ matrix.target }} ${{ matrix.also }}; do
+            bun build --compile --minify --target=bun-$target src/cli.ts --outfile dist/argonaut-$target${{ matrix.ext }}
+          done
       # Apple Silicon refuses unsigned binaries; an ad-hoc signature is enough to run.
       - if: startsWith(matrix.target, 'darwin')
-        run: codesign --force --sign - dist/argonaut-${{ matrix.target }}
+        run: for file in dist/argonaut-darwin-*; do codesign --force --sign - "$file"; done
       - uses: actions/upload-artifact@v4
         with:
           name: argonaut-${{ matrix.target }}
