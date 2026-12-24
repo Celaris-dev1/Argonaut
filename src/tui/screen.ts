@@ -29,6 +29,7 @@ import { themeFor } from './theme.ts';
 import type { TuiConfig } from './tuiconfig.ts';
 import type { KeyEvent } from './term/keys.ts';
 import { PaletteDialog } from './dialogs/palette.ts';
+import { loginTip } from '../cli/login-tip.ts';
 
 const PROMPT_GLYPH = '❯ ';
 const PROMPT_WIDTH = 2;
@@ -113,7 +114,7 @@ export class Screen extends Component {
       ['', {}],
       ...(this.signedIn
         ? ([['/help commands · /model switch model · esc interrupt', { fg: col('muted'), dim: true }]] as Array<[string, Record<string, unknown>]>)
-        : ([['Free no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. /login = Scout 20M/10M/20M', { fg: col('accent'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
+        : ([['Free no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. /login = 20M/day each', { fg: col('accent'), bold: true }]] as Array<[string, Record<string, unknown>]>)),
       ['', {}],
     ];
     const top = Math.max(0, Math.min(1, rows - lines.length - 2));
@@ -201,6 +202,9 @@ export function mountScreen(
       screen.tools.set(e.callId, { status: e.isError ? 'error' : 'success', output: e.output?.text ?? '', durationMs: e.durationMs });
       screen.timeline.refresh();
       app.dirty = true;
+    },
+    onAnswered: () => {
+      void loginTip({ model: client.state().model, command: '/login' }).then((tip) => tip && info(tip));
     },
   };
   let ticker: ReturnType<typeof setInterval> | null = null;

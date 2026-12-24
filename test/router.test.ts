@@ -86,14 +86,14 @@ describe('routeModel', () => {
     expect(routeModel('Fix the typo in the banner').model).toBe('argo/glm-5.3-flash:free');
   });
 
-  test('hard work goes to Astra free, GLM 5.4 on paid plans', () => {
+  test('hard work goes to Sol free, GLM 5.4 on paid plans', () => {
     const prompt = 'Refactor the provider layer across the codebase';
-    expect(routeModel(prompt).model).toBe('argo/gpt-6-astra');
-    expect(routeModel(prompt, { plan: 'Scout' }).model).toBe('argo/gpt-6-astra');
+    expect(routeModel(prompt).model).toBe('argo/gpt-6.1-sol');
+    expect(routeModel(prompt, { plan: 'Scout' }).model).toBe('argo/gpt-6.1-sol');
     expect(routeModel(prompt, { plan: 'Navigator' }).model).toBe('argo/glm-5.4');
     expect(routeModel(prompt, { plan: 'Desktop' }).paid).toBe(true);
     expect(routeModel(prompt, { paid: true }).model).toBe('argo/glm-5.4');
-    expect(routeModel(prompt, { plan: 'Desktop', paid: false }).model).toBe('argo/gpt-6-astra');
+    expect(routeModel(prompt, { plan: 'Desktop', paid: false }).model).toBe('argo/gpt-6.1-sol');
   });
 
   test('security and refusal-prone work goes to uncensored/abliterated models', () => {
@@ -140,15 +140,15 @@ describe('routeModel', () => {
 
 describe('buildFallbackChain', () => {
   test('primary first, capped by maxFallbacks', () => {
-    expect(buildFallbackChain('hard', { maxFallbacks: 0 })).toEqual(['argo/gpt-6-astra']);
+    expect(buildFallbackChain('hard', { maxFallbacks: 0 })).toEqual(['argo/gpt-6.1-sol']);
     expect(buildFallbackChain('hard', { maxFallbacks: 1 }).length).toBe(2);
     expect(buildFallbackChain('explore').length).toBeLessThanOrEqual(4);
   });
 
   test('exclude removes models (spec or bare id)', () => {
-    const chain = buildFallbackChain('hard', { exclude: ['argo/gpt-6-astra', 'gpt-6.1-sol'] });
+    const chain = buildFallbackChain('hard', { exclude: ['argo/gpt-6.1-sol'] });
     expect(chain[0]).toBe('argo/nemotron-3-ultra-550b-a55b-uncensored:free');
-    expect(chain).not.toContain('argo/gpt-6-astra');
+    expect(chain).not.toContain('argo/gpt-6.1-sol');
   });
 
   test('available restricts the chain to servable models', () => {
@@ -196,8 +196,8 @@ describe('argo/auto handling', () => {
 
   test('resolveAutoModel routes auto/unset and passes concrete specs through', () => {
     const prompt = 'Refactor the provider layer across the codebase';
-    expect(resolveAutoModel(AUTO_MODEL, prompt)).toBe('argo/gpt-6-astra');
-    expect(resolveAutoModel(undefined, prompt)).toBe('argo/gpt-6-astra');
+    expect(resolveAutoModel(AUTO_MODEL, prompt)).toBe('argo/gpt-6.1-sol');
+    expect(resolveAutoModel(undefined, prompt)).toBe('argo/gpt-6.1-sol');
     expect(resolveAutoModel('argo/gpt-6.1-sol', prompt)).toBe('argo/gpt-6.1-sol');
     expect(resolveAutoModel('anthropic/claude-sonnet-4-5', prompt)).toBe(
       'anthropic/claude-sonnet-4-5',
@@ -255,10 +255,10 @@ describe('isRefusal', () => {
 describe('formatRouterDecision', () => {
   test('one line with model, category, confidence, reasons and fallbacks', () => {
     const line = formatRouterDecision(routeModel('Refactor the provider layer across the codebase'));
-    expect(line).toContain('auto → argo/gpt-6-astra');
+    expect(line).toContain('auto → argo/gpt-6.1-sol');
     expect(line).toContain('hard');
     expect(line).toContain('% confident');
-    expect(line).toContain('fallbacks: argo/gpt-6.1-sol');
+    expect(line).toContain('fallbacks: argo/nemotron-3-ultra-550b-a55b-uncensored:free');
     expect(line).not.toContain('\n');
   });
 

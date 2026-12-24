@@ -266,12 +266,15 @@ describe('Argo picker ordering, tiers and paid-on-free', () => {
     expect(text).not.toContain('glm-5.4');
   });
 
-  test('free plan picks Astra directly (free 5M/day, no login)', async () => {
+  test('free plan picking Astra is offered Sol openly', async () => {
     const { d, picked } = openArgo({ plan: 'scout' });
     d.onKey(key('down')); // Astra
     d.onKey(key('enter'));
-    expect(picked).toEqual(['argo/gpt-6-astra']);
-    expect(await d.result).toBe('argo/gpt-6-astra');
+    expect(picked).toEqual([]);
+    expect(renderText(d)).toContain('use GPT-6.1 Sol instead');
+    d.onKey(key('enter'));
+    expect(picked).toEqual(['argo/gpt-6.1-sol']);
+    expect(await d.result).toBe('argo/gpt-6.1-sol');
   });
 
   test('free plan picking GLM 5.4 is hard-blocked (no known substitute), esc backs out', () => {

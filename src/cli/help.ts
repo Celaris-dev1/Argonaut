@@ -157,14 +157,14 @@ export interface CommandHelp {
 export const COMMANDS: CommandHelp[] = [
   {
     name: 'login',
-    summary: 'optional: Scout Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day + more models',
+    summary: 'optional: Scout Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models + more models',
     usage: 'argonaut login',
     description: [
       'Argonaut is free without login: signed out you get Qwen',
-      '(qwen4-35b-a3b-abliterated) 10M tokens/day, GPT-6.3 Astra',
+      '(qwen4-35b-a3b-abliterated) 10M tokens/day, GPT-6.1 Sol',
       '5M tokens/day, and Symbiosis v2 / Palamedes / Cerberus free',
       'at 10M tokens/day, per device. Signing in with a free Argo',
-      'account unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day, more models, cloud handoff and priority.',
+      'account unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.',
       '`argonaut logout` signs out; the free models keep working.',
     ],
     flags: [],
@@ -175,7 +175,7 @@ export const COMMANDS: CommandHelp[] = [
     usage: 'argonaut whoami',
     description: [
       'Prints the current plan and daily limits. Signed out this is',
-      'the anonymous plan (Qwen 10M/day, Astra 5M/day,',
+      'the anonymous plan (Qwen 10M/day, Sol 5M/day,',
       'Symbiosis v2/Palamedes/Cerberus 10M/day), not an error.',
     ],
     flags: [],
@@ -308,7 +308,7 @@ function renderTopLevel(): string {
   const lines: string[] = [];
   lines.push(`argonaut ${getVersion()} — a terminal coding agent`);
   lines.push('');
-  lines.push('Free with no login: Qwen 10M/day, Astra 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. `argonaut login` unlocks Scout: Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day, more models, cloud handoff and priority.');
+  lines.push('Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. `argonaut login` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.');
   lines.push('');
   lines.push('Usage:');
   lines.push('  argonaut [command] [flags]');

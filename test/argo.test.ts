@@ -193,7 +193,7 @@ describe('argonaut login, whoami, logout', () => {
     expect(anonErr.join('')).toBe('');
     expect(anonOut.join('')).toContain('plan: anon');
     expect(anonOut.join('')).toContain('qwen4-35b-a3b-abliterated');
-    expect(anonOut.join('')).toContain('Qwen 10M/day, Astra 5M/day');
+    expect(anonOut.join('')).toContain('Qwen 10M/day, Sol 5M/day');
     expect(anonOut.join('')).toContain('10000000');
     expect(anonOut.join('')).toContain('5000000');
     const me = stub.records.filter((r) => r.path === '/cli/me');
@@ -260,16 +260,17 @@ describe('argo provider requests', () => {
     expect(JSON.parse(chat[0]!.body).tools.length).toBe(1);
   });
 
-  test('without a sign-in Astra and Symbiosis v2/Palamedes/Cerberus pass through unchanged', async () => {
+  test('without a sign-in Sol, Astra and Symbiosis v2/Palamedes/Cerberus pass through unchanged', async () => {
     stub = startArgoStub();
     env.ARGONAUT_BASE_URL = stub.url;
     const provider = argoFactory.create({}, ctxFor());
-    for (const model of ['gpt-6-astra', 'aethos-symbiosis-v2', 'aethos-palamedes', 'aethos-cerberus', 'qwen4-35b-a3b-abliterated']) {
+    for (const model of ['gpt-6.1-sol', 'gpt-6-astra', 'aethos-symbiosis-v2', 'aethos-palamedes', 'aethos-cerberus', 'qwen4-35b-a3b-abliterated']) {
       const deltas = await collect(provider.stream(prompt({ model })));
       expect(deltas.at(-1)?.type).toBe('done');
     }
     const chat = stub.records.filter((r) => r.path === '/v1/chat/completions');
     expect(chat.map((r) => JSON.parse(r.body).model)).toEqual([
+      'gpt-6.1-sol',
       'gpt-6-astra',
       'aethos-symbiosis-v2',
       'aethos-palamedes',
@@ -279,15 +280,15 @@ describe('argo provider requests', () => {
     expect(chat.every((r) => r.headers['authorization'] === 'Bearer argonaut-anon')).toBe(true);
   });
 
-  test('whoami anon fallback shows Qwen 10M/day and Astra 5M/day when the server is unreachable', async () => {
+  test('whoami anon fallback shows Qwen 10M/day and Sol 5M/day when the server is unreachable', async () => {
     env.ARGONAUT_BASE_URL = 'http://127.0.0.1:9';
     const out: string[] = [];
     expect(await loginMain('whoami', { env, keychain: getKeychain(env), io: { out: (s) => out.push(s), err() {} } })).toBe(0);
     expect(out.join('')).toContain('anon (free, no login)');
     expect(out.join('')).toContain('qwen_daily_tokens: 10000000');
-    expect(out.join('')).toContain('astra_daily_tokens: 5000000');
+    expect(out.join('')).toContain('sol_daily_tokens: 5000000');
     expect(out.join('')).toContain('symbiosis_palamedes_cerberus_daily_tokens: 10000000');
-    expect(out.join('')).toContain('Scout: Qwen 20M/day, Astra 10M/day');
+    expect(out.join('')).toContain('20M/day shared by Sol and the other free models');
   });
 
   test('a 401 says login unlocks more (not that it is required) and is not retried', async () => {
@@ -298,8 +299,8 @@ describe('argo provider requests', () => {
     const err = (await collect(provider.stream(prompt())).catch((e: unknown) => e)) as ArgoError;
     expect(err.code).toBe(Codes.ProviderAuth);
     expect(err.message).toContain('argonaut login');
-    expect(err.message).toContain('unlock Scout (Qwen 20M/day, Astra 10M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more models, cloud handoff and priority');
-    expect(err.message).toContain('Qwen/Astra/Symbiosis v2/Palamedes/Cerberus without login');
+    expect(err.message).toContain('unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority');
+    expect(err.message).toContain('Qwen/Sol/Symbiosis v2/Palamedes/Cerberus without login');
     expect(stub.records.filter((r) => r.path === '/v1/chat/completions').length).toBe(1);
   });
 

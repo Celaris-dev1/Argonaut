@@ -84,12 +84,12 @@ const ARGO: ModelInfo[] = [
   m('argo', 'nim/step-5-preview', 131_072, 16_384, 0, 0),
   m('argo', 'qwen4-35b-a3b-abliterated', 131_072, 16_384, 0, 0),
   m('argo', 'mistral-5-nano-abliterated', 131_072, 16_384, 0, 0),
-  // GPT-6.1 Sol free for all plans; GPT-6.3 Astra free incl. anon (5M/day no login, 10M/day Scout).
+  // GPT-6.1 Sol free for everyone: 5M/day no login, part of the shared 20M/day on Scout.
   // v0.2 auto router: picks per task (explore/simple/hard/security), refusal fallback.
   m('argo', 'auto', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'gpt-6.1-sol', 131_072, 16_384, 0, 0, { reasoning: true }),
-  m('argo', 'gpt-6-astra', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Paid plans only (Navigator/Desktop); the gateway substitutes free accounts.
+  m('argo', 'gpt-6-astra', 131_072, 16_384, 0, 0, { reasoning: true }),
   m('argo', 'glm-5.4', 131_072, 16_384, 0, 0, { reasoning: true }),
   // Symbiosis v2 / Palamedes / Cerberus, free incl. anon, 10M/day anon, 20M/day Scout (may be slow).
   m('argo', 'aethos-symbiosis-v2', 131_072, 16_384, 0, 0, { reasoning: true }),
@@ -105,6 +105,7 @@ const ARGO: ModelInfo[] = [
 
 /** Argo models only Navigator/Desktop plans can use; the gateway substitutes free accounts. */
 const ARGO_PAID_IDS = new Set([
+  'gpt-6-astra',
   'glm-5.4',
 ]);
 
@@ -136,8 +137,8 @@ export const ARGO_RECOMMENDED: readonly string[] = [
 /** Short, known-fact descriptors for headline models (picker subtitle). */
 export const ARGO_DESCRIPTORS: Record<string, string> = {
   'auto': 'free \u00b7 picks the right model per task',
-  'gpt-6.1-sol': 'free for everyone',
-  'gpt-6-astra': 'free \u00b7 5M/day no login \u00b7 10M/day Scout',
+  'gpt-6.1-sol': 'free \u00b7 5M/day no login \u00b7 20M/day shared on Scout',
+  'gpt-6-astra': 'paid plans',
   'glm-5.4': 'paid plans',
   'qwen4-35b-a3b-abliterated': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
   'aethos-symbiosis-v2': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
@@ -145,8 +146,10 @@ export const ARGO_DESCRIPTORS: Record<string, string> = {
   'aethos-cerberus': 'free \u00b7 10M/day no login \u00b7 20M/day Scout',
 };
 
-/** Known free substitute the gateway serves free accounts, by paid model id. */
-export const ARGO_FREE_SUBSTITUTE: Record<string, string> = {};
+/** Known free substitute spec the gateway serves free accounts, by paid model id. */
+export const ARGO_FREE_SUBSTITUTE: Record<string, string> = {
+  'gpt-6-astra': 'argo/gpt-6.1-sol',
+};
 
 /** Picker section a model belongs to. */
 export function modelSection(model: ModelInfo): string {

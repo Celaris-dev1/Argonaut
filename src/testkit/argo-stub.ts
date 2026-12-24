@@ -195,7 +195,7 @@ export function startArgoStub(options: ArgoStubOptions = {}): ArgoStub {
         if (bearer === '' || bearer === 'argonaut-anon') {
           return json(200, {
             plan: 'anon',
-            limits: { model: 'qwen4-35b-a3b-abliterated', qwen_daily_tokens: { used: 0, limit: 10_000_000 }, astra_daily_tokens: { used: 0, limit: 5_000_000 }, symbiosis_palamedes_cerberus_daily_tokens: { used: 0, limit: 10_000_000 } },
+            limits: { model: 'qwen4-35b-a3b-abliterated', qwen_daily_tokens: { used: 0, limit: 10_000_000 }, sol_daily_tokens: { used: 0, limit: 5_000_000 }, symbiosis_palamedes_cerberus_daily_tokens: { used: 0, limit: 10_000_000 } },
           });
         }
         if (!tokens.has(bearer)) return json(401, { error: 'unauthorized' });
