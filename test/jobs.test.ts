@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
@@ -17,6 +17,7 @@ import {
   taskStopTool,
 } from '../src/tools/jobs';
 import type { JobInfo } from '../src/tools/jobs';
+import { removeDir } from './remove-dir.ts';
 
 /* ------------------------------------------------------------------ */
 /* Harness                                                             */
@@ -32,7 +33,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await registry.cleanup();
-  rmSync(dir, { recursive: true, force: true });
+  await removeDir(dir);
 });
 
 function makeCtx(overrides: Partial<ToolCtx> = {}): ToolCtx {
