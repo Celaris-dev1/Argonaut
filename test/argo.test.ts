@@ -8,6 +8,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileMode } from './file-mode.ts';
 
 import { factory as argoFactory, ARGO_BLOCKED, busyWait, ARGO_RATE_LIMITED, defaultModelSpec, deviceIdFor, loadSignIn, parseExpiry, requestSignature, saveSignIn, serverMessage } from '../src/providers/argo';
 import { getKeychain } from '../src/core/keychain';
@@ -103,7 +104,7 @@ describe('signature and identity', () => {
     expect(first).toMatch(/^[0-9a-f]{32}$/);
     expect(await deviceIdFor(dir)).toBe(first);
     const mode = (await stat(join(dir, 'device-id'))).mode & 0o777;
-    expect(mode).toBe(0o600);
+    expect(mode).toBe(fileMode(0o600));
     expect((await readFile(join(dir, 'device-id'), 'utf8')).trim()).toBe(first);
   });
 

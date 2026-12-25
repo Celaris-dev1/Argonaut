@@ -6,7 +6,7 @@
  * output open (`server &`) returns when the command itself exits, not when that
  * process does.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 
@@ -55,12 +55,13 @@ const MAX_SPILL_BYTES = 100 * 1024 * 1024;
 const running = new Set<ChildProcess>();
 let exitHook = false;
 
-/** Signal a child's whole process group. */
+/** Signal a child and everything it started. */
 export function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined) return;
   try {
-    if (process.platform === 'win32') child.kill(signal);
-    else process.kill(-child.pid, signal);
+    if (process.platform !== 'win32') process.kill(-child.pid, signal);
+    // Windows has no process groups and no polite signal: this ends the child and all it started.
+    else if (spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }).status !== 0) child.kill(signal);
   } catch {
     // Already gone.
   }

@@ -179,7 +179,7 @@ describe('TuiClient undo and files', () => {
     expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
 
     const undone = await client.undo();
-    expect(undone?.some((p) => p.endsWith('src/math.ts'))).toBe(true);
+    expect(undone?.some((p) => p.endsWith(join('src', 'math.ts')))).toBe(true);
     expect(await readFile(mathPath(), 'utf8')).toBe(original);
 
     await client.redo();
@@ -234,7 +234,7 @@ describe('TuiClient undo and rewind roll back the conversation', () => {
     expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
 
     const undone = await client.undo();
-    expect(undone?.some((p) => p.endsWith('src/math.ts'))).toBe(true);
+    expect(undone?.some((p) => p.endsWith(join('src', 'math.ts')))).toBe(true);
     expect(await readFile(mathPath(), 'utf8')).toBe(original);
     expect(await countMessages(client, meta.id)).toBe(0);
 

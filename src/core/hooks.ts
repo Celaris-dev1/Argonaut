@@ -11,6 +11,7 @@
  */
 import type { HookEvent, HooksConfig } from '../config/extensions.ts';
 import { runProcess } from '../lib/process.ts';
+import { shellSpec } from '../lib/shell.ts';
 
 export interface HookResult {
   /** Why the action must not happen, when a hook refused it. */
@@ -86,10 +87,11 @@ export class Hooks {
     signal?: AbortSignal,
   ): Promise<void> {
     let run;
+    const shell = shellSpec();
     try {
       run = await runProcess({
-        file: process.platform === 'win32' ? 'cmd.exe' : 'sh',
-        args: process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command],
+        file: shell.file,
+        args: [...shell.args, command],
         cwd: this.cwd,
         env: { ...process.env, ARGONAUT_PROJECT_DIR: this.cwd, CLAUDE_PROJECT_DIR: this.cwd },
         input,

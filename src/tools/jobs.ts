@@ -19,6 +19,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ArgoError, Codes } from '../core/errors';
 import { newId } from '../lib/id';
+import { killTree } from '../lib/process';
+import { shellSpec } from '../lib/shell';
 import type { ToolOutput } from '../core/types';
 import type { Tool, ToolCtx } from './interface';
 
@@ -71,8 +73,6 @@ export interface JobRegistryOptions {
   outputDir?: string;
   /** Hard cap per job in ms. Defaults to {@link HEADLESS_MAX_MS}. */
   maxDurationMs?: number;
-  /** Shell used to interpret commands. Defaults to platform-appropriate. */
-  shell?: string;
   /** Base environment for spawned jobs. Defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
   /** Invoked whenever a job terminates. */
@@ -93,25 +93,6 @@ interface JobRecord extends JobInfo {
   waiters: Array<(info: JobInfo) => void>;
   stopRequested: boolean;
   timedOut: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Shell helpers
-// ---------------------------------------------------------------------------
-
-function defaultShell(): string {
-  if (process.platform === 'win32') return process.env.COMSPEC || 'cmd.exe';
-  // The same shell the foreground tool uses: a login shell may not be POSIX (fish).
-  return Bun.which('bash') ?? '/bin/sh';
-}
-
-function shellArgs(shell: string, command: string): string[] {
-  const base = shell.toLowerCase();
-  if (base.endsWith('cmd.exe') || base.endsWith('cmd')) return ['/d', '/s', '/c', command];
-  if (base.endsWith('powershell.exe') || base.endsWith('powershell') || base.endsWith('pwsh')) {
-    return ['-NoProfile', '-NonInteractive', '-Command', command];
-  }
-  return ['-c', command];
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +144,6 @@ export class JobRegistry {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly outputDir: string;
   private readonly maxDurationMs: number;
-  private readonly shell: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly onExit?: (info: JobInfo) => void;
   private exitHookInstalled = false;
@@ -171,7 +151,6 @@ export class JobRegistry {
   constructor(opts: JobRegistryOptions = {}) {
     this.outputDir = opts.outputDir ?? join(tmpdir(), 'argonaut-jobs');
     this.maxDurationMs = opts.maxDurationMs ?? HEADLESS_MAX_MS;
-    this.shell = opts.shell ?? defaultShell();
     this.env = opts.env ?? process.env;
     this.onExit = opts.onExit;
   }
@@ -215,11 +194,13 @@ export class JobRegistry {
 
     let child: ChildProcess;
     try {
-      child = spawn(this.shell, shellArgs(this.shell, cmd), {
+      const shell = shellSpec();
+      child = spawn(shell.file, [...shell.args, cmd], {
         cwd,
         env: { ...this.env, ...(opts.env ?? {}) },
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
+        windowsHide: true,
       });
     } catch (err) {
       record.status = 'failed';
@@ -362,19 +343,7 @@ export class JobRegistry {
   private kill(record: JobRecord, signal: NodeJS.Signals): void {
     const child = record.child;
     if (!child || record.done) return;
-    try {
-      if (process.platform !== 'win32' && child.pid) {
-        try {
-          process.kill(-child.pid, signal);
-          return;
-        } catch {
-          /* fall through to child.kill */
-        }
-      }
-      child.kill(signal);
-    } catch {
-      /* already gone */
-    }
+    killTree(child, signal);
   }
 
   private finish(record: JobRecord): void {

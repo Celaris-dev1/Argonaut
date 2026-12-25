@@ -16,7 +16,7 @@ import {
   saveGoal,
 } from './goal.ts';
 import { runProcess } from '../lib/process.ts';
-import { shellSpec } from '../tools/shell.ts';
+import { shellSpec } from '../lib/shell.ts';
 
 const VERIFY_TIMEOUT_MS = 10 * 60_000;
 const FAILURE_CHARS = 4_000;

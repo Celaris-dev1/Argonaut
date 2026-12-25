@@ -1,7 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
 import type { ToolCtx } from '../src/tools/interface';
 import { globTool, compileGlob, registerGlobTool } from '../src/tools/glob';
@@ -395,8 +395,8 @@ describe('path helpers', () => {
   });
 
   test('resolveWithin resolves relative paths against the root', () => {
-    expect(resolveWithin('/tmp/x', 'a/b')).toBe('/tmp/x/a/b');
-    expect(resolveWithin('/tmp/x', '/abs/p')).toBe('/abs/p');
+    expect(resolveWithin('/tmp/x', 'a/b')).toBe(resolve('/tmp/x/a/b'));
+    expect(resolveWithin('/tmp/x', '/abs/p')).toBe(resolve('/abs/p'));
   });
 
   test('relativePosix returns slash-separated paths', () => {

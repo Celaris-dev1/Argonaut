@@ -209,7 +209,9 @@ function relativePath(base: string, abs: string): string | null {
 
 /** Normalize a file target to an absolute path for matching. */
 function toAbs(target: string, cwd: string): string {
-  const t = expandHome(toSlashes(target));
+  let t = expandHome(toSlashes(target));
+  // Git's bash writes `C:/x` as `/c/x`.
+  if (WINDOWS) t = t.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);
   if (isAbsolutePath(t)) return t;
   return joinPath(toSlashes(cwd), t);
 }

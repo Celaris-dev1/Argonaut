@@ -1,5 +1,5 @@
 /**
- * Shell tool — runs a command in bash/zsh/sh (PowerShell on Windows).
+ * Shell tool — runs a command in bash/zsh/sh (on Windows: Git's bash, or PowerShell without it).
  *
  * Contract (§2):
  *   input:  { command, workdir?, timeout?, background?, description? }
@@ -29,6 +29,7 @@ import { defaultJobRegistry } from './background-jobs';
 import { newOutputFile } from './output-dir';
 import { runProcess } from '../lib/process';
 import type { RunResult } from '../lib/process';
+import { shellSpec } from '../lib/shell';
 
 /** Hard ceiling for a foreground command, regardless of config. */
 export const MAX_TIMEOUT_MS = 10 * 60 * 1000;
@@ -52,22 +53,6 @@ export interface ShellInput {
   timeout?: number;
   background?: boolean;
   description?: string;
-}
-
-interface ShellSpec {
-  file: string;
-  args: string[];
-}
-
-/** Pick the shell binary for the current platform. */
-export function shellSpec(): ShellSpec {
-  if (process.platform === 'win32') {
-    return {
-      file: 'powershell.exe',
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
-    };
-  }
-  return { file: Bun.which('bash') ?? 'sh', args: ['-c'] };
 }
 
 function resolveTimeout(input: ShellInput, ctx: ToolCtx): number {
@@ -199,7 +184,7 @@ function progressReporter(ctx: ToolCtx): ((chunk: string) => void) | undefined {
 export const shellTool: Tool<ShellInput> = {
   name: 'shell',
   description:
-    'Run a shell command (bash, PowerShell on Windows). Use for builds, tests, git and other CLI work. ' +
+    `Run a ${shellSpec().name} command. Use for builds, tests, git and other CLI work. ` +
     'It cannot answer prompts, so pass flags such as --yes. Use background: true for servers and watchers.',
   isReadOnly: false,
   concurrencySafe: false,

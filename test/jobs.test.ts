@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
 import type { ToolCtx } from '../src/tools/interface';
 import {
@@ -200,7 +200,7 @@ describe('JobRegistry', () => {
     await registry.wait(id);
     const { text } = await registry.output(id);
     // macOS may report /private/var for /var; compare the basename instead.
-    expect(text.trim().endsWith(dir.split('/').pop()!)).toBe(true);
+    expect(text.trim().endsWith(basename(dir))).toBe(true);
   });
 });
 

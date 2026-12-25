@@ -197,9 +197,10 @@ describe('read tool — paths', () => {
 
   test('does not perform shell expansion of model paths', async () => {
     // A literal file whose name contains `$` and `*` must be found verbatim.
-    const literal = join(dir, '$HOME*');
+    const name = process.platform === 'win32' ? '$HOME' : '$HOME*'; // Windows has no `*` in names
+    const literal = join(dir, name);
     await writeFile(literal, 'literal\n');
-    const out = await readTool.execute({ path: '$HOME*' }, makeCtx(dir, sessions));
+    const out = await readTool.execute({ path: name }, makeCtx(dir, sessions));
     expect(out.text).toContain('literal');
   });
 

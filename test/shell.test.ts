@@ -155,7 +155,8 @@ function makeCtx(opts: {
 }
 
 let dir: string;
-const PWD = process.platform === 'win32' ? '(Get-Location).Path' : 'pwd';
+// Git's bash prints `/c/x` unless asked for the Windows form.
+const PWD = process.platform === 'win32' ? 'cygpath -w "$PWD"' : 'pwd';
 
 beforeAll(async () => {
   // The real path, because that is what a shell reports.

@@ -36,11 +36,11 @@ function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
 }
 
 /**
- * Windows detection. `process.platform` is authoritative; the `OS` sniff keeps
+ * Windows detection. The platform is authoritative; the `OS` sniff keeps
  * behaviour faithful when a caller injects a Windows-shaped environment.
  */
-function isWindows(env: NodeJS.ProcessEnv): boolean {
-  if (process.platform === 'win32') return true;
+function isWindows(env: NodeJS.ProcessEnv, platform: string): boolean {
+  if (platform === 'win32') return true;
   return envValue(env, 'OS') === 'Windows_NT';
 }
 
@@ -100,8 +100,8 @@ function xdgValue(env: NodeJS.ProcessEnv, key: string, p: PathImpl): string | un
  * The database path additionally honours `ARGO_DB_PATH` and defaults to
  * `<data>/argonaut.db`.
  */
-export function resolvePaths(env: NodeJS.ProcessEnv = process.env): ArgoPaths {
-  const win = isWindows(env);
+export function resolvePaths(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): ArgoPaths {
+  const win = isWindows(env, platform);
   const p = pathImpl(win);
   const home = homeDir(env, win);
   const argoHome = envValue(env, 'ARGO_HOME');
@@ -163,7 +163,7 @@ export function resolvePaths(env: NodeJS.ProcessEnv = process.env): ArgoPaths {
 export async function ensureDirs(p: ArgoPaths): Promise<void> {
   // Pick the dirname flavour from the paths themselves so Windows-shaped paths
   // are handled even when running on a posix host (and vice versa).
-  const impl = pathImpl(isWindows(process.env) || /^[A-Za-z]:[\\/]/.test(p.db));
+  const impl = pathImpl(isWindows(process.env, process.platform) || /^[A-Za-z]:[\\/]/.test(p.db));
   const dirs = new Set<string>([p.data, p.config, p.cache, p.log, impl.dirname(p.db)]);
   await Promise.all(
     [...dirs].map((dir) => mkdir(dir, { recursive: true, mode: 0o700 })),
