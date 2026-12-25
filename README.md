@@ -35,7 +35,7 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
-## Next release: a stronger agent
+## v0.4.0: a stronger agent
 
 - **Longer tasks hold together.** Old tool output is trimmed before anything is
   summarised, a prompt that turns out too long is compacted and sent again, and

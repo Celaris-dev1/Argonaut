@@ -60,7 +60,7 @@ interface ShellSpec {
 }
 
 /** Pick the shell binary for the current platform. */
-function shellSpec(): ShellSpec {
+export function shellSpec(): ShellSpec {
   if (process.platform === 'win32') {
     return {
       file: 'powershell.exe',

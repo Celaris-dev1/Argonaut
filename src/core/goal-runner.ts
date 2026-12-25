@@ -16,6 +16,7 @@ import {
   saveGoal,
 } from './goal.ts';
 import { runProcess } from '../lib/process.ts';
+import { shellSpec } from '../tools/shell.ts';
 
 const VERIFY_TIMEOUT_MS = 10 * 60_000;
 const FAILURE_CHARS = 4_000;
@@ -58,9 +59,10 @@ export async function runGoal(run: GoalRun): Promise<void> {
     }
 
     run.say(`Checking: ${goal.verifyCommand}`);
+    const shell = shellSpec();
     const check = await runProcess({
-      file: Bun.which('bash') ?? 'sh',
-      args: ['-c', goal.verifyCommand],
+      file: shell.file,
+      args: [...shell.args, goal.verifyCommand],
       cwd: run.cwd,
       env: { ...process.env, CI: '1' },
       timeoutMs: VERIFY_TIMEOUT_MS,
