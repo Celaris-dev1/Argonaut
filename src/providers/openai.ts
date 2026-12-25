@@ -23,6 +23,7 @@
  * The adapter is offline-testable: all I/O flows through the injected
  * `HttpClient`, so tests feed canned SSE frames.
  */
+import { liftToolImages } from './tool-images.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { mapEffort } from '../core/effort.ts';
 import { lookup } from './models.ts';
@@ -493,7 +494,7 @@ class OpenAIProvider implements Provider {
     const model = lookup(this.id, req.model);
     const body: Record<string, unknown> = {
       model: req.model,
-      messages: buildChatMessages(req.messages),
+      messages: buildChatMessages(liftToolImages(req.messages, model?.capabilities.vision === true)),
       stream: true,
       stream_options: { include_usage: true },
     };
@@ -530,7 +531,7 @@ class OpenAIProvider implements Provider {
 
   buildResponsesBody(req: PromptRequest): Record<string, unknown> {
     const model = lookup(this.id, req.model);
-    const { instructions, input } = buildResponsesInput(req.messages);
+    const { instructions, input } = buildResponsesInput(liftToolImages(req.messages, model?.capabilities.vision === true));
     const allInstructions = [...req.system, ...instructions];
 
     const body: Record<string, unknown> = {

@@ -9,22 +9,26 @@
  *  - `description` is required (it is what the user sees in the UI).
  *  - timeout defaults to 2 min, hard-capped at 10 min. Config `shell.*` may
  *    lower either bound but can never raise the hard cap.
- *  - output larger than 50 KiB is spilled to a file; a head is returned inline.
+ *  - output larger than 50 KiB is saved to a file in the data directory; its start and
+ *    its end are returned inline, because errors and summaries tend to come last.
+ *  - a timeout or interrupt stops everything the command started.
  *  - `background: true` hands the command to the background JobRegistry and
  *    returns the job id immediately.
  *  - permissions are evaluated per parsed sub-command via the shell-parser
  *    before anything is spawned, so `git status && rm -rf x` is checked twice.
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { isAbsolute, resolve as resolvePath } from 'node:path';
 
 import { ArgoError, Codes } from '../core/errors';
 import type { ToolOutput } from '../core/types';
 import type { Tool, ToolCtx } from './interface';
 import { parseShell, evaluable } from '../permissions/shell-parser';
 import { buildPattern } from '../permissions/engine';
-import { JobRegistry } from './background-jobs';
+import { defaultJobRegistry } from './background-jobs';
+import { newOutputFile } from './output-dir';
+import { runProcess } from '../lib/process';
+import type { RunResult } from '../lib/process';
 
 /** Hard ceiling for a foreground command, regardless of config. */
 export const MAX_TIMEOUT_MS = 10 * 60 * 1000;
@@ -32,8 +36,15 @@ export const MAX_TIMEOUT_MS = 10 * 60 * 1000;
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1000;
 /** Output above this many bytes is spilled to disk. */
 export const SPILL_BYTES = 50 * 1024;
-/** How much of a spilled output is echoed back inline. */
-const SPILL_HEAD_BYTES = 8 * 1024;
+/** How much of a spilled output is echoed back inline, from each end. */
+const SPILL_HEAD_CHARS = 6 * 1024;
+const SPILL_TAIL_CHARS = 14 * 1024;
+/** Live output is reported at most this often. */
+const PROGRESS_MS = 250;
+const PROGRESS_LINES = 5;
+
+/** Keep tools that would wait for a person from blocking. The user's own settings win. */
+const NON_INTERACTIVE = { GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat' };
 
 export interface ShellInput {
   command: string;
@@ -48,9 +59,6 @@ interface ShellSpec {
   args: string[];
 }
 
-/** Shared background-job registry used by `background: true` invocations. */
-const jobs = new JobRegistry();
-
 /** Pick the shell binary for the current platform. */
 function shellSpec(): ShellSpec {
   if (process.platform === 'win32') {
@@ -59,9 +67,7 @@ function shellSpec(): ShellSpec {
       args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'],
     };
   }
-  // bash is the primary shell; `sh` is a POSIX-compatible fallback that the
-  // caller can reach by simply using POSIX syntax.
-  return { file: 'bash', args: ['-c'] };
+  return { file: Bun.which('bash') ?? 'sh', args: ['-c'] };
 }
 
 function resolveTimeout(input: ShellInput, ctx: ToolCtx): number {
@@ -81,11 +87,6 @@ function resolveWorkdir(input: ShellInput, ctx: ToolCtx): string {
   return isAbsolute(input.workdir) ? input.workdir : resolvePath(ctx.cwd, input.workdir);
 }
 
-/** Single-quote a string for safe interpolation into a POSIX shell. */
-function quote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 /**
  * Ask the permission engine about every sub-command in the pipeline.
  *
@@ -95,7 +96,7 @@ function quote(value: string): string {
  * whole before invoking us.
  */
 async function checkPermissions(command: string, ctx: ToolCtx): Promise<void> {
-  const mode = ctx.config?.config?.mode ?? 'ask';
+  const mode = ctx.mode ?? ctx.config?.config?.mode ?? 'ask';
   const parsed = parseShell(command);
   const targets = parsed.length > 0 ? parsed.map((p) => p.argv.join(' ')) : [command];
 
@@ -144,38 +145,59 @@ async function checkPermissions(command: string, ctx: ToolCtx): Promise<void> {
   }
 }
 
-/** Spill oversized output to a file under the project's data dir. */
-async function spill(text: string, ctx: ToolCtx): Promise<ToolOutput> {
-  const dir = join(ctx.cwd, '.argonaut', 'shell-output');
-  await mkdir(dir, { recursive: true });
-  const file = join(
-    dir,
-    `shell_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.log`,
-  );
-  await writeFile(file, text, 'utf8');
-
-  const head = text.slice(0, SPILL_HEAD_BYTES);
-  return {
-    text: `${head}\n\n[output truncated: ${text.length} bytes total, full output at ${file}]`,
-    spilledToFile: file,
-    truncated: true,
-  };
+/** The start and end of output that was too long to return whole. */
+function abridge(run: RunResult): ToolOutput {
+  const head = run.head.slice(0, SPILL_HEAD_CHARS);
+  const tail = run.tail.slice(-SPILL_TAIL_CHARS);
+  const where = run.spilledToFile ? `; full output at ${run.spilledToFile}` : '';
+  const text = `${head}\n\n[output truncated: ${run.totalBytes} bytes in total${where}]\n\n${tail.trimEnd()}`;
+  const output: ToolOutput = { text, truncated: true };
+  if (run.spilledToFile) output.spilledToFile = run.spilledToFile;
+  return output;
 }
 
-function formatOutput(stdout: string, stderr: string, exitCode: number): string {
+function formatOutput(run: RunResult): string {
   const parts: string[] = [];
-  const out = stdout.replace(/\s+$/, '');
-  const err = stderr.replace(/\s+$/, '');
+  const out = run.stdout.trimEnd();
+  const err = run.stderr.trimEnd();
   if (out.length > 0) parts.push(out);
   if (err.length > 0) parts.push(`[stderr]\n${err}`);
-  if (exitCode !== 0) parts.push(`[exit code: ${exitCode}]`);
   return parts.join('\n');
+}
+
+/** How the command ended, when that is not simply success. */
+function statusLines(run: RunResult, timeoutMs: number): string[] {
+  if (run.timedOut) {
+    return [`[timed out after ${timeoutMs}ms; everything it started was stopped. Use a longer timeout, or background: true]`];
+  }
+  const out: string[] = [];
+  if (run.exitCode !== null && run.exitCode !== 0) out.push(`[exit code: ${run.exitCode}]`);
+  if (run.exitCode === null && run.signal) out.push(`[killed by ${run.signal}]`);
+  if (run.detached) {
+    out.push('[a process it started is still running; its further output is not captured. Use background: true to keep it]');
+  }
+  return out;
+}
+
+/** Report the last few lines of output while the command runs. */
+function progressReporter(ctx: ToolCtx): ((chunk: string) => void) | undefined {
+  if (!ctx.emitProgress) return undefined;
+  let recent = '';
+  let last = 0;
+  return (chunk) => {
+    recent = (recent + chunk).slice(-4_000);
+    const now = Date.now();
+    if (now - last < PROGRESS_MS) return;
+    last = now;
+    ctx.emitProgress!(recent.trimEnd().split('\n').slice(-PROGRESS_LINES).join('\n'));
+  };
 }
 
 export const shellTool: Tool<ShellInput> = {
   name: 'shell',
   description:
-    'Run a shell command (bash/zsh/sh, PowerShell on Windows). Use for builds, tests, git and other CLI work.',
+    'Run a shell command (bash, PowerShell on Windows). Use for builds, tests, git and other CLI work. ' +
+    'It cannot answer prompts, so pass flags such as --yes. Use background: true for servers and watchers.',
   isReadOnly: false,
   concurrencySafe: false,
   schema: {
@@ -217,61 +239,39 @@ export const shellTool: Tool<ShellInput> = {
     await checkPermissions(input.command, ctx);
 
     if (input.background) {
-      const jobId = jobs.start(`cd ${quote(cwd)} && ${input.command}`);
-      return { text: `Started background job ${jobId}: ${input.description}` };
+      const jobId = defaultJobRegistry.start(input.command, { cwd });
+      return {
+        text: `Started background job ${jobId}: ${input.description}\nRead its output with task_output and stop it with task_stop.`,
+      };
     }
 
     const spec = shellSpec();
-    let proc: ReturnType<typeof Bun.spawn>;
+    let run: RunResult;
     try {
-      proc = Bun.spawn([spec.file, ...spec.args, input.command], {
+      run = await runProcess({
+        file: spec.file,
+        args: [...spec.args, input.command],
         cwd,
-        stdout: 'pipe',
-        stderr: 'pipe',
-        stdin: 'ignore',
-        env: process.env as Record<string, string>,
+        env: { ...NON_INTERACTIVE, ...process.env },
         signal: ctx.signal,
+        timeoutMs,
+        maxBytes: SPILL_BYTES,
+        spillTo: () => newOutputFile('shell'),
+        onOutput: progressReporter(ctx),
       });
     } catch (err) {
-      throw new ArgoError(
-        Codes.ToolFailed,
-        `shell: failed to spawn ${spec.file}: ${(err as Error).message}`,
-        err,
-      );
+      const reason = (err as Error).message;
+      throw new ArgoError(Codes.ToolFailed, `shell: failed to run ${spec.file} in ${cwd}: ${reason}`, err);
     }
 
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        proc.kill();
-      } catch {
-        /* process already exited */
-      }
-    }, timeoutMs);
+    if (run.aborted) throw new ArgoError(Codes.Abort, 'shell: aborted');
 
-    let stdout = '';
-    let stderr = '';
-    let exitCode = 0;
-    try {
-      [stdout, stderr] = await Promise.all([
-        new Response(proc.stdout as ReadableStream<Uint8Array>).text(),
-        new Response(proc.stderr as ReadableStream<Uint8Array>).text(),
-      ]);
-      exitCode = await proc.exited;
-    } finally {
-      clearTimeout(timer);
+    const status = statusLines(run, timeoutMs).join('\n');
+    if (run.truncated) {
+      const output = abridge(run);
+      return status === '' ? output : { ...output, text: `${output.text}\n${status}` };
     }
-
-    if (ctx.signal.aborted) {
-      throw new ArgoError(Codes.Abort, 'shell: aborted');
-    }
-
-    const body = formatOutput(stdout, stderr, exitCode);
-    const text = timedOut ? `${body}\n[timed out after ${timeoutMs}ms]`.trim() : body;
-
-    if (text.length > SPILL_BYTES) return spill(text, ctx);
-    return { text };
+    return { text: [formatOutput(run), status].filter((s) => s !== '').join('\n') || '[no output]' };
   },
 };
 

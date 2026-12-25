@@ -101,7 +101,8 @@ interface JobRecord extends JobInfo {
 
 function defaultShell(): string {
   if (process.platform === 'win32') return process.env.COMSPEC || 'cmd.exe';
-  return process.env.SHELL || '/bin/sh';
+  // The same shell the foreground tool uses: a login shell may not be POSIX (fish).
+  return Bun.which('bash') ?? '/bin/sh';
 }
 
 function shellArgs(shell: string, command: string): string[] {

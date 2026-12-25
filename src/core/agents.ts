@@ -30,7 +30,7 @@ const BUILTINS: ResolvedAgent[] = [
     description: 'Primary agent that writes code, runs commands and edits files.',
     mode: 'primary',
     tools: ['*'],
-    steps: 50,
+    steps: 200,
     color: 'blue',
     source: 'builtin',
     builtin: true,
@@ -40,7 +40,7 @@ const BUILTINS: ResolvedAgent[] = [
     description: 'Read-only planning agent. Explores the codebase and proposes a plan.',
     mode: 'primary',
     tools: ['read', 'glob', 'grep', 'webfetch', 'websearch', 'todo', 'question'],
-    steps: 30,
+    steps: 60,
     color: 'magenta',
     source: 'builtin',
     builtin: true,
@@ -50,7 +50,7 @@ const BUILTINS: ResolvedAgent[] = [
     description: 'General purpose agent, usable as a subagent for delegated work.',
     mode: 'all',
     tools: ['*'],
-    steps: 40,
+    steps: 100,
     color: 'green',
     source: 'builtin',
     builtin: true,
@@ -60,7 +60,7 @@ const BUILTINS: ResolvedAgent[] = [
     description: 'Fast read-only exploration agent for locating code.',
     mode: 'subagent',
     tools: ['read', 'glob', 'grep'],
-    steps: 20,
+    steps: 40,
     color: 'cyan',
     source: 'builtin',
     builtin: true,
@@ -95,7 +95,42 @@ const BUILTINS: ResolvedAgent[] = [
     source: 'builtin',
     builtin: true,
   },
+  {
+    name: 'review',
+    description: 'Reviews changes for bugs and risks without editing files.',
+    mode: 'all',
+    tools: ['read', 'glob', 'grep', 'shell', 'todo', 'question'],
+    steps: 80,
+    color: 'yellow',
+    source: 'builtin',
+    builtin: true,
+  },
+  {
+    name: 'fix',
+    description: 'Finds the cause of a failure, fixes it and checks the result.',
+    mode: 'all',
+    tools: ['*'],
+    steps: 150,
+    color: 'red',
+    source: 'builtin',
+    builtin: true,
+  },
 ];
+
+/** What the built-in agents are told about their role, by name. */
+const ROLES: Record<string, string> = {
+  plan: `Work out how to do what the user asks, without changing anything. Read the code that matters until you know, rather than guess, how it works. Ask when a choice is really the user's.
+End with a plan another engineer could follow: the goal in a sentence, the steps in order with the files and functions each one touches, how to check the result, and anything risky or undecided. Leave out steps that are obvious.`,
+  explore: `Find what you were asked about and report it; do not change anything. Search broadly first, then read the parts that matter. Run independent searches in one step.
+Your answer goes to another agent that cannot see what you read. Give the conclusion first, then the evidence as path:line references with the few lines of code that matter. Say what you looked for and did not find.`,
+  general: `You were given one self-contained task. Do all of it, check it, and nothing beyond it.
+Your answer goes to another agent that cannot see your work. Report what you did, which files changed, how you checked it, and anything that is unfinished or uncertain.`,
+  review: `Review changes for problems that matter: bugs, security holes, lost data, broken callers, missing error handling, tests that do not test. Do not change files.
+See the change with git diff (against the base branch if the work is committed), then read the surrounding code and the callers. Check each suspicion against the code before you report it, and drop the ones you cannot support.
+List findings by severity. For each: path:line, what goes wrong and with what input, and the fix. Leave out style and praise. If there is nothing wrong, say so in one line.`,
+  fix: `Find the cause of a failure and fix it. Reproduce it first. Follow it to its origin rather than hiding the symptom, make the smallest change that fixes the cause, and run the failing check again along with its neighbours.
+Never make a check pass by weakening or skipping it. Report the cause, the fix, and the result of the checks.`,
+};
 
 const MD_EXT = '.md';
 const JSON_EXT = '.json';
@@ -480,7 +515,7 @@ export class AgentRegistry {
   private load(): Map<string, ResolvedAgent> {
     if (this.agents) return this.agents;
     const map = new Map<string, ResolvedAgent>();
-    for (const b of BUILTINS) map.set(b.name, { ...b });
+    for (const b of BUILTINS) map.set(b.name, ROLES[b.name] ? { ...b, body: ROLES[b.name] } : { ...b });
 
     // 1. Config-declared agents (lowest custom precedence, tagged `user`).
     const configured = this.cfg?.config?.agents;

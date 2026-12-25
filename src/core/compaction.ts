@@ -13,9 +13,8 @@
  *
  * The summary is persisted as a `system` message tagged with the `compaction`
  * agent and timestamped so that it sorts immediately *before* the verbatim
- * tail. That keeps it adjacent to the recent turns, which means the
- * context-builder's tail window always retains it — no side tables, and a
- * forked session inherits the compaction for free.
+ * tail. That is what lets the context builder find it and start from it: no side
+ * tables, and a forked session inherits the compaction for free.
  *
  * "Live transcript" means: the newest summary message plus everything after
  * it. Older messages stay on disk (so `/undo` and exports still see them) but
@@ -23,20 +22,32 @@
  * from re-triggering on every subsequent turn.
  *
  * The last `compaction.keepTokens` (default 15k) tokens are always kept
- * verbatim, and project permission rules are re-injected into the summary so
- * the model does not lose its instructions once the older turns are dropped.
+ * verbatim. The summary also carries the user's latest request word for word when
+ * that request is no longer in the kept tail, and the project permission rules.
  *
  * Events: `loop.compact` is emitted with phase `pre` before the summarizer
  * runs and phase `post` once the compacted transcript is written.
  */
 
-import type { Message, Part, Usage } from './types.ts';
+import type { Message, Usage } from './types.ts';
 import type { LoadedConfig } from '../config/loader.ts';
 import type { PromptRequest, ResolvedModel, StreamDelta } from '../providers/interface.ts';
 import type { SessionStore } from '../storage/sessions.ts';
 import type { EventBus } from './event-bus.ts';
 import { ArgoError, Codes } from './errors.ts';
 import { newId } from '../lib/id.ts';
+import {
+  approxTokens,
+  CHARS_PER_TOKEN,
+  clearOldOutputs,
+  COMPACTION_AGENT,
+  isOrphaned,
+  isSummaryMessage,
+  liveMessages,
+  partText,
+  SUMMARY_HEADING,
+  tokensOf,
+} from './transcript.ts';
 
 /* ------------------------------------------------------------------ */
 /* tuning                                                              */
@@ -48,20 +59,23 @@ const DEFAULT_BUFFER_PCT = 15;
 /** Default number of trailing tokens kept verbatim. */
 const DEFAULT_KEEP_TOKENS = 15_000;
 
-/** Rough chars-per-token ratio (matches context-builder). */
-const CHARS_PER_TOKEN = 4;
+/** Default size at which a session is compacted even when the window is larger. */
+const DEFAULT_MAX_TOKENS = 100_000;
 
-/** Upper bound on the summary length we ask the model for. */
-const SUMMARY_MAX_TOKENS = 2_000;
+/** Room for what the transcript does not count: system prompt and tool schemas. */
+const PROMPT_OVERHEAD_TOKENS = 10_000;
+
+/** Output allowance for the summarizer. Reasoning models spend part of it thinking. */
+const SUMMARY_MAX_TOKENS = 8_000;
 
 /** Per-model deadline for the summarizer, in ms. */
-const SUMMARY_TIMEOUT_MS = 60_000;
+const SUMMARY_TIMEOUT_MS = 120_000;
 
-/** Agent tag written onto the summary message. */
-const COMPACTION_AGENT = 'compaction';
+/** Tool output is clipped to this many characters in the summarizer's transcript. */
+const SUMMARY_OUTPUT_CHARS = 2_000;
 
-/** Heading that identifies a compaction summary inside the transcript. */
-const SUMMARY_HEADING = '## Compacted conversation summary';
+/** Longest user request repeated word for word in a summary. */
+const MAX_REQUEST_CHARS = 8_000;
 
 /** Fallback context window when no model descriptor is usable. */
 const FALLBACK_CONTEXT = 128_000;
@@ -71,20 +85,22 @@ const FALLBACK_SUMMARY_CHARS = 4_000;
 
 const SUMMARY_SYSTEM = [
   'You are the compaction agent for a coding assistant.',
-  'You receive the older portion of a conversation and must rewrite it as a',
-  'dense, self-contained briefing for another assistant that will continue the',
-  'work without seeing the original messages.',
+  'You receive the older portion of a conversation. Rewrite it as a self-contained',
+  'briefing for another assistant that will continue the work without seeing the',
+  'original messages. If the portion starts with an earlier summary, merge it in:',
+  'keep what still holds and drop what was superseded.',
   '',
-  'Preserve, in this order of importance:',
-  "  1. the user's goals, constraints and explicit preferences;",
-  '  2. decisions already made and the reasons behind them;',
-  '  3. files created or modified, with their paths and what changed;',
-  '  4. commands run and their meaningful results (pass/fail, key errors);',
-  '  5. open questions, unfinished work and known pitfalls.',
+  'Use exactly these sections, and write "none" under one that has nothing:',
+  '### Objective - what the user wants, in their terms.',
+  '### Requirements - constraints, preferences and corrections the user gave.',
+  '### Decisions - choices made, each with its reason.',
+  '### Work state - done, in progress, blocked; tests and commands with their results.',
+  '### Next step - the single next action, if one is clear.',
+  '### Relevant files - exact paths, with what changed or why each matters.',
   '',
-  'Drop pleasantries, redundant tool chatter and anything recoverable by',
-  're-reading a file. Write compact prose with short bullet lists. Never invent',
-  'facts that are not in the transcript.',
+  'Keep exact names, paths, commands and error messages. Leave out pleasantries and',
+  'anything that re-reading a file would recover. Never invent facts that are not in',
+  'the transcript, and do not continue the conversation: only write the briefing.',
 ].join('\n');
 
 /* ------------------------------------------------------------------ */
@@ -103,18 +119,16 @@ export async function maybeCompact(args: {
   chain: ResolvedModel[];
   cfg: LoadedConfig;
   bus: EventBus;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const settings = resolveSettings(args.cfg);
   const all = await args.store.getMessages(args.sessionId);
   if (all.length === 0) return false;
 
+  // Measure what the model will be sent, which has old tool output cleared.
   const live = liveMessages(all);
-  const used = approxTokens(live);
-  const contextWindow = contextWindowOf(args.chain);
-  const free = contextWindow - used;
-  const threshold = Math.floor((contextWindow * settings.bufferPct) / 100);
-
-  if (free >= threshold) return false;
+  const used = approxTokens(clearOldOutputs(live));
+  if (used <= compactionLimit(args.chain, settings)) return false;
 
   // Nothing to gain when the live transcript already fits in the keep window.
   if (used <= settings.keepTokens) return false;
@@ -122,8 +136,19 @@ export async function maybeCompact(args: {
   const split = splitIndex(live, settings.keepTokens);
   if (split <= 0) return false;
 
-  await runCompaction(args, live, split, undefined);
-  return true;
+  return runCompaction(args, live, split, undefined);
+}
+
+/**
+ * Compact because the provider refused the prompt as too long, whatever the estimate
+ * says. Keeps a smaller tail each time it is needed; returns whether anything changed.
+ */
+export async function forceCompact(args: Parameters<typeof maybeCompact>[0]): Promise<boolean> {
+  const live = liveMessages(await args.store.getMessages(args.sessionId));
+  const keep = Math.min(resolveSettings(args.cfg).keepTokens, Math.floor(approxTokens(live) / 4));
+  const split = splitIndex(live, keep);
+  if (split <= 0) return false;
+  return runCompaction(args, live, split, undefined);
 }
 
 /**
@@ -159,6 +184,17 @@ export async function compactNow(args: {
 interface Settings {
   bufferPct: number;
   keepTokens: number;
+  maxTokens: number;
+}
+
+/** Live transcript size, in tokens, above which the session is compacted. */
+function compactionLimit(chain: ResolvedModel[], settings: Settings): number {
+  const contextWindow = contextWindowOf(chain);
+  const buffered = contextWindow - Math.floor((contextWindow * settings.bufferPct) / 100);
+  // Providers reject a request whose prompt plus output allowance exceeds the window.
+  const reserve = (chain[0]?.model?.maxOutput ?? 0) + PROMPT_OVERHEAD_TOKENS;
+  const reserved = reserve < contextWindow / 2 ? contextWindow - reserve : contextWindow;
+  return Math.min(buffered, reserved, settings.maxTokens);
 }
 
 function resolveSettings(cfg: LoadedConfig): Settings {
@@ -175,7 +211,12 @@ function resolveSettings(cfg: LoadedConfig): Settings {
     keepTokens = Math.floor(raw.keepTokens);
   }
 
-  return { bufferPct, keepTokens };
+  let maxTokens = DEFAULT_MAX_TOKENS;
+  if (typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) && raw.maxTokens > 0) {
+    maxTokens = Math.floor(raw.maxTokens);
+  }
+
+  return { bufferPct, keepTokens, maxTokens };
 }
 
 function contextWindowOf(chain: ResolvedModel[]): number {
@@ -186,76 +227,6 @@ function contextWindowOf(chain: ResolvedModel[]): number {
     }
   }
   return FALLBACK_CONTEXT;
-}
-
-/* ------------------------------------------------------------------ */
-/* token accounting                                                    */
-/* ------------------------------------------------------------------ */
-
-function partText(part: Part): string {
-  switch (part.type) {
-    case 'text':
-      return part.text;
-    case 'reasoning':
-      return part.text;
-    case 'tool_call':
-      return `${part.name}(${safeJson(part.input)})`;
-    case 'tool_result':
-      return part.output?.text ?? '';
-    case 'patch':
-      return part.patchText;
-    case 'file':
-      return part.path;
-    case 'image':
-      return '';
-    default:
-      return '';
-  }
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-function messageText(message: Message): string {
-  let out = '';
-  for (const part of message.parts) out += partText(part);
-  return out;
-}
-
-function tokensOf(message: Message): number {
-  return Math.ceil(messageText(message).length / CHARS_PER_TOKEN);
-}
-
-function approxTokens(messages: Message[]): number {
-  let total = 0;
-  for (const message of messages) total += tokensOf(message);
-  return total;
-}
-
-/* ------------------------------------------------------------------ */
-/* live transcript                                                     */
-/* ------------------------------------------------------------------ */
-
-function isSummaryMessage(message: Message): boolean {
-  if (message.role !== 'system') return false;
-  if (message.agent !== COMPACTION_AGENT) return false;
-  return message.parts.some((p) => p.type === 'text' && p.text.startsWith(SUMMARY_HEADING));
-}
-
-/**
- * The portion of the transcript that still counts toward the context budget:
- * the newest compaction summary (if any) and everything after it.
- */
-function liveMessages(messages: Message[]): Message[] {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (isSummaryMessage(messages[i]!)) return messages.slice(i);
-  }
-  return messages;
 }
 
 /* ------------------------------------------------------------------ */
@@ -285,19 +256,16 @@ function splitIndex(messages: Message[], keepTokens: number): number {
 
 /**
  * A kept tail must not begin with an orphaned tool result: providers reject a
- * `tool` message whose `tool_call` fell into the summarized head. Walk the
- * split forward past such messages so the tail starts on a clean boundary.
+ * `tool` message whose `tool_call` fell into the summarized head. Walk the split
+ * forward past such messages; when only results are left, walk back to their call.
  */
 function alignSplit(messages: Message[], split: number): number {
   let index = split;
-  while (index < messages.length && isOrphanedHead(messages[index]!)) index++;
-  return index >= messages.length ? split : index;
-}
-
-function isOrphanedHead(message: Message): boolean {
-  if (message.role === 'tool') return true;
-  if (message.parts.length === 0) return true;
-  return message.parts.every((p) => p.type === 'tool_result');
+  while (index < messages.length && isOrphaned(messages[index]!)) index++;
+  if (index < messages.length) return index;
+  index = split;
+  while (index > 0 && isOrphaned(messages[index]!)) index--;
+  return index;
 }
 
 /* ------------------------------------------------------------------ */
@@ -305,13 +273,14 @@ function isOrphanedHead(message: Message): boolean {
 /* ------------------------------------------------------------------ */
 
 async function runCompaction(
-  args: { sessionId: string; store: SessionStore; chain: ResolvedModel[]; cfg: LoadedConfig; bus: EventBus },
+  args: { sessionId: string; store: SessionStore; chain: ResolvedModel[]; cfg: LoadedConfig; bus: EventBus; signal?: AbortSignal },
   live: Message[],
   rawSplit: number,
   focus: string | undefined,
-): Promise<void> {
+): Promise<boolean> {
   const split = alignSplit(live, rawSplit);
-  if (split <= 0 || split >= live.length) return;
+  // A head that is only the previous summary has nothing left to condense.
+  if (split <= 0 || split >= live.length || (split === 1 && isSummaryMessage(live[0]!))) return false;
 
   const head = live.slice(0, split);
   const tail = live.slice(split);
@@ -320,12 +289,16 @@ async function runCompaction(
   args.bus.emit('loop.compact', { sessionId: args.sessionId, phase: 'pre', keptTokens });
 
   const summary = await summarize(args, head, focus);
+  // Interrupted: leave the transcript as it was rather than store a poor summary.
+  if (args.signal?.aborted) throw new ArgoError(Codes.Abort, 'aborted');
   const rules = projectRules(args.cfg);
-  const summaryMessage = buildSummaryMessage(args.sessionId, summary, rules, tail);
+  const request = lostRequest(head, tail);
+  const summaryMessage = buildSummaryMessage(args.sessionId, summary, request, rules, tail);
 
   await args.store.appendMessage(summaryMessage);
 
   args.bus.emit('loop.compact', { sessionId: args.sessionId, phase: 'post', keptTokens });
+  return true;
 }
 
 /**
@@ -334,7 +307,7 @@ async function runCompaction(
  * turn on a flaky provider.
  */
 async function summarize(
-  args: { sessionId: string; chain: ResolvedModel[] },
+  args: { sessionId: string; chain: ResolvedModel[]; signal?: AbortSignal },
   head: Message[],
   focus: string | undefined,
 ): Promise<string> {
@@ -344,8 +317,11 @@ async function summarize(
   const prompt = buildPrompt(transcript, focus);
 
   for (const resolved of args.chain) {
+    if (args.signal?.aborted) break;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), SUMMARY_TIMEOUT_MS);
+    const stop = (): void => controller.abort();
+    const timer = setTimeout(stop, SUMMARY_TIMEOUT_MS);
+    args.signal?.addEventListener('abort', stop, { once: true });
     try {
       const request: PromptRequest = {
         model: resolved.model.id,
@@ -378,6 +354,7 @@ async function summarize(
       // Try the next model in the chain.
     } finally {
       clearTimeout(timer);
+      args.signal?.removeEventListener('abort', stop);
     }
   }
 
@@ -396,14 +373,40 @@ function buildPrompt(transcript: string, focus: string | undefined): string {
   return parts.join('\n');
 }
 
+/** The transcript as the summarizer reads it: no reasoning, and long tool output clipped. */
 function renderTranscript(messages: Message[]): string {
   const lines: string[] = [];
   for (const message of messages) {
-    const body = messageText(message).trim();
+    const body = message.parts
+      .filter((part) => part.type !== 'reasoning')
+      .map((part) => (part.type === 'tool_result' ? clip(partText(part), SUMMARY_OUTPUT_CHARS) : partText(part)))
+      .join('\n')
+      .trim();
     if (body === '') continue;
     lines.push(`[${message.role}] ${body}`);
   }
   return lines.join('\n\n');
+}
+
+/** Shorten long text, keeping both ends: errors tend to be at the bottom. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const half = Math.floor(max / 2);
+  return `${text.slice(0, half)}\n[... ${text.length - 2 * half} characters left out ...]\n${text.slice(-half)}`;
+}
+
+/** The user's latest request, when the kept tail no longer contains one. */
+function lostRequest(head: Message[], tail: Message[]): string {
+  if (tail.some((m) => m.role === 'user')) return '';
+  const last = head.filter((m) => m.role === 'user').at(-1);
+  if (last !== undefined) return clip(last.parts.map((p) => (p.type === 'text' ? p.text : '')).join('').trim(), MAX_REQUEST_CHARS);
+  // Already lost in an earlier compaction: carry its copy forward.
+  const earlier = head.find(isSummaryMessage)?.parts.find((p) => p.type === 'text');
+  if (earlier?.type !== 'text') return '';
+  const start = earlier.text.indexOf(REQUEST_HEADING);
+  if (start < 0) return '';
+  const end = earlier.text.indexOf(RULES_HEADING, start);
+  return earlier.text.slice(start + REQUEST_HEADING.length, end < 0 ? undefined : end).trim();
 }
 
 /** Deterministic last-resort summary: a clipped transcript excerpt. */
@@ -416,6 +419,9 @@ function fallbackSummary(head: Message[]): string {
 /* ------------------------------------------------------------------ */
 /* summary message                                                     */
 /* ------------------------------------------------------------------ */
+
+const REQUEST_HEADING = "### The user's latest request, word for word";
+const RULES_HEADING = '### Project rules (re-injected after compaction)';
 
 function projectRules(cfg: LoadedConfig): string[] {
   const rules = cfg.config.permissions?.rules ?? [];
@@ -433,12 +439,12 @@ function projectRules(cfg: LoadedConfig): string[] {
  *
  * `createdAt` is set one millisecond before the first kept message so the
  * summary sorts directly ahead of the verbatim tail (the store orders by
- * `created_at, rowid`). That adjacency is what keeps the summary inside the
- * context-builder's tail window.
+ * `created_at, rowid`), which is where the live transcript begins.
  */
 function buildSummaryMessage(
   sessionId: string,
   summary: string,
+  request: string,
   rules: string[],
   tail: Message[],
 ): Message {
@@ -446,10 +452,12 @@ function buildSummaryMessage(
 
   blocks.push(summary.trim() !== '' ? summary.trim() : '(no summary available)');
 
+  if (request !== '') blocks.push('', REQUEST_HEADING, request);
+
   if (rules.length > 0) {
     blocks.push(
       '',
-      '### Project rules (re-injected after compaction)',
+      RULES_HEADING,
       ...rules.map((rule) => `- ${rule}`),
     );
   }

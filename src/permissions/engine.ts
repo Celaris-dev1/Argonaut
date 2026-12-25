@@ -22,6 +22,8 @@
  */
 import type { PermissionMode } from '../core/types';
 import { ArgoError, Codes } from '../core/errors';
+import { loadTrust, saveTrust, splitSensitive } from '../config/trust';
+import { isReadOnlyShell } from './readonly-shell';
 import { isExternalPath, isFreelyReadable, isProtectedPath, isSecretPath } from './protected';
 
 export { isProtectedPath };
@@ -247,6 +249,16 @@ const READ_TOOLS = new Set(['read', 'glob', 'grep', 'webfetch', 'todo', 'questio
 /** Tools that only look at files. */
 const LOOK_ACTIONS = new Set(['read', 'glob', 'grep']);
 
+/** Tools that only affect the session itself. */
+const SESSION_TOOLS = new Set([
+  'question', 'todo', 'skill', 'plan_enter', 'task_output', 'task_stop', 'subagent', 'send_message', 'structured_output', 'find_tools',
+]);
+
+const WEB_TOOLS = new Set(['webfetch', 'websearch']);
+
+/** Programs whose "always allow" covers one exact command. */
+const EXACT_ONLY = new Set(['rm', 'sudo', 'su', 'doas', 'chmod', 'chown', 'dd', 'mv', 'curl', 'wget', 'ssh', 'sh', 'bash', 'zsh', 'xargs', 'kill', 'pkill', 'killall']);
+
 const RANK = { deny: 3, ask: 2, allow: 1 } as const;
 
 // ---- Engine ----
@@ -271,7 +283,7 @@ export class PermissionEngine {
   check(
     action: string,
     target: string,
-    ctx: { mode: PermissionMode; toolName: string },
+    ctx: { mode: PermissionMode; toolName: string; agentRules?: PermissionRule[] },
   ): PermissionDecision {
     // 1. managed_denies always win — cannot be overridden by anything.
     for (const rule of this.managedDenies) {
@@ -283,8 +295,12 @@ export class PermissionEngine {
 
     // 2. Explicit rules. Negated (`!`) rules override plain rules; within each
     //    group the strongest effect wins (deny > ask > allow).
-    const best = this.bestRule(action, target);
+    const best = this.bestRule(action, target, ctx.agentRules);
     if (best) {
+      // Plan mode changes no files, whatever the rules allow at other times.
+      if (best.effect === 'allow' && ctx.mode === 'plan' && WRITE_ACTIONS.has(action) && action !== 'shell') {
+        return { effect: 'deny' };
+      }
       if (best.effect === 'allow' && this.isPathAction(action)) {
         const abs = toAbs(target, this.cwd);
         const base = abs.split('/').pop() ?? '';
@@ -308,10 +324,10 @@ export class PermissionEngine {
    * Resolve the winning explicit rule for a target. Negated rules take
    * precedence over plain rules; ties are broken by effect strength.
    */
-  private bestRule(action: string, target: string): PermissionDecision | undefined {
+  private bestRule(action: string, target: string, agentRules: PermissionRule[] = []): PermissionDecision | undefined {
     let plain: PermissionDecision | undefined;
     let negated: PermissionDecision | undefined;
-    for (const rule of this.rules) {
+    for (const rule of [...this.rules, ...agentRules]) {
       if (!this.ruleMatches(rule, action, target)) continue;
       const cand: PermissionDecision = { effect: rule.effect, matchedRule: rule };
       if (rule.pattern.startsWith('!')) {
@@ -346,9 +362,9 @@ export class PermissionEngine {
   private defaultDecision(
     action: string,
     target: string,
-    ctx: { mode: PermissionMode; toolName: string },
+    ctx: { mode: PermissionMode; toolName: string; agentRules?: PermissionRule[] },
   ): PermissionDecision {
-    if (this.canLook(action, target)) return { effect: 'allow' };
+    if (this.canLook(action, target, ctx.agentRules)) return { effect: 'allow' };
 
     // .env* files always default to ask for file actions.
     if (this.isPathAction(action)) {
@@ -382,21 +398,29 @@ export class PermissionEngine {
       return { effect: 'ask' };
     }
 
-    // Non-file actions. Asking the user has no effect of its own, so it never prompts.
-    if (ctx.toolName === 'question') return { effect: 'allow' };
+    // Non-file actions. These have no effect outside the session, so they never prompt;
+    // a subagent's own calls are checked one by one.
+    if (SESSION_TOOLS.has(ctx.toolName)) return { effect: 'allow' };
     if (ctx.mode === 'yolo') return { effect: 'allow' };
-    if (ctx.mode === 'plan') return { effect: 'deny' };
+    // Looking things up is part of planning, but what an outside service does is for the user to judge.
+    if (ctx.mode === 'plan') return { effect: WEB_TOOLS.has(ctx.toolName) || ctx.toolName.startsWith('mcp__') ? 'ask' : 'deny' };
     return { effect: 'ask' };
   }
 
+  /** Whether a command line only looks at things this session may read without asking. */
+  isLookingCommand(command: string, agentRules: PermissionRule[] = []): boolean {
+    // `cat` and `grep` may look at the same files, so the same rules hold them back.
+    return this.canLook('grep', '.', agentRules) && isReadOnlyShell(command, (path) => this.canLook('grep', path, agentRules));
+  }
+
   /** Looking at files in the opened folder needs no question, unless they look like secrets. */
-  private canLook(action: string, target: string): boolean {
+  private canLook(action: string, target: string, agentRules: PermissionRule[] = []): boolean {
     if (!LOOK_ACTIONS.has(action)) return false;
     // A search can show what a file says, so it must not get around a rule that limits reading.
     const limitsReading = (r: PermissionRule): boolean =>
       r.effect !== 'allow' && (r.action === '*' || r.action.startsWith('read'));
-    if (action !== 'read' && [...this.managedDenies, ...this.rules].some(limitsReading)) return false;
-    return isFreelyReadable(target, this.cwd, this.addDirs);
+    if (action !== 'read' && [...this.managedDenies, ...this.rules, ...agentRules].some(limitsReading)) return false;
+    return isFreelyReadable(target, this.cwd, [...this.addDirs, ...this.readDirs]);
   }
 
   /** External-directory policy from config; settable for tests/wiring. */
@@ -404,6 +428,12 @@ export class PermissionEngine {
 
   /** Extra directories treated as inside the project (`--add-dir`). */
   addDirs: string[] = [];
+
+  /** Directories outside the project that may be read, not written: saved tool output. */
+  readDirs: string[] = [];
+
+  /** User config directory. Set to keep rules the user approves trusted in later sessions. */
+  trustDir: string | null = null;
 
   /**
    * Persist a proposed rule to the project config file
@@ -421,6 +451,7 @@ export class PermissionEngine {
       doc = {};
     }
     if (typeof doc !== 'object' || doc === null) doc = {};
+    const before = splitSensitive(doc).hash;
     doc.permissions ??= {};
     doc.permissions.rules ??= [];
     // de-duplicate identical rules
@@ -429,6 +460,14 @@ export class PermissionEngine {
       doc.permissions.rules.push(rule);
     }
     await Bun.write(this.projectConfigPath, JSON.stringify(doc, null, 2) + '\n');
+    if (this.trustDir !== null) {
+      // The user just chose this rule. Vouch for the file, unless it already held
+      // settings that came with the project and were never approved.
+      const known = (await loadTrust(this.trustDir))[this.projectConfigPath];
+      if (before === '' || known === before) {
+        await saveTrust(this.trustDir, [{ path: this.projectConfigPath, hash: splitSensitive(doc).hash }]);
+      }
+    }
     // keep in-memory view consistent for the rest of the session
     if (!this.rules.some((r) => key(r) === key(rule))) this.rules.push(rule);
   }
@@ -538,6 +577,8 @@ export function buildPattern(action: string, target: unknown, base?: string): st
       const collapsed = t.replace(/\s+/g, ' ').trim();
       // Propose a prefix pattern: first two tokens + ` *`
       const tokens = collapsed.split(' ');
+      // A prefix is only as narrow as its second word: `rm -rf *` or `sudo x *` would allow far too much.
+      if (tokens.length > 1 && (tokens[1]!.startsWith('-') || EXACT_ONLY.has(tokens[0]!))) return `shell(${collapsed})`;
       const prefix = tokens.slice(0, 2).join(' ');
       return `shell(${prefix} *)`;
     }
@@ -575,6 +616,8 @@ export function buildPattern(action: string, target: unknown, base?: string): st
       return abs;
     }
     default:
+      // An MCP tool is allowed as a whole; its arguments rarely repeat.
+      if (action.startsWith('mcp__')) return '*';
       return `${action}(${t})`;
   }
 }

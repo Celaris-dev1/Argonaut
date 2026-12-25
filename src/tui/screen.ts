@@ -198,6 +198,13 @@ export function mountScreen(
       screen.timeline.refresh();
       app.dirty = true;
     },
+    onToolProgress: (e) => {
+      const running = screen.tools.get(e.callId);
+      if (running?.status !== 'running') return;
+      running.output = e.text;
+      screen.timeline.refresh();
+      app.dirty = true;
+    },
     onToolEnd: (e) => {
       screen.tools.set(e.callId, { status: e.isError ? 'error' : 'success', output: e.output?.text ?? '', durationMs: e.durationMs });
       screen.timeline.refresh();

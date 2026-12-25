@@ -22,6 +22,10 @@ import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { ArgoError, Codes } from '../core/errors';
+import { mergeHooks, parseFileCommands, parseHooks } from './extensions';
+import type { FileCommands, HooksConfig } from './extensions';
+import { loadTrust, splitSensitive } from './trust';
+import type { TrustMap, Untrusted } from './trust';
 // ---- Structural types mirroring src/config/schema.ts. Kept local so this
 // ---- module compiles before/without its sibling (shared contract §schema).
 type PermissionMode = 'ask' | 'accept-edits' | 'plan' | 'dont-ask' | 'yolo';
@@ -56,6 +60,7 @@ interface McpServerConfig {
   args?: string[];
   env?: Record<string, string>;
   url?: string;
+  headers?: Record<string, string>;
   enabled?: boolean;
   timeoutMs?: number;
 }
@@ -73,11 +78,16 @@ interface ArgoConfig {
   };
   mode?: PermissionMode;
   instructions?: string[];
-  compaction?: { bufferPct?: number; keepTokens?: number };
+  compaction?: { bufferPct?: number; keepTokens?: number; maxTokens?: number };
   snapshots?: { keepPerSession?: number; retentionDays?: number };
   tool_output?: { max_lines?: number; max_bytes?: number };
   shell?: { defaultTimeoutMs?: number; maxTimeoutMs?: number };
   mcp?: { servers?: Record<string, McpServerConfig> };
+  hooks?: HooksConfig;
+  /** Format files after the agent edits them. Off by default. */
+  format?: FileCommands;
+  /** Report language server errors after the agent edits files. Off by default. */
+  lsp?: FileCommands;
   theme?: string;
   keybinds?: Record<string, string>;
   telemetry?: boolean;
@@ -90,12 +100,19 @@ export interface LoadedConfig {
   config: ArgoConfig;
   layers: Array<{ path: string; managed: boolean }>;
   invalidKeys: Array<{ path: string; key: string; reason: string }>;
+  /** Project settings that were ignored because the user has not approved them. */
+  untrusted?: Untrusted[];
 }
 
 interface LoadConfigOptions {
   cwd: string;
   cliSettings?: string | object;
   env?: NodeJS.ProcessEnv;
+  /**
+   * Ignore the parts of project settings that run programs or loosen permissions until
+   * the user has approved them. Every entry point that acts on the config sets this.
+   */
+  enforceTrust?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -294,6 +311,9 @@ const TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
   'tool_output',
   'shell',
   'mcp',
+  'hooks',
+  'format',
+  'lsp',
   'theme',
   'keybinds',
   'telemetry',
@@ -475,6 +495,7 @@ function validateLayer(
       const c: NonNullable<ArgoConfig['compaction']> = {};
       if (typeof raw.compaction.bufferPct === 'number') c.bufferPct = raw.compaction.bufferPct;
       if (typeof raw.compaction.keepTokens === 'number') c.keepTokens = raw.compaction.keepTokens;
+      if (typeof raw.compaction.maxTokens === 'number') c.maxTokens = raw.compaction.maxTokens;
       cfg.compaction = c;
     } else {
       invalid.push({ path: source, key: 'compaction', reason: 'expected an object' });
@@ -541,6 +562,16 @@ function validateLayer(
     } else {
       invalid.push({ path: source, key: 'mcp', reason: 'expected an object' });
     }
+  }
+
+  const report = (key: string, reason: string): void => {
+    invalid.push({ path: source, key, reason });
+  };
+  if (raw.hooks !== undefined) cfg.hooks = parseHooks(raw.hooks, report);
+  for (const key of ['format', 'lsp'] as const) {
+    if (raw[key] === undefined) continue;
+    const parsed = parseFileCommands(raw[key], key, report);
+    if (parsed !== undefined) cfg[key] = parsed;
   }
 
   if (raw.theme !== undefined) {
@@ -641,6 +672,9 @@ function mergeLayer(acc: ArgoConfig, layer: ArgoConfig): ArgoConfig {
     };
   }
 
+  const hooks = mergeHooks(acc.hooks, layer.hooks);
+  if (hooks) merged.hooks = hooks;
+
   if (acc.instructions || layer.instructions) {
     merged.instructions = [...(acc.instructions ?? []), ...(layer.instructions ?? [])];
   }
@@ -684,7 +718,7 @@ function ancestors(cwd: string): string[] {
   return chain.reverse(); // root → cwd
 }
 
-function configHome(env: NodeJS.ProcessEnv): string {
+export function configHome(env: NodeJS.ProcessEnv): string {
   const explicit = env.ARGO_CONFIG_HOME?.trim();
   if (explicit) return isAbsolute(explicit) ? explicit : resolve(process.cwd(), explicit);
   const xdg = env.XDG_CONFIG_HOME?.trim();
@@ -730,21 +764,39 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
     if (raw !== undefined) apply(raw, p, false);
   }
 
+  const trust: TrustMap = opts.enforceTrust === true ? await loadTrust(userDir) : {};
+  const untrusted: Untrusted[] = [];
+  const home = resolve(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir());
+  /** Apply a file that came with the project, without its unapproved sensitive parts. */
+  const applyProject = (raw: unknown, path: string): void => {
+    // Files directly in the home directory are the user's own.
+    const own = [home, join(home, '.argonaut')].includes(dirname(path));
+    if (opts.enforceTrust !== true || own) return apply(raw, path, false);
+    const { safe, items, hash } = splitSensitive(raw);
+    if (hash === '' || trust[path] === hash) return apply(raw, path, false);
+    untrusted.push({ path, items, hash });
+    apply(safe, path, false);
+  };
+
   /* 2. project layer (root → cwd) --------------------------------- */
   for (const dir of ancestors(cwd)) {
     const p = join(dir, 'settings.json');
     const raw = await readSettingsFile(p);
-    if (raw !== undefined) apply(raw, p, false);
+    if (raw !== undefined) applyProject(raw, p);
+    // The file other agents share for MCP servers.
+    const mcpFile = join(dir, '.mcp.json');
+    const mcp = await readSettingsFile(mcpFile);
+    if (isPlainObject(mcp) && isPlainObject(mcp.mcpServers)) applyProject({ mcp: { servers: mcp.mcpServers } }, mcpFile);
   }
 
   /* 3. project-local overrides ------------------------------------ */
   for (const dir of ancestors(cwd)) {
     const p = join(dir, '.argonaut', 'settings.json');
     const raw2 = await readSettingsFile(p);
-    if (raw2 !== undefined) apply(raw2, p, false);
+    if (raw2 !== undefined) applyProject(raw2, p);
     const pLocal = join(dir, '.argonaut', 'settings.local.jsonc');
     const raw = await readSettingsFile(pLocal);
-    if (raw !== undefined) apply(raw, pLocal, false);
+    if (raw !== undefined) applyProject(raw, pLocal);
   }
 
   /* 4. --settings -------------------------------------------------- */
@@ -776,5 +828,5 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
   const managedRaw = await readSettingsFile(managedPath);
   if (managedRaw !== undefined) apply(managedRaw, managedPath, true);
 
-  return { config, layers, invalidKeys };
+  return untrusted.length > 0 ? { config, layers, invalidKeys, untrusted } : { config, layers, invalidKeys };
 }

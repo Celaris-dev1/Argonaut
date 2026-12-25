@@ -10,7 +10,6 @@
  * turn settles any prompt it is waiting on as a rejection.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type {
   EffortLevel,
@@ -39,6 +38,9 @@ import type {
   QuestionRequest as ToolQuestionRequest,
 } from '../tools/interface.ts';
 import type { UndoCheckpoint, UndoSessionSource } from '../core/undo.ts';
+import { approxTokens, clearOldOutputs, liveMessages } from '../core/transcript.ts';
+import { planStore } from '../tools/plan.ts';
+import { toolOutputDir } from '../tools/output-dir.ts';
 import { compactNow } from '../core/compaction.ts';
 import { PermissionEngine } from '../permissions/engine.ts';
 import type { PermissionReply, PermissionRequest } from '../permissions/engine.ts';
@@ -55,6 +57,7 @@ import { Db } from '../storage/db.ts';
 import { SessionStore } from '../storage/sessions.ts';
 import { exportSession } from '../storage/session-ops.ts';
 import { ensureDirs, resolvePaths } from '../lib/paths.ts';
+import { gitBranch } from '../lib/git.ts';
 import { newId } from '../lib/id.ts';
 import { walkSorted } from '../lib/walk.ts';
 import { fuzzyFilter } from './input/mentions.ts';
@@ -126,7 +129,6 @@ export interface LocalClientOptions {
 }
 
 const DEFAULT_CONTEXT_TOKENS = 128_000;
-const CHARS_PER_TOKEN = 4;
 
 /**
  * One undo or rewind, kept so /redo can reverse it. `removed` are the messages
@@ -178,6 +180,8 @@ class LocalClient implements TuiClient {
   ) {
     this.tools = createBuiltinTools();
     this.permissions = new PermissionEngine(config as ConstructorParameters<typeof PermissionEngine>[0], cwd);
+    this.permissions.readDirs = [toolOutputDir()];
+    if (configDir !== undefined) this.permissions.trustDir = configDir;
     this.snapshot = new SnapshotStore(dataDir, cwd);
     this.agents = new AgentRegistry(config, cwd);
     this.current = {
@@ -309,7 +313,7 @@ class LocalClient implements TuiClient {
         effort: this.current.effort,
         instructions: instructions.text ? [instructions.text] : [],
         skills: await loadSkills(this.cwd).catch(() => []),
-        mode: this.current.mode,
+        mode: () => this.current.mode,
       });
       await this.addTotals(sessionId, result.usage, result.costUsd ?? 0);
     } finally {
@@ -441,6 +445,8 @@ class LocalClient implements TuiClient {
   }
 
   setMode(m: PermissionMode): void {
+    // The user's choice also ends planning the model started itself.
+    if (this.active) planStore.clear(this.active);
     this.current.mode = m;
   }
 
@@ -459,7 +465,7 @@ class LocalClient implements TuiClient {
       sessionCost: totals?.cost ?? 0,
       contextUsedPct: Math.min(100, Math.ceil(((totals?.contextTokens ?? 0) / contextWindow) * 100)),
       tokens: totals?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-      gitBranch: gitBranchOf(this.cwd),
+      gitBranch: gitBranch(this.cwd),
       ...(this.plan !== undefined ? { plan: this.plan } : {}),
     };
   }
@@ -624,7 +630,6 @@ class LocalClient implements TuiClient {
   private async tally(messages: Message[]): Promise<{ cost: number; tokens: Usage; contextTokens: number }> {
     const tokens = emptyUsage();
     let cost = 0;
-    let chars = 0;
     for (const m of messages) {
       if (m.costUsd !== undefined) cost += m.costUsd;
       if (m.usage) {
@@ -634,12 +639,9 @@ class LocalClient implements TuiClient {
         tokens.cacheWrite += m.usage.cacheWrite;
         tokens.reasoning += m.usage.reasoning;
       }
-      for (const p of m.parts) {
-        if (p.type === 'text' || p.type === 'reasoning') chars += p.text.length;
-        if (p.type === 'tool_result') chars += p.output.text.length;
-      }
     }
-    return { cost, tokens, contextTokens: Math.ceil(chars / CHARS_PER_TOKEN) };
+    // What the next request will carry, not everything ever said.
+    return { cost, tokens, contextTokens: approxTokens(clearOldOutputs(liveMessages(messages))) };
   }
 
   private lookupModel(spec: string): ModelInfo | undefined {
@@ -665,17 +667,6 @@ class LocalClient implements TuiClient {
 
 function emptyUsage(): Usage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-}
-
-/** Branch name from `.git/HEAD`, or '' when not a git checkout. */
-function gitBranchOf(cwd: string): string {
-  try {
-    const head = readFileSync(join(cwd, '.git', 'HEAD'), 'utf8').trim();
-    const match = /^ref: refs\/heads\/(.+)$/.exec(head);
-    return match ? match[1]! : head.slice(0, 8);
-  } catch {
-    return '';
-  }
 }
 
 /**

@@ -8,6 +8,7 @@
  * Rules:
  *  - `old` must match exactly once unless `replace_all` is set; a zero-match or
  *    ambiguous match fails with `tool.failed` and leaves the file untouched.
+ *    Small copying mistakes are tolerated; see `match.ts`.
  *  - The file must have been read in this session (the read tool records a
  *    content hash via `SessionStore.markRead`). Editing an unread file fails.
  *  - If the on-disk content no longer matches the hash recorded at read time the
@@ -28,6 +29,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ArgoError, Codes } from '../core/errors.ts';
 import type { ToolOutput } from '../core/types.ts';
 import type { Tool, ToolCtx } from './interface.ts';
+import { locate, notFoundHint } from './match.ts';
 
 export interface EditInput {
   path: string;
@@ -122,31 +124,8 @@ function encodeText(text: string, bom: boolean): Uint8Array {
 /* Matching                                                            */
 /* ------------------------------------------------------------------ */
 
-/**
- * Candidate spellings of `old` to try against the file. Models routinely emit
- * `\n` while the file on disk uses CRLF (and vice versa); we accept that
- * without rewriting the rest of the file.
- */
-function oldCandidates(old: string, content: string): string[] {
-  const out = [old];
-  const fileCrlf = content.includes('\r\n');
-  const oldCrlf = old.includes('\r\n');
-  if (fileCrlf && !oldCrlf) out.push(old.replace(/\n/g, '\r\n'));
-  if (!fileCrlf && oldCrlf) out.push(old.replace(/\r\n/g, '\n'));
-  return out;
-}
-
-function findOccurrences(content: string, needle: string): number[] {
-  const hits: number[] = [];
-  if (needle === '') return hits;
-  let from = 0;
-  for (;;) {
-    const at = content.indexOf(needle, from);
-    if (at === -1) break;
-    hits.push(at);
-    from = at + needle.length;
-  }
-  return hits;
+function occurrencesOf(content: string, needle: string): number {
+  return content.split(needle).length - 1;
 }
 
 function lineNumberAt(content: string, index: number): number {
@@ -419,25 +398,11 @@ export const editTool: Tool<EditInput> = {
     if (ctx.signal.aborted) throw new ArgoError(Codes.Abort, 'edit: aborted before matching');
 
     // --- locate the snippet ----------------------------------------------
-    let needle = edit.old;
-    let hits = findOccurrences(file.text, needle);
-    if (hits.length === 0) {
-      for (const candidate of oldCandidates(edit.old, file.text)) {
-        const found = findOccurrences(file.text, candidate);
-        if (found.length > 0) {
-          needle = candidate;
-          hits = found;
-          break;
-        }
-      }
+    const found = locate(file.text, edit.old, edit.new);
+    if (found === undefined) {
+      fail(`edit: "old" text was not found in ${absPath}. ${notFoundHint(file.text, edit.old)}`);
     }
-
-    if (hits.length === 0) {
-      fail(
-        `edit: "old" text was not found in ${absPath}. ` +
-          `The file may have changed or the snippet may not match exactly (whitespace, indentation).`,
-      );
-    }
+    const { needle, replacement, hits } = found;
     if (hits.length > 1 && !edit.replaceAll) {
       const lines = hits.slice(0, 10).map((at) => lineNumberAt(file.text, at));
       const more = hits.length > lines.length ? `, …` : '';
@@ -448,18 +413,8 @@ export const editTool: Tool<EditInput> = {
       );
     }
 
-    // When we adapted `old` to the file's line endings, adapt `new` the same
-    // way so the replacement does not mix CRLF and LF in one file.
-    const fileCrlf = file.text.includes('\r\n');
-    const replacement =
-      needle !== edit.old
-        ? fileCrlf
-          ? edit.new.replace(/\r?\n/g, '\r\n')
-          : edit.new.replace(/\r\n/g, '\n')
-        : edit.new;
-
     // --- apply ------------------------------------------------------------
-    const count = edit.replaceAll ? hits.length : 1;
+    const count = edit.replaceAll ? occurrencesOf(file.text, needle) : 1;
     const nextText = edit.replaceAll
       ? file.text.split(needle).join(replacement)
       : file.text.slice(0, hits[0]!) + replacement + file.text.slice(hits[0]! + needle.length);

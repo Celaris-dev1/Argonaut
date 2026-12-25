@@ -10,9 +10,9 @@
  *  - concurrency: at most 20 children run at once per parent session. Excess calls
  *    fail immediately rather than queue, so unrelated sessions never wait on them.
  *
- * Children cannot prompt the user. A permission that resolves to "ask" is approved
- * only for read-only tools; anything else is refused, so a subagent can read freely
- * but can change files or run commands only where permission rules already allow it.
+ * A child works under its parent's permission mode, asks the user through the same
+ * prompts, shares its skills, and spends from its budget. An answer from a background
+ * child reaches the parent as a message once it is ready; the parent's turn waits for it.
  */
 import type { SessionMeta, ToolOutput } from '../core/types.ts';
 import type { Tool, ToolCtx } from './interface.ts';
@@ -26,6 +26,7 @@ import { SteeringQueue } from '../core/steering.ts';
 import { TurnBudget } from '../core/budget.ts';
 import { newId } from '../lib/id.ts';
 import { registry } from '../providers/interface.ts';
+import type { Prompter } from '../permissions/prompt.ts';
 import { baseTools } from './catalog.ts';
 
 export const MAX_SUBAGENT_DEPTH = 3;
@@ -62,32 +63,51 @@ export function createBuiltinTools(): ToolRegistry {
   return tools;
 }
 
+/** Without a user to ask, a child may read but not change anything. */
+const readOnlyPrompter = (tools: ToolRegistry): Prompter => ({
+  ask: async (req) => (tools.get(req.action)?.isReadOnly === true ? 'once' : 'reject'),
+});
+
 /** Run the child's loop to completion using the parent's shared services. */
 async function runChild(ctx: ToolCtx, child: SessionMeta): Promise<LoopResult> {
   const agents = new AgentRegistry(ctx.config, ctx.cwd);
   const agent = agents.resolve(child.agent);
   const chain = registry.fallbackChain(child.model, []);
   const bundle = await loadInstructions({ cwd: ctx.cwd, config: ctx.config });
-  const tools = createBuiltinTools();
+  const tools = ctx.tools ?? createBuiltinTools();
 
-  return runLoop({
+  // Let the user see what the child is doing under the call that started it.
+  const off = ctx.bus.on('tool.start', (e) => {
+    if (e.sessionId === child.id) ctx.emitProgress?.(`${e.name} ${describe(e.input)}`.trim());
+  });
+  const result = await runLoop({
     session: child,
     agent,
     chain,
     store: ctx.sessions,
     tools,
     permissions: ctx.permissions,
-    prompter: { ask: async (req) => (tools.get(req.action)?.isReadOnly === true ? 'once' : 'reject') },
+    prompter: ctx.prompter ?? readOnlyPrompter(tools),
     snapshot: ctx.snapshot,
+    snapshots: false, // The parent took one before starting the child.
+    mode: ctx.mode,
     cfg: ctx.config,
     bus: ctx.bus,
     steering: new SteeringQueue(),
-    budget: new TurnBudget({}),
+    budget: new TurnBudget({ maxBudgetUsd: ctx.budgetLeftUsd }),
     instructions: bundle.text ? [bundle.text] : [],
-    skills: [],
+    skills: ctx.skills ?? [],
     signal: ctx.signal,
     askUser: ctx.askUser,
-  });
+  }).finally(off);
+  if (result.usage) ctx.charge?.(result.usage, result.costUsd ?? 0);
+  return result;
+}
+
+/** The one argument that tells the most about a call. */
+function describe(input: Record<string, unknown>): string {
+  const value = input.path ?? input.command ?? input.pattern ?? input.query ?? input.url ?? input.description;
+  return typeof value === 'string' ? value.split('\n')[0]!.slice(0, 100) : '';
 }
 
 /** Number of ancestors above `sessionId` (0 for a root session). */
@@ -124,7 +144,9 @@ async function startRun(ctx: ToolCtx, child: SessionMeta, prompt: string, parent
 }
 
 function formatOutput(sessionId: string, result: LoopResult): ToolOutput {
-  return { text: `session: ${sessionId}\n${result.result ?? ''}`.trimEnd() };
+  // Say so when the child stopped early, so its answer is not taken as complete.
+  const early = result.stopReason === 'end' ? '' : `stopped early: ${result.stopReason}\n`;
+  return { text: `session: ${sessionId}\n${early}${result.result ?? ''}`.trimEnd() };
 }
 
 function checkConcurrency(parentId: string): void {
@@ -141,11 +163,12 @@ export const subagentTool: Tool<SubagentInput> = {
   description:
     'Delegate a self-contained task to a subagent that runs in its own session with its own transcript. ' +
     'Returns the subagent\'s final answer and its session id, which send_message can continue. ' +
-    'Set background to true to start it without waiting; then only its session id is returned.',
+    'Call it several times in one step to run subagents in parallel. ' +
+    'With background set to true you can keep working; the answer is sent to you later.',
   schema: {
     type: 'object',
     properties: {
-      agent: { type: 'string', description: 'Agent to run, e.g. "explore" or "general".' },
+      agent: { type: 'string', description: 'Agent to run: "explore" to find things in the code, "general" for any task, "review" to check changes, or a custom agent.' },
       description: { type: 'string', description: 'Short label for the task (3-6 words).' },
       prompt: { type: 'string', description: 'Complete instructions for the subagent.' },
       model: { type: 'string', description: 'Optional model spec; defaults to the agent or config model.' },
@@ -154,7 +177,7 @@ export const subagentTool: Tool<SubagentInput> = {
     required: ['agent', 'description', 'prompt'],
   },
   isReadOnly: false,
-  concurrencySafe: false,
+  concurrencySafe: true,
 
   async execute(input, ctx) {
     const parent = await ctx.sessions.get(ctx.sessionId);
@@ -180,9 +203,12 @@ export const subagentTool: Tool<SubagentInput> = {
     });
 
     if (input.background === true) {
-      // Fire and forget: failures are kept in the child's transcript, not thrown here.
-      startRun(ctx, child, input.prompt, ctx.sessionId).catch(() => undefined);
-      return { text: `session: ${child.id}\nstarted in background` };
+      const work = startRun(ctx, child, input.prompt, ctx.sessionId).then(
+        (result) => `${input.description}\n${formatOutput(child.id, result).text}`,
+        (err: unknown) => `${input.description}\nsession: ${child.id}\nfailed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      ctx.background?.(work);
+      return { text: `session: ${child.id}\nstarted in background; its answer will be sent to you when it is ready` };
     }
 
     const result = await startRun(ctx, child, input.prompt, ctx.sessionId);
@@ -204,7 +230,7 @@ export const sendMessageTool: Tool<SendMessageInput> = {
     required: ['id', 'text'],
   },
   isReadOnly: false,
-  concurrencySafe: false,
+  concurrencySafe: true,
 
   async execute(input, ctx) {
     const child = await ctx.sessions.get(input.id);

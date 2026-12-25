@@ -16,6 +16,8 @@
  *   and `cause` holding the structured issue list, so both humans (message) and
  *   machines (cause) can consume it.
  */
+import { parseFileCommands, parseHooks } from './extensions.ts';
+import type { FileCommands, HooksConfig } from './extensions.ts';
 import { ArgoError, Codes } from '../core/errors';
 import type { EffortLevel, ModelInfo, PermissionMode } from '../core/types';
 
@@ -63,6 +65,7 @@ export interface McpServerConfig {
   args?: string[];
   env?: Record<string, string>;
   url?: string;
+  headers?: Record<string, string>;
   enabled?: boolean;
   timeoutMs?: number;
 }
@@ -77,6 +80,8 @@ export interface PermissionsConfig {
 export interface CompactionConfig {
   bufferPct?: number;
   keepTokens?: number;
+  /** Compact once the live transcript passes this many tokens, whatever the model's window. */
+  maxTokens?: number;
 }
 
 export interface SnapshotsConfig {
@@ -116,6 +121,9 @@ export interface ArgoConfig {
   tool_output?: ToolOutputConfig;
   shell?: ShellConfig;
   mcp?: McpConfig;
+  hooks?: HooksConfig;
+  format?: FileCommands;
+  lsp?: FileCommands;
   theme?: string;
   keybinds?: Record<string, string>;
   telemetry?: boolean;
@@ -180,6 +188,9 @@ const TOP_LEVEL_KEYS = new Set([
   'tool_output',
   'shell',
   'mcp',
+  'hooks',
+  'format',
+  'lsp',
   'theme',
   'keybinds',
   'telemetry',
@@ -214,12 +225,12 @@ const AGENT_KEYS = new Set([
 ]);
 
 const PERMISSIONS_KEYS = new Set(['rules', 'managed_denies', 'mode', 'external_directory']);
-const COMPACTION_KEYS = new Set(['bufferPct', 'keepTokens']);
+const COMPACTION_KEYS = new Set(['bufferPct', 'keepTokens', 'maxTokens']);
 const SNAPSHOTS_KEYS = new Set(['keepPerSession', 'retentionDays']);
 const TOOL_OUTPUT_KEYS = new Set(['max_lines', 'max_bytes']);
 const SHELL_KEYS = new Set(['defaultTimeoutMs', 'maxTimeoutMs']);
 const MCP_KEYS = new Set(['servers']);
-const MCP_SERVER_KEYS = new Set(['command', 'args', 'env', 'url', 'enabled', 'timeoutMs']);
+const MCP_SERVER_KEYS = new Set(['command', 'args', 'env', 'url', 'headers', 'enabled', 'timeoutMs']);
 const UPDATE_KEYS = new Set(['auto']);
 const RULE_KEYS = new Set(['action', 'pattern', 'effect']);
 
@@ -675,6 +686,9 @@ function validateMcpServer(
     }
   }
 
+  const headers = v.strRecord(obj.headers, `${path}.headers`);
+  if (headers !== undefined) out.headers = headers;
+
   const enabled = v.bool(obj.enabled, `${path}.enabled`);
   if (enabled !== undefined) out.enabled = enabled;
 
@@ -776,6 +790,8 @@ export function validateConfig(raw: unknown): ArgoConfig {
         integer: true,
       });
       if (keepTokens !== undefined) compaction.keepTokens = keepTokens;
+      const maxTokens = v.num(obj.maxTokens, 'compaction.maxTokens', { min: 1, integer: true });
+      if (maxTokens !== undefined) compaction.maxTokens = maxTokens;
       out.compaction = compaction;
     }
   }
@@ -834,6 +850,14 @@ export function validateConfig(raw: unknown): ArgoConfig {
       if (servers !== undefined) mcp.servers = servers;
       out.mcp = mcp;
     }
+  }
+
+  const report = (key: string, reason: string): void => v.fail(key, reason);
+  if (root.hooks !== undefined) out.hooks = parseHooks(root.hooks, report);
+  for (const key of ['format', 'lsp'] as const) {
+    if (root[key] === undefined) continue;
+    const parsed = parseFileCommands(root[key], key, report);
+    if (parsed !== undefined) out[key] = parsed;
   }
 
   const theme = v.str(root.theme, 'theme');

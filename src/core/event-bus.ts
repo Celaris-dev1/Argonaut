@@ -29,11 +29,15 @@ export interface EventMap {
   'message.end': { sessionId: string; messageId: string; usage: Usage; costUsd: number };
   'tool.start': { sessionId: string; callId: string; name: string; input: Record<string, unknown> };
   'tool.end': { sessionId: string; callId: string; output: ToolOutput; isError: boolean; durationMs: number };
+  /** Short live output of a running tool; replaces the previous one. */
+  'tool.progress': { sessionId: string; callId: string; text: string };
   'permission.request': { sessionId: string; req: PermissionRequest };
   'permission.reply': { sessionId: string; requestId: string; reply: PermissionReply };
   'loop.retry': { sessionId: string; attempt: number; error: string; nextDelayMs: number };
   'loop.compact': { sessionId: string; phase: 'pre' | 'post'; keptTokens: number };
   'loop.budget': { sessionId: string; spent: number; limit?: number };
+  /** Something the user should know that is not part of the conversation. */
+  'loop.notice': { sessionId: string; text: string };
   'snapshot.created': { sessionId: string; snapshotId: string };
   /** A `question` tool question waiting for the user; answered with `answerQuestion(callId)`. */
   'question.request': { sessionId: string; callId: string; req: { header: string; text: string; options?: string[]; multi?: boolean } };

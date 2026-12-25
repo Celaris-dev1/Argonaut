@@ -6,6 +6,7 @@
  * testable: every network call flows through the injected `HttpClient`, and
  * the bundled catalog is read from `providers/models.ts`.
  */
+import { liftToolImages } from './tool-images.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { BUNDLED_MODELS } from './models.ts';
 import type { Message, ModelInfo, Part, Usage } from '../core/types.ts';
@@ -467,12 +468,17 @@ export class OpenRouterProvider implements Provider {
     return Math.ceil(chars / 4);
   }
 
+  private canSee(model: string): boolean {
+    const known = this.catalog ?? applyCustomModels(mergeWithCatalog([]), this.customModels);
+    return known.some((m) => m.id === model && m.capabilities.vision);
+  }
+
   private buildBody(req: PromptRequest): Record<string, unknown> {
     const messages: ChatMessage[] = [];
     if (req.system.length > 0) {
       messages.push({ role: 'system', content: req.system.join('\n\n') });
     }
-    messages.push(...buildChatMessages(req.messages));
+    messages.push(...buildChatMessages(liftToolImages(req.messages, this.canSee(req.model))));
 
     const body: Record<string, unknown> = {
       model: req.model,

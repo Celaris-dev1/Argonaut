@@ -307,6 +307,26 @@ describe('timeout', () => {
     expect(out.text).toContain('timed out after 120ms');
   });
 
+  test('stops everything the command started, not just the shell', async () => {
+    const { ctx } = makeCtx({ cwd: dir });
+    const marker = join(dir, 'outlived');
+    await shellTool.execute(
+      { command: `(sleep 1; touch ${marker}) & sleep 5`, description: 'tree', timeout: 100 },
+      ctx,
+    );
+    await Bun.sleep(1200);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  });
+
+  test('returns when the command exits, even if a child keeps the output open', async () => {
+    const { ctx } = makeCtx({ cwd: dir });
+    const started = Date.now();
+    const out = await shellTool.execute({ command: 'sleep 4 & echo ready', description: 'server' }, ctx);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(out.text).toContain('ready');
+    expect(out.text).toContain('still running');
+  });
+
   test('a fast command is not reported as timed out', async () => {
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute({ command: 'echo ok', description: 'fast' }, ctx);
@@ -338,6 +358,19 @@ describe('output spilling', () => {
     expect(contents).toBe('a'.repeat(80_000));
   });
 
+  test('returns the end of long output, where failures are reported', async () => {
+    const { ctx } = makeCtx({ cwd: dir });
+    const out = await shellTool.execute(
+      { command: 'echo FIRST; head -c 80000 /dev/zero | tr "\\0" "a"; echo; echo "1 test failed"; exit 1', description: 'big' },
+      ctx,
+    );
+    expect(out.text).toContain('FIRST');
+    expect(out.text).toContain('1 test failed');
+    expect(out.text).toContain('[exit code: 1]');
+    expect(out.text.length).toBeLessThan(25_000);
+    expect(out.spilledToFile!.startsWith(dir)).toBe(false);
+  });
+
   test('does not spill output below the threshold', async () => {
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute(
@@ -364,6 +397,15 @@ describe('background execution', () => {
     expect(Date.now() - started).toBeLessThan(2000);
     expect(out.text).toMatch(/job_/);
     expect(out.text).toContain('bg');
+  });
+
+  test('its output can be read with task_output', async () => {
+    const { taskOutputTool } = await import('../src/tools/jobs');
+    const { ctx } = makeCtx({ cwd: dir });
+    const out = await shellTool.execute({ command: 'echo from-the-job', description: 'bg', background: true }, ctx);
+    const id = /job_\w+/.exec(out.text)![0];
+    await Bun.sleep(200);
+    expect((await taskOutputTool.execute({ id }, ctx)).text).toContain('from-the-job');
   });
 });
 
