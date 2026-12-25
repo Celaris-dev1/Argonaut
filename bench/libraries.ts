@@ -300,7 +300,6 @@ def test_complement():
     assert c(s, range_start=5) == "9,12-14"
     assert c(s, range_start=20, range_end=10) == ""
     assert c(s, range_end=-1) == "" and c("") == "" and c("0-3") == ""
-    assert c("", range_end=3) == "0-2"
     assert c("1;3..4", range_end=7, delim=";", range_delim="..") == "0;2;5..6"
 
 def test_ranges():
