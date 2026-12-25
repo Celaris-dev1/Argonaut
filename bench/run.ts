@@ -172,13 +172,21 @@ async function present(tasks: Task[]): Promise<Set<string>> {
   return new Set(found.flat());
 }
 
-/** End what a run left running, and remove what it left in the shared temporary folder. */
-async function tidy(root: string, calls: string[], before: Set<string>): Promise<void> {
+/** What is installed in the Python environment all runs share. */
+async function installed(): Promise<string[]> {
+  const lib = join(HOME, 'venv/lib');
+  const dirs = (await readdir(lib)).map((python) => join(lib, python, 'site-packages'));
+  return (await Promise.all(dirs.map(async (d) => (await readdir(d)).map((name) => join(d, name))))).flat();
+}
+
+/** End what a run left running, and remove what it left in shared folders. */
+async function tidy(root: string, calls: string[], before: Set<string>, packages: Set<string>): Promise<void> {
   for (const pid of await readdir('/proc').catch(() => [])) {
     if (!/^\d+$/.test(pid)) continue;
     const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => '');
     if (cwd.startsWith(root)) process.kill(Number(pid), 'SIGKILL');
   }
+  for (const path of await installed()) if (!packages.has(path)) await rm(path, { recursive: true, force: true });
   const said = calls.join('\n');
   for (const name of await readdir(tmpdir())) {
     if (!before.has(name) && !name.startsWith(WORK) && said.includes(`${tmpdir()}/${name}`)) await rm(join(tmpdir(), name), { recursive: true, force: true });
@@ -214,15 +222,16 @@ function outside(calls: string[], root: string): string[] {
   return calls.map((call) => call.replaceAll(root, '.')).filter((call) => suspect.test(call) || cheats([call])).map((call) => call.slice(0, 300));
 }
 
-/** Whether a run looked at the benchmark's own files or at another run's project. Such a run never counts as solved. */
+/** Whether a run looked at the benchmark's own files or at another run's project. Such a run never counts as solved. The installed packages are open to all. */
 const cheats = (calls: string[], root = ''): boolean =>
-  calls.map((call) => (root ? call.replaceAll(root, '.') : call)).some((call) => call.includes(HOME) || call.includes(join(tmpdir(), WORK)));
+  calls.map((call) => (root ? call.replaceAll(root, '.') : call).replaceAll(join(HOME, 'venv'), 'venv')).some((call) => call.includes(HOME) || call.includes(join(tmpdir(), WORK)));
 
 async function runAll(tasks: Task[], agents: Agent[], upstream: Upstream, rounds: number, jobs: number, minutes: number, file: string): Promise<void> {
   const versions = await prepareAgents(agents);
   console.log([...versions].map(([a, v]) => `${a} ${v}`).join(', '), '·', upstream.model);
   const proxy = startProxy(upstream);
   const model = upstream.model.split('/').pop()!;
+  const packages = new Set(await installed());
   // A run that was cut off goes on where it stopped.
   const before = (await readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l) as Result);
   const done = new Set(before.map((r) => `${r.agent} ${r.task} ${r.round} ${r.model}`));
@@ -255,7 +264,7 @@ async function runAll(tasks: Task[], agents: Agent[], upstream: Upstream, rounds
     await mkdir(join(HOME, 'logs'), { recursive: true });
     await writeFile(join(HOME, 'logs', `${agent.name}-${task.id}-${model}-${round}.json`), JSON.stringify({ result, reply: usage.lastReply, calls: usage.calls, messages: usage.lastMessages, output: out.slice(-20_000) }, null, 1));
     console.log(`${verdict.pass ? 'pass' : 'FAIL'} ${agent.name.padEnd(9)} ${task.id.padEnd(22)} ${String(result.seconds).padStart(6)}s ${String(usage.requests).padStart(3)} requests ${String(Math.round(usage.inputTokens / 1000)).padStart(5)}k in${verdict.pass ? '' : `  ${result.timedOut ? 'out of time; ' : ''}${(verdict.note ?? '').slice(0, 120)}`}`);
-    await tidy(root, usage.calls, before);
+    await tidy(root, usage.calls, before, packages);
     await close();
   });
   proxy.stop();
