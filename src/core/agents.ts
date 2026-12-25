@@ -117,14 +117,17 @@ const BUILTINS: ResolvedAgent[] = [
   },
 ];
 
-/** What the built-in agents are told about their role, by name. */
+/**
+ * What each built-in agent does. These avoid saying where the answer goes ("another agent
+ * reads this"): small models then write the report at once instead of doing the work.
+ */
 const ROLES: Record<string, string> = {
   plan: `Work out how to do what the user asks, without changing anything. Read the code that matters until you know, rather than guess, how it works. Ask when a choice is really the user's.
 End with a plan another engineer could follow: the goal in a sentence, the steps in order with the files and functions each one touches, how to check the result, and anything risky or undecided. Leave out steps that are obvious.`,
-  explore: `Find what you were asked about and report it; do not change anything. Search broadly first, then read the parts that matter. Run independent searches in one step.
-Your answer goes to another agent that cannot see what you read. Give the conclusion first, then the evidence as path:line references with the few lines of code that matter. Say what you looked for and did not find.`,
+  explore: `Find what you were asked about. Do not change anything. Search broadly first, then read the parts that matter. Run independent searches in one step.
+Back up what you report with path:line references and the few lines of code that matter, and say what you looked for and did not find.`,
   general: `You were given one self-contained task. Do all of it, check it, and nothing beyond it.
-Your answer goes to another agent that cannot see your work. Report what you did, which files changed, how you checked it, and anything that is unfinished or uncertain.`,
+When it is done, report what you did, which files changed, how you checked it, and anything that is unfinished or uncertain.`,
   review: `Review changes for problems that matter: bugs, security holes, lost data, broken callers, missing error handling, tests that do not test. Do not change files.
 See the change with git diff (against the base branch if the work is committed), then read the surrounding code and the callers. Check each suspicion against the code before you report it, and drop the ones you cannot support.
 List findings by severity. For each: path:line, what goes wrong and with what input, and the fix. Leave out style and praise. If there is nothing wrong, say so in one line.`,

@@ -16,6 +16,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { LoadedConfig } from '../config/loader.ts';
 import type { Keychain } from '../core/keychain.ts';
@@ -431,6 +432,40 @@ function signedTransport(http: HttpClient, state: SigningState): HttpTransport {
 /* Provider                                                            */
 /* ------------------------------------------------------------------ */
 
+/** How long to wait when the server says there were too many requests this minute. Tests shorten it. */
+export const busyWait = { ms: 20_000 };
+const MAX_BUSY_WAITS = 4;
+
+/** The limit per minute, which passes by itself; daily limits and a second run do not. */
+function isPerMinuteLimit(err: unknown): boolean {
+  return err instanceof ArgoError && err.code === ARGO_RATE_LIMITED && /wait a minute/i.test(err.message);
+}
+
+/** Ends when the last signed-out request of this process has ended. */
+let anonQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Wait for this process's earlier signed-out requests. Without a login the server answers
+ * one request per device at a time, so parallel subagents take turns instead of failing.
+ */
+async function anonTurn(signal: AbortSignal): Promise<() => void> {
+  const earlier = anonQueue;
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => (release = resolve));
+  anonQueue = earlier.then(() => mine);
+  let onAbort!: () => void;
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  await Promise.race([earlier, aborted]);
+  signal.removeEventListener('abort', onAbort);
+  if (!signal.aborted) return release;
+  release();
+  throw new DOMException('aborted', 'AbortError');
+}
+
 function dataDirOf(env: NodeJS.ProcessEnv): string {
   return resolvePaths(env).data;
 }
@@ -489,9 +524,25 @@ class ArgoProvider implements Provider {
     // through signed out. Map any other picked Argo model to Qwen client-side
     // so the request, usage and UI agree.
     const effectiveReq = anon && !ARGO_ANON_MODEL_IDS.has(req.model) ? { ...req, model: ARGO_ANON_MODEL_ID } : req;
-    for await (const delta of inner.stream(effectiveReq)) {
-      if (delta.type === 'error' && state.failure.current !== undefined) throw state.failure.current;
-      yield delta;
+    const release = anon ? await anonTurn(req.signal) : undefined;
+    try {
+      for (let waits = 0; ; waits++) {
+        state.failure.current = undefined;
+        let started = false;
+        try {
+          for await (const delta of inner.stream(effectiveReq)) {
+            if (delta.type === 'error' && state.failure.current !== undefined) throw state.failure.current;
+            started = true;
+            yield delta;
+          }
+          return;
+        } catch (err) {
+          if (started || waits >= MAX_BUSY_WAITS || !isPerMinuteLimit(err)) throw err;
+          await sleep(busyWait.ms, undefined, { signal: req.signal });
+        }
+      }
+    } finally {
+      release?.();
     }
   }
 
