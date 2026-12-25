@@ -24,7 +24,7 @@ import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { ArgoError, Codes } from '../core/errors';
 import { mergeHooks, parseFileCommands, parseHooks } from './extensions';
 import type { FileCommands, HooksConfig } from './extensions';
-import { loadTrust, splitSensitive } from './trust';
+import { DECLINED, loadTrust, splitSensitive } from './trust';
 import type { TrustMap, Untrusted } from './trust';
 // ---- Structural types mirroring src/config/schema.ts. Kept local so this
 // ---- module compiles before/without its sibling (shared contract §schema).
@@ -774,7 +774,7 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
     if (opts.enforceTrust !== true || own) return apply(raw, path, false);
     const { safe, items, hash } = splitSensitive(raw);
     if (hash === '' || trust[path] === hash) return apply(raw, path, false);
-    untrusted.push({ path, items, hash });
+    untrusted.push(trust[path] === DECLINED + hash ? { path, items, hash, declined: true } : { path, items, hash });
     apply(safe, path, false);
   };
 

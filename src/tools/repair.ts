@@ -58,7 +58,7 @@ const ARGUMENT_ALIASES: Record<string, string[]> = {
   pattern: ['query', 'regex'],
   patch: ['patch_text', 'patchText', 'input', 'diff'],
   agent: ['subagent_type', 'agent_type'],
-  todos: ['items', 'tasks'],
+  items: ['todos', 'tasks'],
 };
 
 function isObject(v: unknown): v is Obj {

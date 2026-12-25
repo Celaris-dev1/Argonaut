@@ -60,7 +60,9 @@ describe('TUI /undo and /redo', () => {
     });
 
     const mathFile = join(project, 'src/math.ts');
-    const isApplied = async (): Promise<boolean> => (await readFile(mathFile, 'utf8')).includes('a + b');
+    // Git removes a file before it writes the restored one, so a read can fall in between.
+    const readMath = (): Promise<string> => readFile(mathFile, 'utf8').catch(() => '');
+    const isApplied = async (): Promise<boolean> => (await readMath()).includes('a + b');
     const original = await readFile(mathFile, 'utf8');
 
     await waitFor(() => term.text().trim().length > 0, 'first frame');
@@ -82,7 +84,7 @@ describe('TUI /undo and /redo', () => {
 
     term.feedText('/undo');
     term.feedKey('enter');
-    await waitFor(async () => (await readFile(mathFile, 'utf8')) === original, 'undo restores the file');
+    await waitFor(async () => (await readMath()) === original, 'undo restores the file');
     await waitFor(() => !term.text().includes('fix the bug in src/math.ts'), 'undo removes the prompt from the screen');
     expect(term.text()).not.toContain('Fixed add()');
 

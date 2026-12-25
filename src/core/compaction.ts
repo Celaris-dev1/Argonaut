@@ -31,7 +31,7 @@
 
 import type { Message, Usage } from './types.ts';
 import type { LoadedConfig } from '../config/loader.ts';
-import type { PromptRequest, ResolvedModel, StreamDelta } from '../providers/interface.ts';
+import type { PromptRequest, ResolvedModel, StreamDelta, ToolSchema } from '../providers/interface.ts';
 import type { SessionStore } from '../storage/sessions.ts';
 import type { EventBus } from './event-bus.ts';
 import { ArgoError, Codes } from './errors.ts';
@@ -84,6 +84,7 @@ const FALLBACK_CONTEXT = 128_000;
 const FALLBACK_SUMMARY_CHARS = 4_000;
 
 const SUMMARY_SYSTEM = [
+  'Answer in text only. Do not call tools.',
   'You are the compaction agent for a coding assistant.',
   'You receive the older portion of a conversation. Rewrite it as a self-contained',
   'briefing for another assistant that will continue the work without seeing the',
@@ -120,6 +121,7 @@ export async function maybeCompact(args: {
   cfg: LoadedConfig;
   bus: EventBus;
   signal?: AbortSignal;
+  tools?: ToolSchema[];
 }): Promise<boolean> {
   const settings = resolveSettings(args.cfg);
   const all = await args.store.getMessages(args.sessionId);
@@ -165,6 +167,7 @@ export async function compactNow(args: {
   cfg: LoadedConfig;
   bus: EventBus;
   focus?: string;
+  tools?: ToolSchema[];
 }): Promise<void> {
   const settings = resolveSettings(args.cfg);
   const all = await args.store.getMessages(args.sessionId);
@@ -273,7 +276,7 @@ function alignSplit(messages: Message[], split: number): number {
 /* ------------------------------------------------------------------ */
 
 async function runCompaction(
-  args: { sessionId: string; store: SessionStore; chain: ResolvedModel[]; cfg: LoadedConfig; bus: EventBus; signal?: AbortSignal },
+  args: { sessionId: string; store: SessionStore; chain: ResolvedModel[]; cfg: LoadedConfig; bus: EventBus; signal?: AbortSignal; tools?: ToolSchema[] },
   live: Message[],
   rawSplit: number,
   focus: string | undefined,
@@ -307,7 +310,7 @@ async function runCompaction(
  * turn on a flaky provider.
  */
 async function summarize(
-  args: { sessionId: string; chain: ResolvedModel[]; signal?: AbortSignal },
+  args: { sessionId: string; chain: ResolvedModel[]; signal?: AbortSignal; tools?: ToolSchema[] },
   head: Message[],
   focus: string | undefined,
 ): Promise<string> {
@@ -327,7 +330,8 @@ async function summarize(
         model: resolved.model.id,
         messages: [userMessage(args.sessionId, prompt)],
         system: [SUMMARY_SYSTEM],
-        tools: [],
+        // Offered but not wanted: some providers refuse a request without tools.
+        tools: args.tools ?? [],
         maxTokens: SUMMARY_MAX_TOKENS,
         signal: controller.signal,
         cacheHints: false,

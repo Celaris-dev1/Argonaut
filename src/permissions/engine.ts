@@ -22,7 +22,7 @@
  */
 import type { PermissionMode } from '../core/types';
 import { ArgoError, Codes } from '../core/errors';
-import { loadTrust, saveTrust, splitSensitive } from '../config/trust';
+import { vouchFor } from '../config/trust';
 import { isReadOnlyShell } from './readonly-shell';
 import { isExternalPath, isFreelyReadable, isProtectedPath, isSecretPath } from './protected';
 
@@ -451,7 +451,7 @@ export class PermissionEngine {
       doc = {};
     }
     if (typeof doc !== 'object' || doc === null) doc = {};
-    const before = splitSensitive(doc).hash;
+    const before = structuredClone(doc);
     doc.permissions ??= {};
     doc.permissions.rules ??= [];
     // de-duplicate identical rules
@@ -460,14 +460,7 @@ export class PermissionEngine {
       doc.permissions.rules.push(rule);
     }
     await Bun.write(this.projectConfigPath, JSON.stringify(doc, null, 2) + '\n');
-    if (this.trustDir !== null) {
-      // The user just chose this rule. Vouch for the file, unless it already held
-      // settings that came with the project and were never approved.
-      const known = (await loadTrust(this.trustDir))[this.projectConfigPath];
-      if (before === '' || known === before) {
-        await saveTrust(this.trustDir, [{ path: this.projectConfigPath, hash: splitSensitive(doc).hash }]);
-      }
-    }
+    if (this.trustDir !== null) await vouchFor(this.trustDir, this.projectConfigPath, before, doc);
     // keep in-memory view consistent for the rest of the session
     if (!this.rules.some((r) => key(r) === key(rule))) this.rules.push(rule);
   }

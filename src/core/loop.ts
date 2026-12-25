@@ -181,6 +181,7 @@ class Loop {
   private nudges = 0;
   /** Tools left out of the last request, and those the model has looked up. */
   private hiddenTools: ToolSchema[] = [];
+  private lastTools: ToolSchema[];
   private readonly foundTools = new Set<string>();
   /** Consecutive uses of the same call that gave the same result. */
   private repeat = { key: '', count: 0 };
@@ -195,6 +196,7 @@ class Loop {
     if (opts.signal) signals.push(opts.signal);
     this.signal = AbortSignal.any(signals);
     this.allowedNames = allowedTools(opts);
+    this.lastTools = opts.tools.schemas().filter((t) => this.allowedNames.has(t.name) && !opts.tools.get(t.name)?.deferrable);
     this.hooks = new Hooks(opts.cfg.config.hooks, opts.session.projectDir, opts.session.id);
     // An agent definition that came with the project may tighten permissions, not loosen them.
     const rules = opts.agent.permissions ?? [];
@@ -379,7 +381,7 @@ class Loop {
 
   private compaction(): Parameters<typeof maybeCompact>[0] {
     const { opts } = this;
-    return { sessionId: opts.session.id, store: opts.store, chain: opts.chain, cfg: opts.cfg, bus: opts.bus, signal: this.signal };
+    return { sessionId: opts.session.id, store: opts.store, chain: opts.chain, cfg: opts.cfg, bus: opts.bus, signal: this.signal, tools: this.lastTools };
   }
 
   private async buildPrompt(notes: string[]): Promise<BuiltContext> {
@@ -397,6 +399,7 @@ class Loop {
       limitTokens: window > 0 ? Math.max(window - maxOutput, window / 2) : undefined,
     });
     context.tools = this.offeredTools(context.tools, context.messages);
+    this.lastTools = context.tools;
     if (notes.length > 0) {
       context.messages.push({
         id: newId('msg_'),

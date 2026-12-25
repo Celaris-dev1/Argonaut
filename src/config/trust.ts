@@ -15,6 +15,9 @@ import { join } from 'node:path';
 
 const TRUST_FILE = 'trusted.json';
 
+/** Prefix of a digest the user turned down, so the same question is not asked again. */
+export const DECLINED = 'no:';
+
 type Obj = Record<string, unknown>;
 
 /** A settings file whose sensitive parts were ignored. */
@@ -23,6 +26,8 @@ export interface Untrusted {
   /** What it would do, one line each. */
   items: string[];
   hash: string;
+  /** The user has seen exactly this and said no. */
+  declined?: boolean;
 }
 
 export interface Split {
@@ -138,6 +143,16 @@ export async function loadTrust(configDir: string): Promise<TrustMap> {
   }
 }
 
+/**
+ * After the user themselves changed a project settings file through Argonaut: approve the
+ * new content, unless the old one already held parts they never approved.
+ */
+export async function vouchFor(configDir: string, path: string, before: unknown, after: unknown): Promise<void> {
+  const old = splitSensitive(before).hash;
+  if (old !== '' && (await loadTrust(configDir))[path] !== old) return;
+  await saveTrust(configDir, [{ path, hash: splitSensitive(after).hash }]);
+}
+
 /** Record (or with an empty hash, withdraw) approval for settings files. */
 export async function saveTrust(configDir: string, changes: Array<{ path: string; hash: string }>): Promise<void> {
   const map = await loadTrust(configDir);
@@ -150,4 +165,10 @@ export async function saveTrust(configDir: string, changes: Array<{ path: string
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile(tmp, JSON.stringify(map, null, 2) + '\n', { mode: 0o600 });
   await rename(tmp, file);
+}
+
+/** Let a second checkout of the same project keep the decisions made for the first. */
+export async function copyTrust(configDir: string, from: string, to: string): Promise<void> {
+  const known = Object.entries(await loadTrust(configDir)).filter(([path]) => path.startsWith(`${from}/`));
+  if (known.length > 0) await saveTrust(configDir, known.map(([path, hash]) => ({ path: to + path.slice(from.length), hash })));
 }

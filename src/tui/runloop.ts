@@ -255,6 +255,11 @@ export class TuiRunLoop {
     if (this.busy) this.host.toast?.('interrupted', 'info');
   }
 
+  /** Whether the user interrupted the last turn. */
+  get wasInterrupted(): boolean {
+    return this.interrupted;
+  }
+
   /** Detach from the bus. Idempotent. */
   dispose(): void {
     if (this.disposed) return;
