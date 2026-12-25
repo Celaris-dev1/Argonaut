@@ -11,6 +11,8 @@ export interface Upstream {
   perMinute: number;
   /** Optional extras this provider understands. They are passed on from every agent that sends them. */
   accepts?: string[];
+  /** Takes thinking back as structured content, the way Mistral sends it. */
+  thinking?: boolean;
 }
 
 export interface Usage {
@@ -93,9 +95,11 @@ export function startProxy(upstream: Upstream) {
         body.max_tokens = body.max_completion_tokens;
         delete body.max_completion_tokens;
       }
-      body.messages = body.messages.map(({ reasoning_content: _, reasoning: __, reasoning_details: ___, ...m }: any) =>
-        m.role === 'developer' ? { ...m, role: 'system' } : m,
-      );
+      body.messages = body.messages.map(({ reasoning_content, reasoning, reasoning_details: _, ...m }: any) => {
+        const thinking = reasoning_content ?? reasoning;
+        if (thinking && upstream.thinking) return { ...m, content: structured(thinking, m.content) };
+        return m.role === 'developer' ? { ...m, role: 'system' } : m;
+      });
 
       const res = await forward(body, usage, req.signal);
       usage.requests++;
@@ -161,6 +165,12 @@ function common(): TransformStream<Uint8Array, Uint8Array> {
     flush: (out) => out.enqueue(encoder.encode(line(rest))),
   });
 }
+
+/** The way back, for agents that show the model its own thinking again. */
+const structured = (thinking: string, text: unknown) => [
+  { type: 'thinking', thinking: [{ type: 'text', text: thinking }] },
+  ...(text ? [{ type: 'text', text: plain(text) }] : []),
+];
 
 const plain = (content: unknown): string =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map((c: any) => (c?.type === 'text' ? c.text : '')).join('') : '';

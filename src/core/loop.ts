@@ -146,6 +146,7 @@ interface ModelTurn {
   messageId: string;
   text: string;
   reasoning: string;
+  reasoningField?: ReasoningPart['field'];
   calls: ToolCallPart[];
   /** Calls whose streamed arguments were not valid JSON object text. */
   invalidCalls: Set<string>;
@@ -518,6 +519,7 @@ class Loop {
       }
       case 'reasoning': {
         turn.reasoning += delta.text ?? '';
+        turn.reasoningField ??= delta.field;
         const part: ReasoningPart = { type: 'reasoning', text: turn.reasoning };
         bus.emit('message.part', { sessionId, messageId: turn.messageId, part, delta: delta.text });
         return;
@@ -572,7 +574,7 @@ class Loop {
     const { opts } = this;
     const sessionId = opts.session.id;
     const parts: Part[] = [];
-    if (turn.reasoning) parts.push({ type: 'reasoning', text: turn.reasoning });
+    if (turn.reasoning) parts.push({ type: 'reasoning', text: turn.reasoning, ...(turn.reasoningField && { field: turn.reasoningField }) });
     if (turn.text) parts.push({ type: 'text', text: turn.text });
     parts.push(...turn.calls);
 
