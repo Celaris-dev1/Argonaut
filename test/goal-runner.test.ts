@@ -16,7 +16,7 @@ afterEach(() => rm(cwd, { recursive: true, force: true }));
 
 async function pursue(turn: (n: number, prompt: string) => unknown, interrupted = () => false): Promise<number> {
   let turns = 0;
-  await runGoal({ cwd, submit: async (p) => void (await turn(++turns, p)), interrupted, say: (t) => said.push(t) });
+  await runGoal({ cwd, submit: async (p) => void (await turn(++turns, p)), tokens: () => turns * 100, interrupted, say: (t) => said.push(t) });
   return turns;
 }
 
@@ -48,4 +48,10 @@ test('an interrupt pauses it', async () => {
 test('the iteration limit holds', async () => {
   saveGoal(cwd, createGoal('make it', { verifyCommand: 'date +%N | tr 0-9 a-j; exit 1', maxIterations: 2 }));
   expect(await pursue(() => undefined)).toBe(2);
+});
+
+test('the token budget holds', async () => {
+  saveGoal(cwd, createGoal('make it', { verifyCommand: 'date +%N | tr 0-9 a-j; exit 1', tokenBudget: 250 }));
+  expect(await pursue(() => undefined)).toBe(3);
+  expect(loadGoal(cwd)!.tokensUsed).toBe(300);
 });

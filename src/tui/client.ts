@@ -501,7 +501,7 @@ class LocalClient implements TuiClient {
     let answer = '';
     const request = {
       model: chain[0]!.model.id, sessionId, system: context.system, messages, tools: context.tools,
-      maxTokens: Math.min(BTW_MAX_TOKENS, chain[0]!.model.maxOutput), signal: AbortSignal.timeout(BTW_TIMEOUT_MS), cacheHints: true,
+      maxTokens: Math.min(BTW_MAX_TOKENS, chain[0]!.model.maxOutput || BTW_MAX_TOKENS), signal: AbortSignal.timeout(BTW_TIMEOUT_MS), cacheHints: true,
     };
     for await (const delta of streamWithFallback(chain, request, () => undefined)) {
       if (delta.type === 'text') answer += delta.text ?? '';

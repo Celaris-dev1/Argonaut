@@ -24,6 +24,8 @@ export interface GoalRun {
   cwd: string;
   /** Run one turn with this prompt; resolves when it has ended. */
   submit(prompt: string): Promise<void>;
+  /** Tokens the session has used so far. */
+  tokens(): number;
   /** Whether the user interrupted the turn that just ended. */
   interrupted(): boolean;
   say(text: string): void;
@@ -38,6 +40,7 @@ export async function runGoal(run: GoalRun): Promise<void> {
     if (stop !== null) return run.say(`Goal stopped: ${stop}`);
 
     const failure = lastFailure ? `\n\nThe check failed after your last turn:\n${lastFailure}` : '';
+    const before = run.tokens();
     await run.submit(buildGoalPrompt(goal) + failure);
 
     // The user may have changed the goal meanwhile.
@@ -48,7 +51,7 @@ export async function runGoal(run: GoalRun): Promise<void> {
       return run.say('Goal paused. /goal resume continues it.');
     }
 
-    goal = recordIteration(goal);
+    goal = recordIteration(goal, { tokens: Math.max(0, run.tokens() - before) });
     if (goal.verifyCommand === null) {
       saveGoal(run.cwd, goal);
       return run.say('This goal has no check to run, so it is up to you: /goal continues it, /goal clear ends it.');

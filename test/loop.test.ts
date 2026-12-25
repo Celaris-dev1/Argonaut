@@ -22,6 +22,7 @@ import { subagentTool } from '../src/tools/subagent.ts';
 import { registry as providers } from '../src/providers/interface.ts';
 import { readTool } from '../src/tools/read.ts';
 import { editTool } from '../src/tools/edit.ts';
+import { shellTool } from '../src/tools/shell.ts';
 import { writeTool } from '../src/tools/write.ts';
 import type { LoadedConfig } from '../src/config/loader.ts';
 import type { ResolvedAgent } from '../src/core/agents.ts';
@@ -589,6 +590,19 @@ describe('runLoop permissions', () => {
     await runLoop({ ...optionsFor(h, { chain: chainOf(provider) }), mode: () => mode });
     expect(await Bun.file(join(h.work, 'one.txt')).exists()).toBe(true);
     expect(await Bun.file(join(h.work, 'two.txt')).exists()).toBe(false);
+  });
+
+  test('plan mode is explained to the model, lets it look around, and refuses the rest', async () => {
+    await h.prompt('go');
+    const registry = tools();
+    registry.add(shellTool);
+    const shell = (command: string) => ({ name: 'shell', input: { command, description: 'x' } });
+    const provider = new FakeProvider('fake', [{ calls: [shell('ls -a'), shell('touch new.txt')] }, { text: 'the plan' }]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider), registry, mode: 'plan' }));
+    const [look, touch] = toolResultsOf(await transcript(h));
+    expect(JSON.stringify(look)).toContain('notes.txt');
+    expect(touch).toMatchObject({ isError: true });
+    expect(JSON.stringify(provider.requests[0]!.messages)).toContain('Plan mode is on');
   });
 
   test('a PreToolUse hook can refuse a call, and a Stop hook can ask for more', async () => {

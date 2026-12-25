@@ -58,7 +58,7 @@ export interface TaskItem {
 
 /** The slice of TuiClient that misc commands need. */
 export interface SlashClient {
-  state(): { model: string; agent: string; mode: string };
+  state(): { model: string; agent: string; mode: string; tokens?: { input: number; output: number } };
   setMode?(mode: string): void;
   /** Run a side question without touching session history; resolves to the answer text. */
   btw?(text: string): Promise<string>;
@@ -437,6 +437,10 @@ async function pursueGoal(ctx: SlashCtx, cwd: string): Promise<void> {
   await runGoal({
     cwd,
     submit: async (text) => ctx.submit!(text),
+    tokens: () => {
+      const used = ctx.client.state?.().tokens;
+      return used ? used.input + used.output : 0;
+    },
     interrupted: () => ctx.interrupted?.() ?? false,
     say: (text) => ctx.print(text),
   });

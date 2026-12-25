@@ -134,6 +134,9 @@ const POLLING_TOOLS = new Set(['task_output']);
 /** Tools that change nothing on disk themselves, so they need no snapshot. */
 const SESSION_ONLY_TOOLS = new Set(['todo', 'task_stop']);
 
+const PLAN_NOTE =
+  'Plan mode is on: change nothing. Look around as much as you need, then answer with a plan for the user to approve.';
+
 const LAST_STEP_NOTE =
   'This is the last step you have for this turn. Do not call any tools. ' +
   'Say what is done, what is left, and what to do next.';
@@ -441,7 +444,7 @@ class Loop {
 
   /** Call the model. A prompt the provider finds too long is compacted and sent once more. */
   private async callModel(): Promise<ModelTurn> {
-    const notes = this.notes;
+    const notes = this.modeFor('write') === 'plan' ? [PLAN_NOTE, ...this.notes] : this.notes;
     this.notes = [];
     try {
       return await this.request(await this.buildPrompt(notes));

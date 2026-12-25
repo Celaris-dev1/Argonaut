@@ -95,8 +95,10 @@ function resolveWorkdir(input: ShellInput, ctx: ToolCtx): string {
  * because the agent loop has already obtained approval for the tool call as a
  * whole before invoking us.
  */
-async function checkPermissions(command: string, ctx: ToolCtx): Promise<void> {
+async function checkPermissions(command: string, cwd: string, ctx: ToolCtx): Promise<void> {
   const mode = ctx.mode ?? ctx.config?.config?.mode ?? 'ask';
+  // Looking at the project is fine in every mode, unless a rule says otherwise.
+  const looking = cwd === ctx.cwd && ctx.permissions.isLookingCommand?.(command) === true;
   const parsed = parseShell(command);
   const targets = parsed.length > 0 ? parsed.map((p) => p.argv.join(' ')) : [command];
 
@@ -112,6 +114,7 @@ async function checkPermissions(command: string, ctx: ToolCtx): Promise<void> {
 
   for (const target of targets) {
     const decision = ctx.permissions.check('shell', target, { mode, toolName: 'shell' });
+    if (looking && decision.matchedRule === undefined) continue;
     const pattern = buildPattern('shell', target);
 
     if (decision.effect === 'deny') {
@@ -236,7 +239,7 @@ export const shellTool: Tool<ShellInput> = {
     const cwd = resolveWorkdir(input, ctx);
     const timeoutMs = resolveTimeout(input, ctx);
 
-    await checkPermissions(input.command, ctx);
+    await checkPermissions(input.command, cwd, ctx);
 
     if (input.background) {
       const jobId = defaultJobRegistry.start(input.command, { cwd });
