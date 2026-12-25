@@ -336,7 +336,7 @@ tools. Then open an issue with its output.
 ```sh
 bun install
 bun run src/cli.ts
-bun test
+bun run test
 ```
 
 ## Thanks

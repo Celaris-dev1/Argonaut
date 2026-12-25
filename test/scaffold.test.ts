@@ -59,7 +59,7 @@ describe('project skeleton', () => {
     expect(pkg.type).toBe('module');
     expect(pkg.dependencies).toEqual({});
     expect(pkg.bin.argonaut).toBe('./src/cli.ts');
-    expect(pkg.scripts.test).toBe('bun test');
+    expect(pkg.scripts.test).toBe('bun test --parallel');
   });
 
   test('tsconfig is strict and includes src + test', () => {

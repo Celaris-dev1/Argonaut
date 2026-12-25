@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "start": "bun run src/cli.ts",
-    "test": "bun test",
+    "test": "bun test --parallel",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {},

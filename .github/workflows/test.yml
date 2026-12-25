@@ -36,5 +36,14 @@ jobs:
           bun build --compile --minify src/cli.ts --outfile dist/argonaut
           test "$(./dist/argonaut --version)" = "$(bun -p 'require("./package.json").version')"
           ./dist/argonaut mcp add test bun fixtures/servers/mcp.ts
-      - run: bun test
+      # The search tool runs ripgrep, which the installer puts next to the program.
+      - name: Install ripgrep
+        if: always()
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get install -y ripgrep ;;
+            macOS) brew install ripgrep ;;
+            Windows) choco install ripgrep -y --no-progress ;;
+          esac
+      - run: bun run test
         if: always()
