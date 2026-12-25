@@ -86,6 +86,11 @@ export interface StartOptions {
   maxDurationMs?: number;
 }
 
+export interface AdoptOptions extends StartOptions {
+  /** What the command printed before. */
+  output?: string;
+}
+
 interface JobRecord extends JobInfo {
   child?: ChildProcess;
   /** Record how the job ended. Only the first call counts. */
@@ -159,19 +164,48 @@ export class JobRegistry {
 
   /** Start a background command. Returns the job id. */
   start(cmd: string, opts: StartOptions = {}): string {
+    const record = this.add(cmd, opts.cwd);
+    let child: ChildProcess;
+    try {
+      const shell = shellSpec();
+      child = spawn(shell.file, [...shell.args, cmd], {
+        cwd: record.cwd,
+        env: { ...this.env, ...(opts.env ?? {}) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
+    } catch (err) {
+      record.status = 'failed';
+      this.finish(record);
+      return record.id;
+    }
+    this.follow(record, child, opts.maxDurationMs);
+    return record.id;
+  }
+
+  /** Go on with a command that already runs. Its output must not be read by anyone else. */
+  adopt(child: ChildProcess, cmd: string, opts: AdoptOptions = {}): string {
+    const record = this.add(cmd, opts.cwd, opts.output);
+    this.follow(record, child, opts.maxDurationMs);
+    return record.id;
+  }
+
+  /** A record for a new job, with its output file. */
+  private add(cmd: string, dir?: string, output = ''): JobRecord {
     if (typeof cmd !== 'string' || cmd.trim() === '') {
       throw new ArgoError(Codes.ToolFailed, 'JobRegistry.start: command must be a non-empty string');
     }
 
     const id = newId('job');
-    const cwd = opts.cwd ?? process.cwd();
+    const cwd = dir ?? process.cwd();
     const outputFile = join(this.outputDir, `${id}.log`);
 
     try {
       mkdirSync(this.outputDir, { recursive: true });
       // Create the log eagerly so callers can rely on `outputFile` existing
       // even before the job has produced any output.
-      appendFileSync(outputFile, '');
+      appendFileSync(outputFile, output, { mode: 0o600 });
     } catch (err) {
       throw new ArgoError(Codes.ToolFailed, `cannot create job output file ${outputFile}`, err);
     }
@@ -193,27 +227,15 @@ export class JobRegistry {
       timedOut: false,
     };
     this.jobs.set(id, record);
+    return record;
+  }
 
-    let child: ChildProcess;
-    try {
-      const shell = shellSpec();
-      child = spawn(shell.file, [...shell.args, cmd], {
-        cwd,
-        env: { ...this.env, ...(opts.env ?? {}) },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-      });
-    } catch (err) {
-      record.status = 'failed';
-      this.finish(record);
-      return id;
-    }
-
+  /** Keep a job's output, and notice how it ends. */
+  private follow(record: JobRecord, child: ChildProcess, maxDurationMs = this.maxDurationMs): void {
     record.child = child;
     record.pid = child.pid ?? undefined;
 
-    const stream = createWriteStream(outputFile, { flags: 'a' });
+    const stream = createWriteStream(record.outputFile, { flags: 'a' });
     stream.on('error', () => {
       /* output file may vanish during cleanup; never crash the registry */
     });
@@ -249,7 +271,7 @@ export class JobRegistry {
     };
     child.on('close', record.end);
 
-    const cap = opts.maxDurationMs ?? this.maxDurationMs;
+    const cap = maxDurationMs;
     if (Number.isFinite(cap) && cap > 0) {
       record.timer = setTimeout(() => {
         if (record.done) return;
@@ -264,7 +286,6 @@ export class JobRegistry {
     }
 
     this.installExitHook();
-    return id;
   }
 
   /** Read the current (or final) output of a job. */

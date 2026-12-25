@@ -164,7 +164,9 @@ export const subagentTool: Tool<SubagentInput> = {
     'Delegate a self-contained task to a subagent that runs in its own session with its own transcript. ' +
     'Returns the subagent\'s final answer and its session id, which send_message can continue. ' +
     'Call it several times in one step to run subagents in parallel. ' +
-    'With background set to true you can keep working; the answer is sent to you later.',
+    'With background set to true you can keep working; the answer is sent to you later. ' +
+    'It takes as long as the task does and starts without what you know, so use it for large or parallel work, or when the user asks. ' +
+    'Check your own changes yourself.',
   schema: {
     type: 'object',
     properties: {

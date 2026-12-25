@@ -29,6 +29,9 @@ solution.
 
 - Every agent talks to the same model through one local proxy, with the same limits, retries and
   token count. The proxy also translates for clients that only read the common format.
+  Prompt cache keys and the model's own thinking are passed on for every agent that sends them.
+- Tests that need a real server are left out for everyone: behind a proxy they never finish, and the
+  time would only show how long an agent waits.
 - Every agent runs in its newest release with its default settings, everything allowed, and a home
   folder of its own. Argonaut is built from this repository.
 - Every run gets a fresh copy of the project. Tests that name the fault are not in it. The result is

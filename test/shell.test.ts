@@ -412,6 +412,53 @@ describe('background execution', () => {
 });
 
 // ---------------------------------------------------------------------------
+// idle commands
+// ---------------------------------------------------------------------------
+
+// Windows does not tell how much processor time a command and its children used.
+describe.skipIf(process.platform === 'win32')('a command that does nothing', () => {
+  const idleCtx = (idleMs: number): any => ({ ...makeCtx({ cwd: dir }).ctx, idleMs });
+
+  test('goes on in the background, with all its output', async () => {
+    const { taskOutputTool } = await import('../src/tools/jobs');
+    const ctx = idleCtx(600);
+    const go = join(dir, 'go');
+    await rm(go, { force: true });
+    // A shell that waits for a pipe is as idle as a test that waits for a server.
+    const command = `echo before; mkfifo '${go}'; read line < '${go}'; echo after $line`;
+    const out = await shellTool.execute({ command, timeout: 60_000 }, ctx);
+    expect(out.text).toContain('before');
+    expect(out.text).not.toContain('after');
+    expect(out.text).toContain('idle');
+    const id = /job_\w+/.exec(out.text)![0];
+    expect((await taskOutputTool.execute({ id }, ctx)).text).toContain('running');
+
+    await Bun.write(Bun.file(go), 'all\n');
+    const end = (await taskOutputTool.execute({ id, wait: true }, ctx)).text;
+    expect(end).toContain('exited (exit 0)');
+    expect(end).toContain('before');
+    expect(end).toContain('after all');
+    await rm(go, { force: true });
+  }, 60_000);
+
+  test('still ends at its timeout', async () => {
+    const { defaultJobRegistry } = await import('../src/tools/jobs');
+    const out = await shellTool.execute({ command: 'sleep 60', timeout: 3_000 }, idleCtx(300));
+    const info = await defaultJobRegistry.wait(/job_\w+/.exec(out.text)![0]);
+    expect(info.status).toBe('timeout');
+  }, 30_000);
+
+  test('is not one that works or prints', async () => {
+    const work = 'end=$(($(date +%s) + 3)); while [ $(date +%s) -lt $end ]; do :; done; echo worked';
+    const print = 'for i in 1 2 3 4 5 6 7 8 9 10; do echo $i; sleep 0.3; done; echo printed';
+    const [a, b] = await Promise.all([work, print].map((command) => shellTool.execute({ command, timeout: 60_000 }, idleCtx(1_500))));
+    expect(a!.text).toBe('worked');
+    expect(b!.text).toEndWith('printed');
+    expect(b!.text).not.toContain('idle');
+  }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
 // permissions
 // ---------------------------------------------------------------------------
 

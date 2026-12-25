@@ -9,6 +9,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
+import { cpuTime } from './cpu-time.ts';
 
 export interface RunOptions {
   file: string;
@@ -25,6 +26,11 @@ export interface RunOptions {
   spillTo?: () => string;
   /** New output, as it arrives. */
   onOutput?: (chunk: string) => void;
+  /**
+   * Give the command away, still running, once it has printed nothing and used next to no
+   * processor time for this long. `take` gets the process and what it printed so far.
+   */
+  idle?: { ms: number; take: (child: ChildProcess, output: string) => void };
 }
 
 export interface RunResult {
@@ -34,6 +40,8 @@ export interface RunResult {
   aborted: boolean;
   /** Something the command started is still running and holds its output open. */
   detached: boolean;
+  /** It was idle and still runs; whoever took it now looks after it. */
+  givenAway: boolean;
   /** Complete when `truncated` is false. */
   stdout: string;
   stderr: string;
@@ -51,6 +59,10 @@ const KILL_GRACE_MS = 2_000;
 const DRAIN_MS = 300;
 /** The spill file stops growing here, so a runaway command cannot fill the disk. */
 const MAX_SPILL_BYTES = 100 * 1024 * 1024;
+/** How often an idle time is divided up to look whether the command did something. */
+const IDLE_LOOKS = 6;
+/** Up to this share of one processor counts as idle: something waiting still wakes up now and then. */
+const IDLE_SHARE = 0.02;
 
 const running = new Set<ChildProcess>();
 let exitHook = false;
@@ -104,6 +116,9 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
     let exit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
     let drain: ReturnType<typeof setTimeout> | undefined;
     let escalate: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let givenAway = false;
+    let lastActive = Date.now();
 
     const spill = (text: string): void => {
       if (opts.spillTo === undefined || total > MAX_SPILL_BYTES) return;
@@ -122,6 +137,7 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
 
     const onChunk = (name: 'stdout' | 'stderr', text: string): void => {
       total += Buffer.byteLength(text);
+      lastActive = Date.now();
       if (head.length < opts.maxBytes) head += text.slice(0, opts.maxBytes - head.length);
       tail += text;
       if (!truncated && total > opts.maxBytes) {
@@ -167,6 +183,7 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
 
     const cleanUp = (): void => {
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       clearTimeout(drain);
       clearTimeout(escalate);
       opts.signal?.removeEventListener('abort', onAbort);
@@ -189,6 +206,7 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
         timedOut,
         aborted,
         detached: detached && !timedOut && !aborted,
+        givenAway,
         ...streams,
         truncated,
         head,
@@ -197,6 +215,28 @@ export function runProcess(opts: RunOptions): Promise<RunResult> {
         spilledToFile,
       });
     };
+
+    /** Look again and again whether the command does anything, and give it away when it does not. */
+    const watchIdle = (idle: NonNullable<RunOptions['idle']>): void => {
+      const every = idle.ms / IDLE_LOOKS;
+      let before: number | undefined;
+      const look = async (): Promise<void> => {
+        const now = child.pid === undefined ? undefined : await cpuTime(child.pid);
+        if (settled || exit || timedOut || aborted || now === undefined) return;
+        if (before === undefined || Math.abs(now - before) > every * IDLE_SHARE) lastActive = Date.now();
+        before = now;
+        if (Date.now() - lastActive < idle.ms) {
+          idleTimer = setTimeout(() => void look(), every);
+          return;
+        }
+        givenAway = true;
+        for (const name of ['stdout', 'stderr'] as const) child[name]!.removeAllListeners('data');
+        idle.take(child, truncated ? `[the start is in ${spilledToFile ?? 'no file'}]\n${tail}` : tail);
+        settle(false);
+      };
+      idleTimer = setTimeout(() => void look(), every);
+    };
+    if (opts.idle) watchIdle(opts.idle);
 
     child.on('error', (err) => {
       if (settled) return;

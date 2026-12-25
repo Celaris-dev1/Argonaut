@@ -20,6 +20,9 @@ export const LIBRARIES: Record<string, string> = {
   'werkzeug-3.1.3': '60723ce945c19328679790e3282cc758aa4a6040e4bb330f53d30fa546d44746',
 };
 
+/** Tests that start a real server never finish on machines whose requests go through a proxy. */
+const LEFT_OUT: Record<string, string> = { 'werkzeug-3.1.3': 'dev_server' };
+
 /** Replace a piece of a file, or cut from one marker up to another. */
 type Edit = { file: string; find: string; put: string } | { file: string; from: string; to: string };
 
@@ -59,7 +62,7 @@ async function place(f: Fault, c: Context, into: string): Promise<void> {
   for (const extra of ['PKG-INFO', 'tox.ini', 'setup.cfg', 'tests/conftest.py.orig']) await rm(join(into, extra), { force: true });
   // One plain configuration instead of plugins and settings that need more packages.
   if (f.source.startsWith('boltons')) await rm(join(into, 'tests/conftest.py'), { force: true });
-  await writeFile(join(into, 'pytest.ini'), `[pytest]\npythonpath = ${f.root ?? '.'}\naddopts = -q -p no:cacheprovider\nfilterwarnings =\n    ignore\n`);
+  await writeFile(join(into, 'pytest.ini'), `[pytest]\npythonpath = ${f.root ?? '.'}\naddopts = -q -p no:cacheprovider${LEFT_OUT[f.source] ? ` -m "not ${LEFT_OUT[f.source]}"` : ''}\nfilterwarnings =\n    ignore\n`);
 }
 
 function task(f: Fault): Task {

@@ -244,7 +244,7 @@ export const builtinTools:ToolRegistry
 - patch: apply Add/Update/Delete File format; atomic.
 - glob: `{pattern, path?, hidden?, limit=100}` mtime sort, 30s timeout, gitignore-aware walker (src/lib/walk.ts shared, owned by glob module).
 - grep: wraps bundled ripgrep binary per-platform in `vendor/` (scaffold module places binaries); params per §2.
-- shell: `{command, workdir?, timeout?, background?}` bash/zsh/sh, PowerShell on win; >50KiB spill to file; returns `{text, spilledToFile?}`; permission checked via shell-parser.
+- shell: `{command, workdir?, timeout?, background?}` bash/zsh/sh, PowerShell on win; >50KiB spill to file; returns `{text, spilledToFile?}`; permission checked via shell-parser. A command that prints nothing and uses no processor time for 60 s goes on as a background job (Linux, macOS), still up to its timeout.
 - background-jobs: `task_output{id}`, `task_stop{id}`; registry `export class JobRegistry { start(cmd):jobId; output(id); stop(id); list() }`; 30 min cap headless.
 - webfetch: `{url, format:md|text|html, prompt?, timeout≤120s}` SSRF guard (block RFC1918/link-local unless config), size cap 10MiB.
 - websearch: `{query, allowed_domains?, blocked_domains?}` pluggable provider via config `websearch.provider`; default returns error offline.

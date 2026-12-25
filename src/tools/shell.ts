@@ -43,6 +43,11 @@ const SPILL_TAIL_CHARS = 14 * 1024;
 /** Live output is reported at most this often. */
 const PROGRESS_MS = 250;
 const PROGRESS_LINES = 5;
+/** A command that does nothing for this long goes on in the background, instead of holding up the turn until its timeout. */
+export const IDLE_MS = 60 * 1000;
+
+/** ToolCtx with a shorter wait, for tests. */
+export type IdleToolCtx = ToolCtx & { idleMs?: number };
 
 /** Keep tools that would wait for a person from blocking. The user's own settings win. */
 const NON_INTERACTIVE = { GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat' };
@@ -159,6 +164,7 @@ function statusLines(run: RunResult, timeoutMs: number): string[] {
     return [`[timed out after ${timeoutMs}ms; everything it started was stopped. Use a longer timeout, or background: true]`];
   }
   const out: string[] = [];
+  if (run.givenAway) return out;
   if (run.exitCode !== null && run.exitCode !== 0) out.push(`[exit code: ${run.exitCode}]`);
   if (run.exitCode === null && run.signal) out.push(`[killed by ${run.signal}]`);
   if (run.detached) {
@@ -227,6 +233,8 @@ export const shellTool: Tool<ShellInput> = {
     }
 
     const spec = shellSpec();
+    const started = Date.now();
+    let jobId: string | undefined;
     let run: RunResult;
     try {
       run = await runProcess({
@@ -239,6 +247,16 @@ export const shellTool: Tool<ShellInput> = {
         maxBytes: SPILL_BYTES,
         spillTo: () => newOutputFile('shell'),
         onOutput: progressReporter(ctx),
+        idle: {
+          ms: (ctx as IdleToolCtx).idleMs ?? IDLE_MS,
+          take: (child, output) => {
+            jobId = defaultJobRegistry.adopt(child, input.command, {
+              cwd,
+              output,
+              maxDurationMs: Math.max(1, timeoutMs - (Date.now() - started)),
+            });
+          },
+        },
       });
     } catch (err) {
       const reason = (err as Error).message;
@@ -247,7 +265,13 @@ export const shellTool: Tool<ShellInput> = {
 
     if (run.aborted) throw new ArgoError(Codes.Abort, 'shell: aborted');
 
-    const status = statusLines(run, timeoutMs).join('\n');
+    const status = [
+      ...statusLines(run, timeoutMs),
+      ...(jobId === undefined ? [] : [
+        `[idle: no output and no processor time used for a while, so it may be stuck. It still runs as background job ${jobId}, up to its timeout. ` +
+          'If it only waits for something slow, use task_output with wait: true. Otherwise task_stop it]',
+      ]),
+    ].join('\n');
     if (run.truncated) {
       const output = abridge(run);
       return status === '' ? output : { ...output, text: `${output.text}\n${status}` };
