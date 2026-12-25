@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { toSlashes } from '../lib/paths.ts';
 
 import { ArgoError, Codes } from '../core/errors';
 import type { FilePart, ImagePart, ToolOutput } from '../core/types';
@@ -119,7 +120,7 @@ function resolvePath(cwd: string, raw: string): string {
 
 function displayPath(cwd: string, abs: string): string {
   const rel = path.relative(cwd, abs);
-  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
+  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return toSlashes(rel);
   return abs;
 }
 

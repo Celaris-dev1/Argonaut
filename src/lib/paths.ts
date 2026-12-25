@@ -22,6 +22,11 @@ export interface ArgoPaths {
 const APP_DIR = 'argonaut';
 const DB_FILE = 'argonaut.db';
 
+/** A path with forward slashes, the one form used in rules and in what the model sees. */
+export function toSlashes(path: string): string {
+  return process.platform === 'win32' ? path.replace(/\\/g, '/') : path;
+}
+
 /** Treat empty / whitespace-only env values as unset. */
 function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const raw = env[key];

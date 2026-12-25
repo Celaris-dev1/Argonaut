@@ -4,13 +4,14 @@
  * virtual terminal with the fake provider.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { openTui } from '../src/tui/main.ts';
 import { VirtualTerm } from '../src/tui/term/virtual.ts';
 import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PROVIDER_ID = 'tuiundo';
 const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');
@@ -27,7 +28,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await rm(root, { recursive: true, force: true });
+  await removeDir(root);
 });
 
 async function waitFor(check: () => boolean | Promise<boolean>, what: string, ms = 5000): Promise<void> {

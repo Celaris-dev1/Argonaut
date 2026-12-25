@@ -305,8 +305,11 @@ describe('skills wave-2', () => {
         watcher.onChange((skills) => resolvePromise(skills));
       });
 
-      await write(join(dir, 'SKILL.md'), '---\nname: live\n---\nversion two\n');
-      const updated = await changed;
+      // macOS starts watching a moment late, so a single early change could go unseen.
+      const save = () => write(join(dir, 'SKILL.md'), '---\nname: live\n---\nversion two\n');
+      await save();
+      const again = setInterval(save, 200);
+      const updated = await changed.finally(() => clearInterval(again));
 
       expect(updated.map((s) => s.body)).toEqual(['version two']);
       expect(watcher.current().map((s) => s.body)).toEqual(['version two']);

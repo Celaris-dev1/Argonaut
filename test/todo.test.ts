@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ArgoError, Codes } from '../src/core/errors';
@@ -7,6 +7,7 @@ import type { ToolCtx } from '../src/tools/interface';
 import { TodoState, todoTool, parseTodoItems } from '../src/tools/todo';
 import type { TodoItem } from '../src/tools/todo';
 import { Db } from '../src/storage/db';
+import { removeDir } from './remove-dir.ts';
 
 /* ------------------------------------------------------------------ */
 /* Stubs                                                               */
@@ -58,8 +59,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'argo-todo-'));
 });
 
-afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await removeDir(dir);
 });
 
 /* ------------------------------------------------------------------ */

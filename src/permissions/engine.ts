@@ -20,6 +20,7 @@
  * auto-allowed for write actions. Reading, listing and searching inside the
  * opened folder is allowed by default, except for files that look like secrets.
  */
+import { toSlashes } from '../lib/paths.ts';
 import type { PermissionMode } from '../core/types';
 import { ArgoError, Codes } from '../core/errors';
 import { vouchFor } from '../config/trust';
@@ -69,8 +70,16 @@ export interface PermissionDecision {
 
 // ---- Glob matching (gitignore-flavored) ----
 
-const HOME =
-  (typeof process !== 'undefined' && (process.env.HOME || process.env.USERPROFILE)) || '~';
+const WINDOWS = process.platform === 'win32';
+/** Windows file names ignore case, so a rule for `Secrets/` must cover `secrets/` too. */
+const PATH_FLAGS = WINDOWS ? 'i' : '';
+
+/** Absolute, in the forward-slash form: `/x`, or `C:/x` on Windows. */
+function isAbsolutePath(p: string): boolean {
+  return p.startsWith('/') || (WINDOWS && /^[A-Za-z]:\//.test(p));
+}
+
+const HOME = toSlashes(process.env.HOME || process.env.USERPROFILE || '~');
 
 /** Expand `~/` to the user's home directory. */
 function expandHome(p: string): string {
@@ -117,7 +126,7 @@ function globBody(glob: string): string {
 }
 
 function globToRegex(glob: string): RegExp {
-  return new RegExp('^' + globBody(glob) + '$');
+  return new RegExp('^' + globBody(glob) + '$', PATH_FLAGS);
 }
 
 /** Wildcard match for non-path targets: `*` crosses anything, `?` one char. */
@@ -137,8 +146,10 @@ function wildcardMatch(pattern: string, target: string): boolean {
  * trailing `/` (dir prefix). `base` is the project dir used to resolve `./`
  * and bare relative patterns.
  */
-export function matchGlobPattern(pattern: string, absPath: string, base: string): boolean {
-  let pat = pattern;
+export function matchGlobPattern(pattern: string, target: string, project: string): boolean {
+  const absPath = toSlashes(target);
+  const base = toSlashes(project);
+  let pat = toSlashes(pattern);
   let dirOnly = false;
   if (pat.endsWith('/')) {
     dirOnly = true;
@@ -152,8 +163,8 @@ export function matchGlobPattern(pattern: string, absPath: string, base: string)
     anchored = pat.slice(1); // '//' anchor → absolute path; keep single leading '/'
   } else if (pat.startsWith('./')) {
     anchored = joinPath(base, pat.slice(2));
-  } else if (pat.startsWith('/')) {
-    // Single leading slash: filesystem-absolute (buildPattern emits this form
+  } else if (isAbsolutePath(pat)) {
+    // Single leading slash (or a drive on Windows): filesystem-absolute (buildPattern emits this form
     // for targets outside the project). `./` is the project-relative anchor.
     anchored = pat;
   } else {
@@ -164,20 +175,24 @@ export function matchGlobPattern(pattern: string, absPath: string, base: string)
       const rx = globToRegex(pat);
       if (rx.test(rel)) return true;
       // directory-prefix semantics for dirOnly patterns
-      if (dirOnly && rel.startsWith(pat + '/')) return true;
+      if (dirOnly && startsWithPath(rel, pat + '/')) return true;
     }
     // also allow matching at any depth (gitignore semantics)
-    const rxAny = new RegExp('^(?:[^/]*/)*' + globBody(pat) + '$');
-    return rxAny.test(absPath) || (dirOnly && absPath.includes('/' + pat + '/'));
+    const rxAny = new RegExp('^(?:[^/]*/)*' + globBody(pat) + (dirOnly ? '(?:/.*)?$' : '$'), PATH_FLAGS);
+    return rxAny.test(absPath);
   }
 
   const rx = globToRegex(anchored + (dirOnly ? '/**' : ''));
   if (rx.test(absPath)) return true;
   if (dirOnly) {
     // pattern names a directory: match anything inside it
-    return absPath.startsWith(anchored + '/');
+    return startsWithPath(absPath, anchored + '/');
   }
   return false;
+}
+
+function startsWithPath(path: string, prefix: string): boolean {
+  return WINDOWS ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix);
 }
 
 function joinPath(base: string, rel: string): string {
@@ -187,16 +202,16 @@ function joinPath(base: string, rel: string): string {
 
 function relativePath(base: string, abs: string): string | null {
   const b = base.replace(/\/+$/, '');
-  if (abs === b) return '';
-  if (abs.startsWith(b + '/')) return abs.slice(b.length + 1);
+  if (abs.length === b.length && startsWithPath(abs, b)) return '';
+  if (startsWithPath(abs, b + '/')) return abs.slice(b.length + 1);
   return null;
 }
 
 /** Normalize a file target to an absolute path for matching. */
 function toAbs(target: string, cwd: string): string {
-  const t = expandHome(target);
-  if (t.startsWith('/')) return t;
-  return joinPath(cwd, t);
+  const t = expandHome(toSlashes(target));
+  if (isAbsolutePath(t)) return t;
+  return joinPath(toSlashes(cwd), t);
 }
 
 // ---- Structured (non-file) pattern matching ----
@@ -270,7 +285,7 @@ export class PermissionEngine {
   private projectConfigPath: string;
 
   constructor(cfg: LoadedConfigLike, cwd: string) {
-    this.cwd = cwd.replace(/\/+$/, '') || '/';
+    this.cwd = toSlashes(cwd).replace(/\/+$/, '') || '/';
     // Copy so `recordAlways` never mutates the caller's config object.
     this.rules = [...(cfg.config.permissions?.rules ?? [])];
     this.managedDenies = [...(cfg.config.permissions?.managed_denies ?? [])];
@@ -563,7 +578,7 @@ function stripTrailingCommas(text: string): string {
 
 export function buildPattern(action: string, target: unknown, base?: string): string {
   const t = typeof target === 'string' ? target : String(target ?? '');
-  const cwd = base ?? (typeof process !== 'undefined' ? process.cwd() : '/');
+  const cwd = toSlashes(base ?? process.cwd());
 
   switch (action) {
     case 'shell': {

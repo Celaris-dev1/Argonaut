@@ -1,6 +1,6 @@
 /** The Agent Client Protocol, spoken to a real client with a scripted model. */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpServer, readPrompt, readServers } from '../src/acp/server.ts';
@@ -9,6 +9,7 @@ import { JsonRpc } from '../src/lib/jsonrpc.ts';
 import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
 import type { FakeStep } from '../src/testkit/fake-provider.ts';
+import { removeDir } from './remove-dir.ts';
 
 let root: string;
 let cwd: string;
@@ -35,7 +36,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   server.close();
-  await rm(root, { recursive: true, force: true });
+  await removeDir(root);
 });
 
 function connect(): void {
@@ -65,8 +66,8 @@ const EDIT: FakeStep = { calls: [{ name: 'write', input: { path: 'b.txt', conten
 test('says what it can do', async () => {
   const hello = await editor.request('initialize', { protocolVersion: 1 });
   expect(hello).toMatchObject({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
-  expect(editor.request('no/such', {})).rejects.toThrow('not found');
-  expect(editor.request('session/new', { cwd: 'relative' })).rejects.toThrow('absolute');
+  await expect(editor.request('no/such', {})).rejects.toThrow('not found');
+  await expect(editor.request('session/new', { cwd: 'relative' })).rejects.toThrow('absolute');
 });
 
 test('a prompt streams text, shows the call with its diff, and asks before writing', async () => {
@@ -102,7 +103,7 @@ test('modes can be changed; cancel ends the turn', async () => {
   const { sessionId, modes } = await editor.request('session/new', { cwd, mcpServers: [] });
   expect(modes.availableModes.map((m: any) => m.id)).toContain('plan');
   await editor.request('session/set_mode', { sessionId, modeId: 'plan' });
-  expect(editor.request('session/set_mode', { sessionId, modeId: 'nonsense' })).rejects.toThrow('unknown mode');
+  await expect(editor.request('session/set_mode', { sessionId, modeId: 'nonsense' })).rejects.toThrow('unknown mode');
   const running = prompt(sessionId);
   setTimeout(() => editor.notify('session/cancel', { sessionId }), 50);
   expect(await running).toEqual({ stopReason: 'cancelled' });

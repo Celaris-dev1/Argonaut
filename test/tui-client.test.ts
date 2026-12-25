@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createLocalClient, persistUserModel } from '../src/tui/client.ts';
@@ -8,6 +8,7 @@ import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
 import type { FakeStep } from '../src/testkit/fake-provider.ts';
 import type { PermissionRequest } from '../src/permissions/engine.ts';
+import { removeDir } from './remove-dir.ts';
 
 const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');
 
@@ -24,7 +25,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await removeDir(root);
 });
 
 /** A provider with a unique id, registered for this test and set as the model. */

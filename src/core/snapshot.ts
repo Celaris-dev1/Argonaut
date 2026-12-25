@@ -216,7 +216,7 @@ async function runGit(args: string[], cwd: string): Promise<string> {
   if (!Bun.which('git')) {
     throw new ArgoError(SNAPSHOT_ERROR, 'git is required for file snapshots but was not found on PATH');
   }
-  const proc = Bun.spawn(['git', '-c', 'commit.gpgsign=false', ...args], {
+  const proc = Bun.spawn(['git', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], {
     cwd,
     stdout: 'pipe',
     stderr: 'pipe',

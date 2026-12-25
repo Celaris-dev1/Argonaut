@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeDir } from './remove-dir.ts';
 
 /**
  * This module is tested in isolation: any sibling module that has not been
@@ -154,13 +155,15 @@ function makeCtx(opts: {
 }
 
 let dir: string;
+const PWD = process.platform === 'win32' ? '(Get-Location).Path' : 'pwd';
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'argo-shell-'));
+  // The real path, because that is what a shell reports.
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'argo-shell-')));
 });
 
 afterAll(async () => {
-  await rm(dir, { recursive: true, force: true });
+  await removeDir(dir);
 });
 
 // ---------------------------------------------------------------------------
@@ -236,7 +239,7 @@ describe('execution', () => {
 
   test('runs in ctx.cwd by default', async () => {
     const { ctx } = makeCtx({ cwd: dir });
-    const out = await shellTool.execute({ command: 'pwd', description: 'pwd' }, ctx);
+    const out = await shellTool.execute({ command: PWD, description: 'pwd' }, ctx);
     expect(out.text.trim()).toBe(dir);
   });
 
@@ -246,19 +249,20 @@ describe('execution', () => {
     await Bun.write(join(sub, '.keep'), '');
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute(
-      { command: 'pwd', workdir: 'nested', description: 'pwd' },
+      { command: PWD, workdir: 'nested', description: 'pwd' },
       ctx,
     );
     expect(out.text.trim()).toBe(sub);
   });
 
   test('honours an absolute workdir', async () => {
+    const other = await realpath(tmpdir());
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute(
-      { command: 'pwd', workdir: '/tmp', description: 'pwd' },
+      { command: PWD, workdir: other, description: 'pwd' },
       ctx,
     );
-    expect(out.text.trim()).toBe('/tmp');
+    expect(out.text.trim()).toBe(other);
   });
 
   test('propagates the environment', async () => {

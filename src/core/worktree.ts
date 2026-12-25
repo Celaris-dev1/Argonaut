@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { runProcess } from '../lib/process.ts';
 
 const BRANCH_PREFIX = 'argonaut/';
@@ -55,7 +55,7 @@ export async function openWorktree(cwd: string, dataDir: string, name = `w${Date
   const source = await rootOf(cwd);
   const path = join(await homeOf(cwd, dataDir), name);
   const branch = BRANCH_PREFIX + name;
-  const inside = join(path, relative(source, await realpath(cwd)));
+  const inside = join(path, relative(await realpath(source), await realpath(cwd)));
   if (existsSync(path)) return { name, branch, path, source, cwd: existsSync(inside) ? inside : path };
 
   await mkdir(dirname(path), { recursive: true });
@@ -77,8 +77,11 @@ export async function listWorktrees(cwd: string, dataDir: string): Promise<Workt
   if (home === null) return [];
   const listed = await git(cwd, 'worktree', 'list', '--porcelain');
   return listed.split('\n\n').flatMap((entry) => {
-    const path = /^worktree (.+)$/m.exec(entry)?.[1];
-    if (path === undefined || dirname(path) !== home) return [];
+    const listedPath = /^worktree (.+)$/m.exec(entry)?.[1];
+    if (listedPath === undefined) return [];
+    // Git prints forward slashes, also on Windows.
+    const path = resolve(listedPath);
+    if (relative(home, dirname(path)) !== '') return [];
     const branch = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1] ?? '(detached)';
     return [{ name: basename(path), branch, path }];
   });

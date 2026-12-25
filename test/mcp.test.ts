@@ -37,7 +37,7 @@ describe('stdio servers', () => {
 
   test('a tool that reports an error fails with its text', async () => {
     const { registry } = await connect({ calc: STDIO });
-    expect(registry.get('mcp__calc__fail')!.execute({}, ctx)).rejects.toThrow('it broke');
+    await expect(registry.get('mcp__calc__fail')!.execute({}, ctx)).rejects.toThrow('it broke');
   });
 
   test('settings can take values from the environment', async () => {
@@ -166,7 +166,7 @@ describe('argonaut mcp', () => {
     const file = join(cwd, '.argonaut', 'settings.json');
     const text = '{\n  // keep me\n  "theme": "dark"\n}\n';
     await writeFile(file, text);
-    expect(run('add', '--project', 'x', 'cmd')).rejects.toThrow('by hand');
+    await expect(run('add', '--project', 'x', 'cmd')).rejects.toThrow('by hand');
     expect(await readFile(file, 'utf8')).toBe(text);
   });
 });

@@ -18,7 +18,7 @@
  * aborting, so a typo in one key never bricks the CLI.
  */
 import { readFileSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { ArgoError, Codes } from '../core/errors';
@@ -767,10 +767,12 @@ export async function loadConfig(opts: LoadConfigOptions): Promise<LoadedConfig>
   const trust: TrustMap = opts.enforceTrust === true ? await loadTrust(userDir) : {};
   const untrusted: Untrusted[] = [];
   const home = resolve(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir());
+  // The current folder is reported without symlinks, so the home directory can go by two names.
+  const homes = [home, await realpath(home).catch(() => home)];
   /** Apply a file that came with the project, without its unapproved sensitive parts. */
   const applyProject = (raw: unknown, path: string): void => {
     // Files directly in the home directory are the user's own.
-    const own = [home, join(home, '.argonaut')].includes(dirname(path));
+    const own = homes.some((home) => [home, join(home, '.argonaut')].includes(dirname(path)));
     if (opts.enforceTrust !== true || own) return apply(raw, path, false);
     const { safe, items, hash } = splitSensitive(raw);
     if (hash === '' || trust[path] === hash) return apply(raw, path, false);

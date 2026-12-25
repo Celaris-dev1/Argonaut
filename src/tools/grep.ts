@@ -25,6 +25,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { toSlashes } from '../lib/paths.ts';
 import { fileURLToPath } from 'node:url';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { SECRET_DIRS, SECRET_FILE_GLOBS, SECRET_PATHS } from '../permissions/protected.ts';
@@ -280,9 +281,9 @@ interface ParseResult {
 }
 
 function relativeTo(path: string, cwd: string): string {
-  if (!isAbsolute(path)) return path;
-  const base = cwd.endsWith('/') ? cwd : `${cwd}/`;
-  return path.startsWith(base) ? path.slice(base.length) : path;
+  const file = toSlashes(path);
+  const base = toSlashes(cwd).replace(/\/$/, '') + '/';
+  return file.startsWith(base) ? file.slice(base.length) : file;
 }
 
 /** Strip the single trailing newline ripgrep appends to each line payload. */

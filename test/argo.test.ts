@@ -456,7 +456,7 @@ test('the limit per minute is waited out; other limits end the request', async (
     expect(requests).toBe(3);
     requests = 0;
     message = 'Another Argonaut run is already going on this device. Wait for it to finish.';
-    expect(ask()).rejects.toMatchObject({ code: ARGO_RATE_LIMITED });
+    await expect(ask()).rejects.toMatchObject({ code: ARGO_RATE_LIMITED });
     await Bun.sleep(30);
     expect(requests).toBe(1);
   } finally {

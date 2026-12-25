@@ -54,7 +54,7 @@ test('changed or committed work is kept until the user says otherwise', async ()
   const tree = await openWorktree(repo, data, 'work');
   await writeFile(join(tree.path, 'new.txt'), 'x');
   expect(await closeWorktree(tree, data)).toBe(true);
-  expect(removeWorktree(repo, data, 'work')).rejects.toThrow('uncommitted');
+  await expect(removeWorktree(repo, data, 'work')).rejects.toThrow('uncommitted');
   await git(tree.path, 'add', 'new.txt');
   await git(tree.path, 'commit', '-qm', 'second');
   expect(await closeWorktree(tree, data)).toBe(true);
@@ -63,9 +63,9 @@ test('changed or committed work is kept until the user says otherwise', async ()
 });
 
 test('names cannot escape the folder, and a repository is needed', async () => {
-  expect(openWorktree(repo, data, '../x')).rejects.toThrow('name');
-  expect(openWorktree(root, data)).rejects.toThrow('git repository');
-  expect(removeWorktree(repo, data, 'nothing')).rejects.toThrow('no worktree');
+  await expect(openWorktree(repo, data, '../x')).rejects.toThrow('name');
+  await expect(openWorktree(root, data)).rejects.toThrow('git repository');
+  await expect(removeWorktree(repo, data, 'nothing')).rejects.toThrow('no worktree');
 });
 
 test('the flag is taken out of the arguments', () => {
