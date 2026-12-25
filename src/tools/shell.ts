@@ -194,7 +194,7 @@ export const shellTool: Tool<ShellInput> = {
       command: { type: 'string', description: 'The command line to execute.' },
       workdir: {
         type: 'string',
-        description: 'Working directory, absolute or relative to the project root.',
+        description: 'Where to run it. Leave out for the project root, which is the default.',
       },
       timeout: {
         type: 'number',

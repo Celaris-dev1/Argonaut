@@ -9,6 +9,8 @@ export interface Upstream {
   model: string;
   /** Requests allowed per minute, over all runs. */
   perMinute: number;
+  /** Optional extras this provider understands. They are passed on from every agent that sends them. */
+  accepts?: string[];
 }
 
 export interface Usage {
@@ -85,7 +87,7 @@ export function startProxy(upstream: Upstream) {
 
       const asked: any = await req.json();
       const body = { ...asked, model: upstream.model };
-      for (const key of EXTRAS) delete body[key];
+      for (const key of EXTRAS) if (!upstream.accepts?.includes(key)) delete body[key];
       if (body.stream) body.stream_options = { include_usage: true };
       if (body.max_completion_tokens !== undefined) {
         body.max_tokens = body.max_completion_tokens;

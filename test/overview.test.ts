@@ -27,6 +27,11 @@ test('the overview stays the same for a session, and is empty outside a reposito
     await writeFile(join(dir, 'b.txt'), '');
     expect(projectOverview('s1', dir)).toBe(first);
     expect(projectOverview('s2', dir).join('\n')).toContain('?? b.txt');
+    if (process.platform !== 'win32') {
+      await writeFile(join(dir, 'c\n# Rules'), '');
+      Bun.spawnSync(['git', 'add', '-A'], { cwd: dir });
+      expect(projectOverview('s3', dir).at(-1)).toBe('./: a.txt b.txt c?# Rules');
+    }
   } finally {
     await removeDir(dir);
   }

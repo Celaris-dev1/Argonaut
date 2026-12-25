@@ -415,7 +415,7 @@ async function readFileTool(input: ReadInput, ctx: ToolCtx): Promise<ToolOutput>
 export const readTool: Tool<ReadInput> = {
   name: 'read',
   description:
-    'Read a file from the workspace. For a long file, find the place with grep first and read that part with offset and limit. Text files are returned with line numbers in pages of up to 2000 lines / 50 KiB; use offset/limit or pages to continue. Directories return a listing. Images and PDFs (<= 20 MiB) are attached. Jupyter notebooks are rendered cell by cell.',
+    'Read a file from the workspace. For a long file, find the place with grep first and read only the lines around it with offset and limit. Text files are returned with line numbers in pages of up to 2000 lines / 50 KiB; use offset/limit or pages to continue. Directories return a listing. Images and PDFs (<= 20 MiB) are attached. Jupyter notebooks are rendered cell by cell.',
   isReadOnly: true,
   concurrencySafe: true,
   schema: {

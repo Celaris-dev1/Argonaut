@@ -51,7 +51,7 @@ const WORKING_RULES = `# How to work
 # Work in few steps
 Each reply you send makes the user wait and goes over the whole conversation again. Put every call you can already foresee into one reply.
 - Start with everything that looks relevant at once: several searches, files and commands. Read what the task needs, not whole folders or every similar file.
-- Calls run in the order you give them. So send all the edits of a change together, followed by the command that tests them.
+- Calls run in the order you give them, so a command sees the edits before it. Send all the edits of a change and the command that tests them in the same reply.
 - The result of an edit shows what changed. Do not read the file again to see it.
 - Put the last checks into one reply too, and do not repeat a check that passed.
 

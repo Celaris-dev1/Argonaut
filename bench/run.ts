@@ -26,7 +26,7 @@ const TASKS: Task[] = [...libraryTasks, ...ownTasks];
 
 const PROVIDERS: Record<string, Upstream> = {
   nvidia: { url: 'https://integrate.api.nvidia.com/v1', model: 'qwen/qwen4-35b-a3b', perMinute: 36 },
-  mistral: { url: 'https://api.mistral.ai/v1', model: 'mistral-5-flash', perMinute: 300 },
+  mistral: { url: 'https://api.mistral.ai/v1', model: 'mistral-5-flash', perMinute: 300, accepts: ['prompt_cache_key'] },
 };
 
 export interface Result {

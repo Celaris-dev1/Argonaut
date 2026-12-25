@@ -23,7 +23,7 @@ export function projectOverview(sessionId: string, cwd: string): string[] {
 }
 
 function look(cwd: string): string[] {
-  const files = git(cwd, 'ls-files', '-z')?.split('\0').filter(Boolean);
+  const files = git(cwd, 'ls-files', '-z')?.split('\0').filter(Boolean).map(oneLine);
   if (!files) return [];
   const lines: string[] = [];
   const changes = git(cwd, 'status', '--porcelain')?.split('\n').filter(Boolean);
@@ -34,6 +34,11 @@ function look(cwd: string): string[] {
   }
   if (files.length > 0) lines.push('', '# Files at the start of the session', listFiles(files, MAX_CHARS));
   return lines;
+}
+
+/** A file name can hold line breaks. It must not be able to pass for a line of the prompt. */
+function oneLine(name: string): string {
+  return name.replace(/\p{Cc}/gu, '?');
 }
 
 function git(cwd: string, ...args: string[]): string | undefined {
