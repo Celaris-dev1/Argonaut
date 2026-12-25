@@ -33,7 +33,9 @@ solution.
   folder of its own. Argonaut is built from this repository.
 - Every run gets a fresh copy of the project. Tests that name the fault are not in it. The result is
   judged in another copy, by running it.
-- The agents run at the same time, so a slow hour at the provider hits all of them.
+- The agents take turns task by task, so a slow hour at the provider hits all of them.
+- No two runs in the same library overlap, and what a run leaves behind is removed. Tasks in a library that
+  is already on the machine are left out, because agents search the whole disk for answers.
 - Every tool call is recorded. A run that opens the benchmark's own files, or another run's project,
   does not count as solved. Other trips outside the project are listed for a look by hand.
 

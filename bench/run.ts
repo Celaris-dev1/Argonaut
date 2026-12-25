@@ -7,9 +7,9 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { AGENTS, writeSettings, type Agent } from './agents.ts';
 import { LIBRARIES, libraryTasks } from './libraries.ts';
@@ -135,6 +135,7 @@ async function open(task: Task): Promise<{ c: Context; close(): Promise<void> }>
   const c: Context = { dir: join(root, 'project'), scratch: '', sources: '', env: environment(join(root, 'home')) };
   await mkdir(c.dir);
   await mkdir(join(root, 'home'));
+  await mkdir(join(root, 'tmp'));
   await withSources(task, c, () => task.setup(c));
   if (!existsSync(join(c.dir, '.git'))) await run(['git', 'init', '-q'], { cwd: c.dir, env: c.env });
   await run(['git', 'add', '-A'], { cwd: c.dir, env: c.env });
@@ -146,19 +147,49 @@ async function judge(task: Task, c: Context, reply: string) {
   return withSources(task, c, () => task.check(c, reply)).catch((e: Error) => ({ pass: false, note: `check failed: ${e.message}` }));
 }
 
-/** Do things at once, but not more than `width` of them. */
-async function each<T>(items: T[], width: number, f: (item: T) => Promise<void>): Promise<void> {
+/** Do things at once, but not more than `width` of them, and never two with the same key. */
+async function each<T>(items: T[], width: number, key: (item: T) => string, f: (item: T) => Promise<void>): Promise<void> {
   const queue = [...items];
-  await Promise.all(Array.from({ length: width }, async () => {
-    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await f(item);
+  const active = new Map<string, Promise<void>>();
+  while (queue.length > 0 || active.size > 0) {
+    const next = active.size < width ? queue.findIndex((item) => !active.has(key(item))) : -1;
+    if (next < 0) {
+      await Promise.race(active.values());
+      continue;
+    }
+    const [item] = queue.splice(next, 1) as [T];
+    active.set(key(item), f(item).finally(() => active.delete(key(item))));
+  }
+}
+
+/** Libraries that are on this machine already, where an agent could find the answer. */
+async function present(tasks: Task[]): Promise<Set<string>> {
+  const names = [...new Set(tasks.flatMap((t) => (t.source ? [t.source] : [])))];
+  const found = await Promise.all(names.map(async (name) => {
+    const { out } = await run(['find', '/', '-path', '/proc', '-prune', '-o', '-path', `*/${name.replace(/-[^-]+$/, '')}/__init__.py`, '-print'], base, 60);
+    return out.split('\n').some((l) => l.endsWith('/__init__.py')) ? [name] : [];
   }));
+  return new Set(found.flat());
+}
+
+/** End what a run left running, and remove what it left in the shared temporary folder. */
+async function tidy(root: string, calls: string[], before: Set<string>): Promise<void> {
+  for (const pid of await readdir('/proc').catch(() => [])) {
+    if (!/^\d+$/.test(pid)) continue;
+    const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => '');
+    if (cwd.startsWith(root)) process.kill(Number(pid), 'SIGKILL');
+  }
+  const said = calls.join('\n');
+  for (const name of await readdir(tmpdir())) {
+    if (!before.has(name) && !name.startsWith(WORK) && said.includes(`${tmpdir()}/${name}`)) await rm(join(tmpdir(), name), { recursive: true, force: true });
+  }
 }
 
 /* ---- commands ----------------------------------------------------- */
 
 async function check(tasks: Task[]): Promise<number> {
   let wrong = 0;
-  await each(tasks, 4, async (task) => {
+  await each(tasks, 4, (t) => t.id, async (task) => {
     const { c, close } = await open(task);
     try {
       const before = await judge(task, c, '');
@@ -198,18 +229,20 @@ async function runAll(tasks: Task[], agents: Agent[], upstream: Upstream, rounds
   const plan = Array.from({ length: rounds }, (_, round) => tasks.flatMap((task) => agents.map((agent) => ({ round: round + 1, task, agent })))).flat()
     .filter((x) => !done.has(`${x.agent.name} ${x.task.id} ${x.round} ${model}`));
 
-  await each(plan, jobs, async ({ round, task, agent }) => {
+  // Two runs in the same library at once could find each other's work.
+  await each(plan, jobs, (x) => x.task.source ?? x.task.id, async ({ round, task, agent }) => {
     const { c, close } = await open(task);
-    const id = c.dir.split('/').at(-2)!;
+    const root = c.dir.slice(0, -'/project'.length);
+    const id = basename(root);
     const start = { prompt: task.prompt, model, baseURL: proxy.open(id), home: c.env.HOME! };
     await writeSettings(agent, start);
+    const before = new Set(await readdir(tmpdir()));
     const began = Date.now();
-    const { code, out } = await run([program(agent), ...agent.args(start)], { cwd: c.dir, env: { ...c.env, ...agent.env } }, minutes * 60);
+    const { code, out } = await run([program(agent), ...agent.args(start)], { cwd: c.dir, env: { ...c.env, TMPDIR: join(root, 'tmp'), ...agent.env } }, minutes * 60);
     const wall = Date.now() - began;
     await Bun.sleep(300); // the last reply is still being counted
     const usage = proxy.close(id);
     const verdict = await judge(task, c, usage.lastReply);
-    const root = c.dir.slice(0, -'/project'.length);
     if (cheats(usage.calls, root)) Object.assign(verdict, { pass: false, note: 'looked at files of the benchmark or of another run' });
     const result: Result = {
       agent: agent.name, version: versions.get(agent.name)!, model, task: task.id, kind: task.kind, round,
@@ -222,6 +255,7 @@ async function runAll(tasks: Task[], agents: Agent[], upstream: Upstream, rounds
     await mkdir(join(HOME, 'logs'), { recursive: true });
     await writeFile(join(HOME, 'logs', `${agent.name}-${task.id}-${model}-${round}.json`), JSON.stringify({ result, reply: usage.lastReply, calls: usage.calls, messages: usage.lastMessages, output: out.slice(-20_000) }, null, 1));
     console.log(`${verdict.pass ? 'pass' : 'FAIL'} ${agent.name.padEnd(9)} ${task.id.padEnd(22)} ${String(result.seconds).padStart(6)}s ${String(usage.requests).padStart(3)} requests ${String(Math.round(usage.inputTokens / 1000)).padStart(5)}k in${verdict.pass ? '' : `  ${result.timedOut ? 'out of time; ' : ''}${(verdict.note ?? '').slice(0, 120)}`}`);
+    await tidy(root, usage.calls, before);
     await close();
   });
   proxy.stop();
@@ -250,10 +284,13 @@ if (command === 'report') {
 } else if (command === 'check' || command === 'run') {
   await mkdir(HOME, { recursive: true });
   await prepareTasks();
-  const tasks = chosen(TASKS, opt.tasks, (t) => t.id);
+  let tasks = chosen(TASKS, opt.tasks, (t) => t.id);
   if (command === 'check') process.exit((await check(tasks)) > 0 ? 1 : 0);
   const upstream = PROVIDERS[opt.provider];
   if (!upstream) throw new Error(`providers: ${Object.keys(PROVIDERS).join(', ')}`);
+  const known = await present(tasks);
+  if (known.size > 0) console.log(`left out, because this machine has a copy: ${[...known].join(', ')}`);
+  tasks = tasks.filter((t) => !known.has(t.source ?? ''));
   await runAll(tasks, chosen(AGENTS, opt.agents, (a) => a.name), upstream, Number(opt.rounds), Number(opt.jobs), Number(opt.minutes), opt.out);
   process.exit(0);
 } else {
