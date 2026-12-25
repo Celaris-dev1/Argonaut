@@ -26,7 +26,7 @@
 import { ArgoError, Codes } from '../core/errors.ts';
 import { mapEffort } from '../core/effort.ts';
 import { lookup } from './models.ts';
-import type { Message, ModelInfo, Part, Usage } from '../core/types.ts';
+import type { FilePart, Message, ModelInfo, Part, Usage } from '../core/types.ts';
 import type {
   Provider,
   ProviderCtx,
@@ -73,6 +73,11 @@ interface AnthropicImageBlock {
   source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string };
 }
 
+interface AnthropicDocumentBlock {
+  type: 'document';
+  source: { type: 'base64'; media_type: 'application/pdf'; data: string };
+}
+
 interface AnthropicToolUseBlock {
   type: 'tool_use';
   id: string;
@@ -84,12 +89,13 @@ interface AnthropicToolUseBlock {
 interface AnthropicToolResultBlock {
   type: 'tool_result';
   tool_use_id: string;
-  content: string | Array<AnthropicTextBlock | AnthropicImageBlock>;
+  content: string | Array<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock>;
   is_error?: boolean;
   cache_control?: CacheControl;
 }
 
 type AnthropicContentBlock =
+  | AnthropicDocumentBlock
   | AnthropicTextBlock
   | AnthropicThinkingBlock
   | AnthropicRedactedThinkingBlock
@@ -212,6 +218,15 @@ function httpError(status: number, body: string): ArgoError {
 /* Message conversion                                                  */
 /* ------------------------------------------------------------------ */
 
+/** PDFs go as documents; other files as text; files without data by name. */
+function fileBlock(part: FilePart): AnthropicTextBlock | AnthropicDocumentBlock {
+  if (!part.data) return { type: 'text', text: `[file: ${part.path} (${part.mime})]` };
+  if (part.mime === 'application/pdf') {
+    return { type: 'document', source: { type: 'base64', media_type: part.mime, data: toBase64(part.data) } };
+  }
+  return { type: 'text', text: new TextDecoder().decode(part.data) };
+}
+
 /** Convert one `Part` into zero or more Anthropic content blocks. */
 function partToBlocks(part: Part): AnthropicContentBlock[] {
   switch (part.type) {
@@ -230,7 +245,7 @@ function partToBlocks(part: Part): AnthropicContentBlock[] {
       return [{ type: 'tool_use', id: part.id, name: part.name, input: part.input }];
     case 'tool_result': {
       const attachments = part.output.attachments ?? [];
-      const blocks: Array<AnthropicTextBlock | AnthropicImageBlock> = [];
+      const blocks: Array<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock> = [];
       if (part.output.text.length > 0) {
         blocks.push({ type: 'text', text: part.output.text });
       }
@@ -241,10 +256,7 @@ function partToBlocks(part: Part): AnthropicContentBlock[] {
             source: { type: 'base64', media_type: attachment.mime, data: toBase64(attachment.data) },
           });
         } else if (attachment.type === 'file') {
-          const text = attachment.data
-            ? new TextDecoder().decode(attachment.data)
-            : `[file: ${attachment.path} (${attachment.mime})]`;
-          blocks.push({ type: 'text', text });
+          blocks.push(fileBlock(attachment));
         }
       }
       const block: AnthropicToolResultBlock = {
@@ -269,10 +281,7 @@ function partToBlocks(part: Part): AnthropicContentBlock[] {
     case 'file':
       // Files are inlined as text when they carry data; binary blobs are
       // referenced by path so the model can read them with a tool.
-      if (part.data) {
-        return [{ type: 'text', text: new TextDecoder().decode(part.data) }];
-      }
-      return [{ type: 'text', text: `[file: ${part.path} (${part.mime})]` }];
+      return [fileBlock(part)];
     case 'patch':
       return part.patchText.length > 0 ? [{ type: 'text', text: part.patchText }] : [];
     default:

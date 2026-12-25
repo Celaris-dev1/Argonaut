@@ -33,6 +33,8 @@ export interface ReasoningPart {
   type: 'reasoning';
   text: string;
   effort?: EffortLevel;
+  /** How the provider sent it, when it can be sent back the same way. */
+  field?: 'reasoning' | 'reasoning_content' | 'thinking';
 }
 
 export interface ToolCallPart {
@@ -229,7 +231,8 @@ export function isReasoningPart(v: unknown): v is ReasoningPart {
     isRecord(v) &&
     v.type === 'reasoning' &&
     typeof v.text === 'string' &&
-    (v.effort === undefined || isEffortLevel(v.effort))
+    (v.effort === undefined || isEffortLevel(v.effort)) &&
+    (v.field === undefined || v.field === 'reasoning' || v.field === 'reasoning_content' || v.field === 'thinking')
   );
 }
 

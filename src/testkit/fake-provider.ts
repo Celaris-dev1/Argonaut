@@ -12,10 +12,12 @@ export interface FakeToolCall {
   id?: string;
   name: string;
   input: Record<string, unknown>;
+  /** Arguments exactly as the model wrote them, in place of `input`. */
+  raw?: string;
 }
 
 export type FakeStep =
-  | { text: string; reasoning?: string }
+  | { text: string; reasoning?: string; cutOff?: boolean }
   | { text?: string; calls: FakeToolCall[] }
   | { error: string }
   /** Never answers; ends only when the request signal aborts. */
@@ -78,11 +80,11 @@ export class FakeProvider implements Provider {
     for (const [index, call] of calls.entries()) {
       const callId = call.id ?? `call_${this.calls}_${index}`;
       yield { type: 'tool_call_start', callId, name: call.name };
-      yield { type: 'tool_call_delta', callId, inputDelta: JSON.stringify(call.input) };
+      yield { type: 'tool_call_delta', callId, inputDelta: call.raw ?? JSON.stringify(call.input) };
       yield { type: 'tool_call_end', callId, name: call.name };
     }
     yield { type: 'usage', usage: this.options.usage ?? DEFAULT_USAGE };
-    yield { type: 'done', finishReason: calls.length > 0 ? 'tool_calls' : 'stop' };
+    yield { type: 'done', finishReason: 'cutOff' in step && step.cutOff ? 'length' : calls.length > 0 ? 'tool_calls' : 'stop' };
   }
 }
 

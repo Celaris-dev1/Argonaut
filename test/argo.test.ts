@@ -8,8 +8,9 @@ import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileMode } from './file-mode.ts';
 
-import { factory as argoFactory, ARGO_BLOCKED, ARGO_RATE_LIMITED, defaultModelSpec, deviceIdFor, loadSignIn, parseExpiry, requestSignature, saveSignIn, serverMessage } from '../src/providers/argo';
+import { factory as argoFactory, ARGO_BLOCKED, busyWait, ARGO_RATE_LIMITED, defaultModelSpec, deviceIdFor, loadSignIn, parseExpiry, requestSignature, saveSignIn, serverMessage } from '../src/providers/argo';
 import { getKeychain } from '../src/core/keychain';
 import { HttpClient } from '../src/lib/http';
 import { loginMain } from '../src/cli/login';
@@ -103,7 +104,7 @@ describe('signature and identity', () => {
     expect(first).toMatch(/^[0-9a-f]{32}$/);
     expect(await deviceIdFor(dir)).toBe(first);
     const mode = (await stat(join(dir, 'device-id'))).mode & 0o777;
-    expect(mode).toBe(0o600);
+    expect(mode).toBe(fileMode(0o600));
     expect((await readFile(join(dir, 'device-id'), 'utf8')).trim()).toBe(first);
   });
 
@@ -385,3 +386,82 @@ describe('default model', () => {
 void readFile;
 void saveSignIn;
 void ArgoError;
+
+describe('several requests at once', () => {
+  /** Answers after a moment, counting how many requests overlap. */
+  function slowServer() {
+    const seen = { running: 0, most: 0 };
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch() {
+        seen.running += 1;
+        seen.most = Math.max(seen.most, seen.running);
+        await Bun.sleep(30);
+        seen.running -= 1;
+        const chunk = { choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    env.ARGONAUT_BASE_URL = `http://127.0.0.1:${server.port}`;
+    return { seen, stop: () => server.stop(true) };
+  }
+  const ask = (signal?: AbortSignal) => collect(argoFactory.create({}, ctxFor()).stream(prompt(signal ? { signal } : {})));
+
+  test('signed out they take turns, and an interrupted one does not hold up the rest', async () => {
+    const { seen, stop } = slowServer();
+    try {
+      const stopping = new AbortController();
+      const first = ask();
+      const interrupted = ask(stopping.signal).catch((err: Error) => err.name);
+      const last = ask();
+      stopping.abort();
+      expect(await interrupted).toBe('AbortError');
+      for (const answer of [await first, await last]) expect(answer.some((d) => d.type === 'text' && d.text === 'ok')).toBe(true);
+      expect(seen.most).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
+  test('signed in they run side by side', async () => {
+    const { seen, stop } = slowServer();
+    try {
+      await signIn();
+      await Promise.all([ask(), ask()]);
+      expect(seen.most).toBe(2);
+    } finally {
+      stop();
+    }
+  });
+});
+
+test('the limit per minute is waited out; other limits end the request', async () => {
+  const usual = busyWait.ms;
+  busyWait.ms = 5;
+  let message = 'Too many requests. Wait a minute and try again.';
+  let requests = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch() {
+      requests += 1;
+      if (requests < 3) return Response.json({ error: { message } }, { status: 429 });
+      return new Response('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  env.ARGONAUT_BASE_URL = `http://127.0.0.1:${server.port}`;
+  const ask = () => collect(argoFactory.create({}, ctxFor()).stream(prompt()));
+  try {
+    expect((await ask()).some((d) => d.type === 'text' && d.text === 'ok')).toBe(true);
+    expect(requests).toBe(3);
+    requests = 0;
+    message = 'Another Argonaut run is already going on this device. Wait for it to finish.';
+    await expect(ask()).rejects.toMatchObject({ code: ARGO_RATE_LIMITED });
+    await Bun.sleep(30);
+    expect(requests).toBe(1);
+  } finally {
+    busyWait.ms = usual;
+    server.stop(true);
+  }
+});

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { toSlashes } from '../lib/paths.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import type { Tool, ToolCtx } from './interface.ts';
 import type { ToolOutput } from '../core/types.ts';
@@ -67,7 +68,7 @@ function displayPath(cwd: string, absPath: string): string {
   const rel = relative(cwd, absPath);
   if (rel === '') return '.';
   if (rel.startsWith('..') || isAbsolute(rel)) return absPath;
-  return rel;
+  return toSlashes(rel);
 }
 
 /**

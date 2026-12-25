@@ -68,6 +68,8 @@ export interface RunLoopHost {
   /** Busy indicator: true while a turn is in flight. */
   setBusy?(busy: boolean): void;
   onToolStart?(e: { callId: string; name: string; input: Record<string, unknown> }): void;
+  /** Short live output of a running tool. */
+  onToolProgress?(e: { callId: string; text: string }): void;
   onToolEnd?(e: { callId: string; output: ToolOutput; isError: boolean; durationMs: number }): void;
   onPermissionRequest?(req: PermissionRequest): void;
   /** The pending (Ctrl+X Enter) queue changed. */
@@ -253,6 +255,11 @@ export class TuiRunLoop {
     if (this.busy) this.host.toast?.('interrupted', 'info');
   }
 
+  /** Whether the user interrupted the last turn. */
+  get wasInterrupted(): boolean {
+    return this.interrupted;
+  }
+
   /** Detach from the bus. Idempotent. */
   dispose(): void {
     if (this.disposed) return;
@@ -372,6 +379,15 @@ export class TuiRunLoop {
       bus.on('tool.start', (e) => {
         if (!mine(e.sessionId)) return;
         this.host.onToolStart?.({ callId: e.callId, name: e.name, input: e.input });
+      }),
+    );
+
+    this.unsubscribers.push(
+      bus.on('tool.progress', (e) => {
+        if (mine(e.sessionId)) this.host.onToolProgress?.({ callId: e.callId, text: e.text });
+      }),
+      bus.on('loop.notice', (e) => {
+        if (mine(e.sessionId)) this.host.toast?.(e.text, 'info');
       }),
     );
 

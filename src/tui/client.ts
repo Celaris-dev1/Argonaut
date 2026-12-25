@@ -10,7 +10,6 @@
  * turn settles any prompt it is waiting on as a rejection.
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type {
   EffortLevel,
@@ -24,13 +23,23 @@ import type {
 } from '../core/types.ts';
 import type { LoadedConfig } from '../config/loader.ts';
 import { loadConfig } from '../config/loader.ts';
+import type { McpServerConfig } from '../config/schema.ts';
+import { McpManager } from '../mcp/manager.ts';
+import type { McpStatus } from '../mcp/manager.ts';
+import { TodoState } from '../tools/todo.ts';
+import type { TodoBackend, TodoItem } from '../tools/todo.ts';
+import { streamWithFallback } from '../providers/fallback.ts';
+import { buildContext } from '../core/context.ts';
+import { generateTitle } from '../core/title.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { EventBus } from '../core/event-bus.ts';
 import { SteeringQueue } from '../core/steering.ts';
 import { TurnBudget } from '../core/budget.ts';
 import { AgentRegistry } from '../core/agents.ts';
+import type { ResolvedAgent } from '../core/agents.ts';
 import { loadInstructions } from '../core/instructions.ts';
 import { loadSkills } from '../core/skills.ts';
+import type { Skill } from '../core/skills.ts';
 import { runLoop } from '../core/loop.ts';
 import { SnapshotStore } from '../core/snapshot.ts';
 import { UndoStack } from '../core/undo.ts';
@@ -39,6 +48,9 @@ import type {
   QuestionRequest as ToolQuestionRequest,
 } from '../tools/interface.ts';
 import type { UndoCheckpoint, UndoSessionSource } from '../core/undo.ts';
+import { approxTokens, clearOldOutputs, liveMessages } from '../core/transcript.ts';
+import { planStore } from '../tools/plan.ts';
+import { toolOutputDir } from '../tools/output-dir.ts';
 import { compactNow } from '../core/compaction.ts';
 import { PermissionEngine } from '../permissions/engine.ts';
 import type { PermissionReply, PermissionRequest } from '../permissions/engine.ts';
@@ -55,6 +67,7 @@ import { Db } from '../storage/db.ts';
 import { SessionStore } from '../storage/sessions.ts';
 import { exportSession } from '../storage/session-ops.ts';
 import { ensureDirs, resolvePaths } from '../lib/paths.ts';
+import { gitBranch } from '../lib/git.ts';
 import { newId } from '../lib/id.ts';
 import { walkSorted } from '../lib/walk.ts';
 import { fuzzyFilter } from './input/mentions.ts';
@@ -110,6 +123,15 @@ export interface TuiClient {
   answerQuestion(callId: string, answer: QuestionAnswer): void;
   readFile(p: string): Promise<string>;
   listFiles(q: string, limit?: number): Promise<string[]>;
+  /** Answer a side question; neither it nor the answer is stored. */
+  btw(question: string): Promise<string>;
+  tasks(): Promise<TodoItem[]>;
+  agentList(): ResolvedAgent[];
+  skillList(): Promise<Skill[]>;
+  mcpStatus(): McpStatus[];
+  dispose(): void;
+  /** Why the last turn ended (see `LoopResult.stopReason`). */
+  lastStopReason?: string;
   /** The active session's messages as the conversation currently reads them. */
   activeMessages(): Promise<Message[]>;
   bus: EventBus;
@@ -123,10 +145,13 @@ export interface LocalClientOptions {
   continueLast?: boolean;
   /** Environment for paths, config and keychain. Defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
+  /** MCP servers for this client only, besides the configured ones. */
+  mcpServers?: Record<string, McpServerConfig>;
 }
 
+const BTW_MAX_TOKENS = 4_000;
+const BTW_TIMEOUT_MS = 120_000;
 const DEFAULT_CONTEXT_TOKENS = 128_000;
-const CHARS_PER_TOKEN = 4;
 
 /**
  * One undo or rewind, kept so /redo can reverse it. `removed` are the messages
@@ -148,6 +173,8 @@ class LocalClient implements TuiClient {
   readonly registry = registry;
 
   private active: string | undefined;
+  /** MCP servers whose failure the user has been told about. */
+  private readonly reportedServers = new Set<string>();
   private readonly runs = new Map<string, SteeringQueue>();
   private readonly queues = new Map<string, string[]>();
   private readonly undoStacks = new Map<string, UndoStack>();
@@ -166,6 +193,8 @@ class LocalClient implements TuiClient {
   private readonly agents: AgentRegistry;
   private current: { model: string; agent: string; mode: PermissionMode; effort?: EffortLevel };
 
+  lastStopReason: string | undefined;
+
   /** Signed-in Argo plan name, set at startup when known. */
   plan: string | undefined;
 
@@ -175,9 +204,12 @@ class LocalClient implements TuiClient {
     private readonly cwd: string,
     dataDir: string,
     private readonly configDir?: string,
+    private readonly mcp: McpManager = new McpManager(undefined, cwd),
   ) {
     this.tools = createBuiltinTools();
     this.permissions = new PermissionEngine(config as ConstructorParameters<typeof PermissionEngine>[0], cwd);
+    this.permissions.readDirs = [toolOutputDir()];
+    if (configDir !== undefined) this.permissions.trustDir = configDir;
     this.snapshot = new SnapshotStore(dataDir, cwd);
     this.agents = new AgentRegistry(config, cwd);
     this.current = {
@@ -290,6 +322,7 @@ class LocalClient implements TuiClient {
       const routed = isAutoModel(picked) ? routeModel(text, { plan: this.plan }) : null;
       const model = routed ? routed.model : picked;
       const chain: ResolvedModel[] = registry.fallbackChain(model, routed ? routed.fallbacks.slice(0, 2) : []);
+      await this.connectTools(sessionId);
       const instructions = await loadInstructions({ cwd: this.cwd, config: this.config });
       const agent = this.agents.resolve(this.current.agent);
       const result = await runLoop({
@@ -309,11 +342,39 @@ class LocalClient implements TuiClient {
         effort: this.current.effort,
         instructions: instructions.text ? [instructions.text] : [],
         skills: await loadSkills(this.cwd).catch(() => []),
-        mode: this.current.mode,
+        mode: () => this.current.mode,
       });
+      this.lastStopReason = result.stopReason;
       await this.addTotals(sessionId, result.usage, result.costUsd ?? 0);
+      if (session.title === '') void this.nameSession(sessionId);
     } finally {
       onSnapshot();
+    }
+  }
+
+  /** Wait for MCP servers that are still starting, and add their tools. */
+  private async connectTools(sessionId: string): Promise<void> {
+    const notice = setTimeout(() => {
+      const waiting = this.mcp.status().filter((s) => s.state === 'connecting').map((s) => s.name);
+      if (waiting.length > 0) this.bus.emit('loop.notice', { sessionId, text: `connecting to MCP: ${waiting.join(', ')}` });
+    }, 1_000);
+    await this.mcp.ready();
+    clearTimeout(notice);
+    this.mcp.addTo(this.tools);
+    for (const s of this.mcp.status()) {
+      if (s.state !== 'failed' || this.reportedServers.has(s.name)) continue;
+      this.reportedServers.add(s.name);
+      this.bus.emit('loop.notice', { sessionId, text: `MCP server ${s.name} is not available: ${s.error ?? 'unknown error'}` });
+    }
+  }
+
+  /** Title a session after its first turn: with `small_model` when one is set, else from the request. */
+  private async nameSession(sessionId: string): Promise<void> {
+    try {
+      const small = this.config.config.small_model;
+      await generateTitle(sessionId, small ? registry.fallbackChain(small, []) : [], this.store);
+    } catch {
+      // The session works without a title.
     }
   }
 
@@ -418,7 +479,55 @@ class LocalClient implements TuiClient {
       cfg: this.config,
       bus: this.bus,
       focus,
+      tools: this.tools.schemas(),
     });
+  }
+
+  /** Answer a question about the conversation without adding anything to it. */
+  async btw(question: string): Promise<string> {
+    const sessionId = this.requireActive();
+    const session = await this.requireSession(sessionId);
+    const model = isAutoModel(this.current.model) ? routeModel(question, { plan: this.plan }).model : this.current.model;
+    const chain = registry.fallbackChain(model || session.model, []);
+    const agent = this.agents.resolve(this.current.agent);
+    const context = await buildContext({
+      session, agent, store: this.store, cfg: this.config, instructions: [], skills: [], cwd: this.cwd, tools: this.tools,
+    });
+    const text = `${question}\n\n(A side question. Answer it in text from what you already know; do not call tools.)`;
+    const messages: Message[] = [
+      ...context.messages,
+      { id: newId('msg_'), sessionId, role: 'user', parts: [{ type: 'text', text }], createdAt: Date.now() },
+    ];
+    let answer = '';
+    const request = {
+      model: chain[0]!.model.id, sessionId, system: context.system, messages, tools: context.tools,
+      maxTokens: Math.min(BTW_MAX_TOKENS, chain[0]!.model.maxOutput || BTW_MAX_TOKENS), signal: AbortSignal.timeout(BTW_TIMEOUT_MS), cacheHints: true,
+    };
+    for await (const delta of streamWithFallback(chain, request, () => undefined)) {
+      if (delta.type === 'text') answer += delta.text ?? '';
+    }
+    return answer.trim() || 'No answer.';
+  }
+
+  tasks(): Promise<TodoItem[]> {
+    return this.active ? new TodoState(this.store as unknown as TodoBackend).get(this.active) : Promise.resolve([]);
+  }
+
+  agentList(): ResolvedAgent[] {
+    return this.agents.list().filter((a) => a.hidden !== true);
+  }
+
+  skillList(): Promise<Skill[]> {
+    return loadSkills(this.cwd).catch(() => []);
+  }
+
+  mcpStatus(): McpStatus[] {
+    return this.mcp.status();
+  }
+
+  /** Disconnect from MCP servers. */
+  dispose(): void {
+    this.mcp.close();
   }
 
   /* ---------------------------------------------------------------- */
@@ -441,6 +550,8 @@ class LocalClient implements TuiClient {
   }
 
   setMode(m: PermissionMode): void {
+    // The user's choice also ends planning the model started itself.
+    if (this.active) planStore.clear(this.active);
     this.current.mode = m;
   }
 
@@ -459,7 +570,7 @@ class LocalClient implements TuiClient {
       sessionCost: totals?.cost ?? 0,
       contextUsedPct: Math.min(100, Math.ceil(((totals?.contextTokens ?? 0) / contextWindow) * 100)),
       tokens: totals?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-      gitBranch: gitBranchOf(this.cwd),
+      gitBranch: gitBranch(this.cwd),
       ...(this.plan !== undefined ? { plan: this.plan } : {}),
     };
   }
@@ -624,7 +735,6 @@ class LocalClient implements TuiClient {
   private async tally(messages: Message[]): Promise<{ cost: number; tokens: Usage; contextTokens: number }> {
     const tokens = emptyUsage();
     let cost = 0;
-    let chars = 0;
     for (const m of messages) {
       if (m.costUsd !== undefined) cost += m.costUsd;
       if (m.usage) {
@@ -634,12 +744,9 @@ class LocalClient implements TuiClient {
         tokens.cacheWrite += m.usage.cacheWrite;
         tokens.reasoning += m.usage.reasoning;
       }
-      for (const p of m.parts) {
-        if (p.type === 'text' || p.type === 'reasoning') chars += p.text.length;
-        if (p.type === 'tool_result') chars += p.output.text.length;
-      }
     }
-    return { cost, tokens, contextTokens: Math.ceil(chars / CHARS_PER_TOKEN) };
+    // What the next request will carry, not everything ever said.
+    return { cost, tokens, contextTokens: approxTokens(clearOldOutputs(liveMessages(messages))) };
   }
 
   private lookupModel(spec: string): ModelInfo | undefined {
@@ -667,17 +774,6 @@ function emptyUsage(): Usage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
 }
 
-/** Branch name from `.git/HEAD`, or '' when not a git checkout. */
-function gitBranchOf(cwd: string): string {
-  try {
-    const head = readFileSync(join(cwd, '.git', 'HEAD'), 'utf8').trim();
-    const match = /^ref: refs\/heads\/(.+)$/.exec(head);
-    return match ? match[1]! : head.slice(0, 8);
-  } catch {
-    return '';
-  }
-}
-
 /**
  * Write `model` into the user settings.json, preserving other keys.
  * A malformed existing file is left untouched (the switch still applies
@@ -703,7 +799,7 @@ export async function persistUserModel(configDir: string, spec: string): Promise
 export async function createLocalClient(opts: LocalClientOptions): Promise<TuiClient> {
   const env = opts.env ?? process.env;
   const cwd = resolve(opts.cwd);
-  const loaded = await loadConfig({ cwd, env });
+  const loaded = await loadConfig({ cwd, env, enforceTrust: true });
   configureProviders(loaded, env);
 
   const paths = resolvePaths(env);
@@ -712,7 +808,8 @@ export async function createLocalClient(opts: LocalClientOptions): Promise<TuiCl
   db.migrate();
   const store = new SessionStore(db);
 
-  const client = new LocalClient(loaded, store, cwd, paths.data, paths.config);
+  const mcp = new McpManager({ ...loaded.config.mcp?.servers, ...opts.mcpServers }, cwd, env).start();
+  const client = new LocalClient(loaded, store, cwd, paths.data, paths.config, mcp);
   const signIn = await loadSignIn(getKeychain(env)).catch(() => null);
   if (signIn?.plan) client.plan = signIn.plan;
   const fallbackModel = await defaultModelSpec(loaded, getKeychain(env), env);

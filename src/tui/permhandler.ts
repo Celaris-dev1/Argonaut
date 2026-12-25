@@ -58,16 +58,6 @@ export interface QuestionAnswer {
   freeText?: string;
 }
 
-/** File-mutating actions auto-approved in `accept-edits` mode. */
-export const WRITE_ACTIONS = new Set(['write', 'edit', 'multiedit', 'patch']);
-
-/** Should this request be auto-approved under the given mode? */
-export function autoApprove(mode: PermissionMode, req: PermissionRequest): boolean {
-  if (mode === 'yolo') return true;
-  if (mode === 'accept-edits') return WRITE_ACTIONS.has(req.action);
-  return false;
-}
-
 /* ------------------------------------------------------------------ */
 /* Built-in fallback dialogs                                           */
 /* ------------------------------------------------------------------ */
@@ -197,8 +187,6 @@ export interface PermissionBridgeOptions {
   bus: EventBus;
   client: ClientLike;
   app: AppLike;
-  /** Current permission mode; defaults to `client.state().mode` or `'ask'`. */
-  getMode?: () => PermissionMode;
   /** Dialog factories (overridable for tests / richer dialogs). */
   permissionDialog?: (req: PermissionRequest, onReply: (r: PermissionReply, feedback?: string) => void) => DialogHandle;
   questionDialog?: (req: QuestionRequest, cb: (a: QuestionAnswer) => void) => DialogHandle;
@@ -226,16 +214,10 @@ export class PermissionBridge {
   private active: DialogHandle | null = null;
   private activeCallId: string | null = null;
   private unsubs: Array<() => void> = [];
-  private readonly getMode: () => PermissionMode;
   private readonly makePermissionDialog: NonNullable<PermissionBridgeOptions['permissionDialog']>;
   private readonly makeQuestionDialog: NonNullable<PermissionBridgeOptions['questionDialog']>;
 
   constructor(private readonly opts: PermissionBridgeOptions) {
-    this.getMode =
-      opts.getMode ??
-      (opts.client.state
-        ? () => opts.client.state!().mode
-        : (): PermissionMode => 'ask');
     this.makePermissionDialog =
       opts.permissionDialog ??
       ((req, onReply) => new SimplePermissionDialog(req, onReply));
@@ -288,16 +270,11 @@ export class PermissionBridge {
   }
 
   /**
-   * Handle one permission request: auto-approve when the mode allows it,
-   * otherwise queue it behind whatever is already on screen.
+   * Queue one permission request behind whatever is already on screen. The engine has
+   * applied the mode by now, so a request that gets here needs the user even in
+   * accept-edits or yolo: it is for a protected path, or a rule says to ask.
    */
   handlePermissionRequest(req: PermissionRequest): void {
-    const mode = this.getMode();
-    if (autoApprove(mode, req)) {
-      this.opts.client.replyPermission(req.id, 'once');
-      this.opts.app.toast?.(`auto-approved ${req.action} (${mode})`, 'info');
-      return;
-    }
     this.queue.push({ kind: 'permission', req });
     this.pump();
   }

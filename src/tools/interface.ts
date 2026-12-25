@@ -12,7 +12,9 @@
  */
 
 import { ArgoError, Codes } from '../core/errors';
-import type { ToolOutput } from '../core/types';
+import type { PermissionMode, ToolOutput, Usage } from '../core/types';
+import type { Skill } from '../core/skills';
+import type { Prompter } from '../permissions/prompt';
 import type { ToolSchema } from '../providers/interface';
 import type { LoadedConfig } from '../config/loader';
 import type { EventBus } from '../core/event-bus';
@@ -63,7 +65,26 @@ export interface ToolCtx {
   askUser?(q: QuestionRequest): Promise<QuestionAnswer>;
   snapshot: SnapshotLike;
   sessions: SessionStore;
+  /** Short text shown to the user while the tool runs. */
   emitProgress?(text: string): void;
+  /** The session's permission mode, which may differ from the configured one. */
+  mode?: PermissionMode;
+  /** Asks the user about a permission. Subagents use it to ask on the parent's behalf. */
+  prompter?: Prompter;
+  skills?: Skill[];
+  /** The session's tools, MCP ones included, for a subagent to share. */
+  tools?: ToolRegistry;
+  /**
+   * Hand over work that outlives the call. The session's turn does not end before it
+   * settles, and the model is given the text it resolves to.
+   */
+  background?(work: Promise<string>): void;
+  /** Find tools that were left out of the prompt, and offer the matches from now on. */
+  findTools?(query: string): string;
+  /** Count model use a tool caused, such as a subagent's, toward this session. */
+  charge?(usage: Usage, costUsd: number): void;
+  /** Spending left for this session, when it is limited. */
+  budgetLeftUsd?: number;
 }
 
 export interface Tool<In = any> {
@@ -72,6 +93,8 @@ export interface Tool<In = any> {
   schema: Record<string, unknown>;
   isReadOnly?: boolean;
   concurrencySafe?: boolean;
+  /** May be left out of the prompt, to be found with `find_tools`, when there are many. */
+  deferrable?: boolean;
   execute(input: In, ctx: ToolCtx): Promise<ToolOutput>;
 }
 

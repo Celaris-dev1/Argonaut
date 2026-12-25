@@ -30,6 +30,9 @@ function byCheck(checks: Array<{ check: string; ok: boolean; detail?: string }>,
 }
 
 const ENV_KEYS = [
+  // A ripgrep installed on this machine must not count.
+  'PATH',
+  'HOME',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'GEMINI_API_KEY',

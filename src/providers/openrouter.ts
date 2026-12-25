@@ -6,6 +6,8 @@
  * testable: every network call flows through the injected `HttpClient`, and
  * the bundled catalog is read from `providers/models.ts`.
  */
+import { liftToolImages } from './tool-images.ts';
+import { readDelta, thoughtsFor } from './thoughts.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { BUNDLED_MODELS } from './models.ts';
 import type { Message, ModelInfo, Part, Usage } from '../core/types.ts';
@@ -256,7 +258,7 @@ function partToContent(part: Part): ChatContentPart | null {
  * `role: 'tool'` message per result keyed by `tool_call_id`. Reasoning parts
  * are dropped (not replayable in chat mode).
  */
-function buildChatMessages(messages: Message[]): ChatMessage[] {
+function buildChatMessages(messages: Message[], thinker: string): ChatMessage[] {
   const out: ChatMessage[] = [];
 
   for (const message of messages) {
@@ -308,6 +310,7 @@ function buildChatMessages(messages: Message[]): ChatMessage[] {
         content: plainText.length > 0 ? plainText : null,
       };
       if (toolCalls.length > 0) entry.tool_calls = toolCalls;
+      Object.assign(entry, thoughtsFor(message, thinker, plainText));
       if (entry.content !== null || entry.tool_calls) out.push(entry);
       continue;
     }
@@ -467,12 +470,17 @@ export class OpenRouterProvider implements Provider {
     return Math.ceil(chars / 4);
   }
 
+  private canSee(model: string): boolean {
+    const known = this.catalog ?? applyCustomModels(mergeWithCatalog([]), this.customModels);
+    return known.some((m) => m.id === model && m.capabilities.vision);
+  }
+
   private buildBody(req: PromptRequest): Record<string, unknown> {
     const messages: ChatMessage[] = [];
     if (req.system.length > 0) {
       messages.push({ role: 'system', content: req.system.join('\n\n') });
     }
-    messages.push(...buildChatMessages(req.messages));
+    messages.push(...buildChatMessages(liftToolImages(req.messages, this.canSee(req.model)), `${this.id}/${req.model}`));
 
     const body: Record<string, unknown> = {
       model: req.model,
@@ -551,12 +559,9 @@ export class OpenRouterProvider implements Provider {
         const choice = chunk.choices?.[0];
         if (choice) {
           const delta = choice.delta ?? {};
-          if (delta.reasoning || delta.reasoning_content) {
-            yield { type: 'reasoning', text: delta.reasoning ?? delta.reasoning_content ?? '' };
-          }
-          if (typeof delta.content === 'string' && delta.content.length > 0) {
-            yield { type: 'text', text: delta.content };
-          }
+          const { thoughts, text } = readDelta(delta);
+          if (thoughts) yield { type: 'reasoning', ...thoughts };
+          if (text) yield { type: 'text', text };
           if (Array.isArray(delta.tool_calls)) {
             for (const tc of delta.tool_calls) {
               const idx = num(tc.index, 0);

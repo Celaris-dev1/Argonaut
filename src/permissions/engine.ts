@@ -20,8 +20,11 @@
  * auto-allowed for write actions. Reading, listing and searching inside the
  * opened folder is allowed by default, except for files that look like secrets.
  */
+import { toSlashes } from '../lib/paths.ts';
 import type { PermissionMode } from '../core/types';
 import { ArgoError, Codes } from '../core/errors';
+import { vouchFor } from '../config/trust';
+import { isReadOnlyShell } from './readonly-shell';
 import { isExternalPath, isFreelyReadable, isProtectedPath, isSecretPath } from './protected';
 
 export { isProtectedPath };
@@ -67,8 +70,16 @@ export interface PermissionDecision {
 
 // ---- Glob matching (gitignore-flavored) ----
 
-const HOME =
-  (typeof process !== 'undefined' && (process.env.HOME || process.env.USERPROFILE)) || '~';
+const WINDOWS = process.platform === 'win32';
+/** Windows file names ignore case, so a rule for `Secrets/` must cover `secrets/` too. */
+const PATH_FLAGS = WINDOWS ? 'i' : '';
+
+/** Absolute, in the forward-slash form: `/x`, or `C:/x` on Windows. */
+function isAbsolutePath(p: string): boolean {
+  return p.startsWith('/') || (WINDOWS && /^[A-Za-z]:\//.test(p));
+}
+
+const HOME = toSlashes(process.env.HOME || process.env.USERPROFILE || '~');
 
 /** Expand `~/` to the user's home directory. */
 function expandHome(p: string): string {
@@ -115,7 +126,7 @@ function globBody(glob: string): string {
 }
 
 function globToRegex(glob: string): RegExp {
-  return new RegExp('^' + globBody(glob) + '$');
+  return new RegExp('^' + globBody(glob) + '$', PATH_FLAGS);
 }
 
 /** Wildcard match for non-path targets: `*` crosses anything, `?` one char. */
@@ -135,8 +146,10 @@ function wildcardMatch(pattern: string, target: string): boolean {
  * trailing `/` (dir prefix). `base` is the project dir used to resolve `./`
  * and bare relative patterns.
  */
-export function matchGlobPattern(pattern: string, absPath: string, base: string): boolean {
-  let pat = pattern;
+export function matchGlobPattern(pattern: string, target: string, project: string): boolean {
+  const absPath = toSlashes(target);
+  const base = toSlashes(project);
+  let pat = toSlashes(pattern);
   let dirOnly = false;
   if (pat.endsWith('/')) {
     dirOnly = true;
@@ -150,8 +163,8 @@ export function matchGlobPattern(pattern: string, absPath: string, base: string)
     anchored = pat.slice(1); // '//' anchor → absolute path; keep single leading '/'
   } else if (pat.startsWith('./')) {
     anchored = joinPath(base, pat.slice(2));
-  } else if (pat.startsWith('/')) {
-    // Single leading slash: filesystem-absolute (buildPattern emits this form
+  } else if (isAbsolutePath(pat)) {
+    // Single leading slash (or a drive on Windows): filesystem-absolute (buildPattern emits this form
     // for targets outside the project). `./` is the project-relative anchor.
     anchored = pat;
   } else {
@@ -162,20 +175,24 @@ export function matchGlobPattern(pattern: string, absPath: string, base: string)
       const rx = globToRegex(pat);
       if (rx.test(rel)) return true;
       // directory-prefix semantics for dirOnly patterns
-      if (dirOnly && rel.startsWith(pat + '/')) return true;
+      if (dirOnly && startsWithPath(rel, pat + '/')) return true;
     }
     // also allow matching at any depth (gitignore semantics)
-    const rxAny = new RegExp('^(?:[^/]*/)*' + globBody(pat) + '$');
-    return rxAny.test(absPath) || (dirOnly && absPath.includes('/' + pat + '/'));
+    const rxAny = new RegExp('^(?:[^/]*/)*' + globBody(pat) + (dirOnly ? '(?:/.*)?$' : '$'), PATH_FLAGS);
+    return rxAny.test(absPath);
   }
 
   const rx = globToRegex(anchored + (dirOnly ? '/**' : ''));
   if (rx.test(absPath)) return true;
   if (dirOnly) {
     // pattern names a directory: match anything inside it
-    return absPath.startsWith(anchored + '/');
+    return startsWithPath(absPath, anchored + '/');
   }
   return false;
+}
+
+function startsWithPath(path: string, prefix: string): boolean {
+  return WINDOWS ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix);
 }
 
 function joinPath(base: string, rel: string): string {
@@ -185,16 +202,18 @@ function joinPath(base: string, rel: string): string {
 
 function relativePath(base: string, abs: string): string | null {
   const b = base.replace(/\/+$/, '');
-  if (abs === b) return '';
-  if (abs.startsWith(b + '/')) return abs.slice(b.length + 1);
+  if (abs.length === b.length && startsWithPath(abs, b)) return '';
+  if (startsWithPath(abs, b + '/')) return abs.slice(b.length + 1);
   return null;
 }
 
 /** Normalize a file target to an absolute path for matching. */
 function toAbs(target: string, cwd: string): string {
-  const t = expandHome(target);
-  if (t.startsWith('/')) return t;
-  return joinPath(cwd, t);
+  let t = expandHome(toSlashes(target));
+  // Git's bash writes `C:/x` as `/c/x`.
+  if (WINDOWS) t = t.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`);
+  if (isAbsolutePath(t)) return t;
+  return joinPath(toSlashes(cwd), t);
 }
 
 // ---- Structured (non-file) pattern matching ----
@@ -247,6 +266,16 @@ const READ_TOOLS = new Set(['read', 'glob', 'grep', 'webfetch', 'todo', 'questio
 /** Tools that only look at files. */
 const LOOK_ACTIONS = new Set(['read', 'glob', 'grep']);
 
+/** Tools that only affect the session itself. */
+const SESSION_TOOLS = new Set([
+  'question', 'todo', 'skill', 'plan_enter', 'task_output', 'task_stop', 'subagent', 'send_message', 'structured_output', 'find_tools',
+]);
+
+const WEB_TOOLS = new Set(['webfetch', 'websearch']);
+
+/** Programs whose "always allow" covers one exact command. */
+const EXACT_ONLY = new Set(['rm', 'sudo', 'su', 'doas', 'chmod', 'chown', 'dd', 'mv', 'curl', 'wget', 'ssh', 'sh', 'bash', 'zsh', 'xargs', 'kill', 'pkill', 'killall']);
+
 const RANK = { deny: 3, ask: 2, allow: 1 } as const;
 
 // ---- Engine ----
@@ -258,7 +287,7 @@ export class PermissionEngine {
   private projectConfigPath: string;
 
   constructor(cfg: LoadedConfigLike, cwd: string) {
-    this.cwd = cwd.replace(/\/+$/, '') || '/';
+    this.cwd = toSlashes(cwd).replace(/\/+$/, '') || '/';
     // Copy so `recordAlways` never mutates the caller's config object.
     this.rules = [...(cfg.config.permissions?.rules ?? [])];
     this.managedDenies = [...(cfg.config.permissions?.managed_denies ?? [])];
@@ -271,7 +300,7 @@ export class PermissionEngine {
   check(
     action: string,
     target: string,
-    ctx: { mode: PermissionMode; toolName: string },
+    ctx: { mode: PermissionMode; toolName: string; agentRules?: PermissionRule[] },
   ): PermissionDecision {
     // 1. managed_denies always win — cannot be overridden by anything.
     for (const rule of this.managedDenies) {
@@ -283,8 +312,12 @@ export class PermissionEngine {
 
     // 2. Explicit rules. Negated (`!`) rules override plain rules; within each
     //    group the strongest effect wins (deny > ask > allow).
-    const best = this.bestRule(action, target);
+    const best = this.bestRule(action, target, ctx.agentRules);
     if (best) {
+      // Plan mode changes no files, whatever the rules allow at other times.
+      if (best.effect === 'allow' && ctx.mode === 'plan' && WRITE_ACTIONS.has(action) && action !== 'shell') {
+        return { effect: 'deny' };
+      }
       if (best.effect === 'allow' && this.isPathAction(action)) {
         const abs = toAbs(target, this.cwd);
         const base = abs.split('/').pop() ?? '';
@@ -308,10 +341,10 @@ export class PermissionEngine {
    * Resolve the winning explicit rule for a target. Negated rules take
    * precedence over plain rules; ties are broken by effect strength.
    */
-  private bestRule(action: string, target: string): PermissionDecision | undefined {
+  private bestRule(action: string, target: string, agentRules: PermissionRule[] = []): PermissionDecision | undefined {
     let plain: PermissionDecision | undefined;
     let negated: PermissionDecision | undefined;
-    for (const rule of this.rules) {
+    for (const rule of [...this.rules, ...agentRules]) {
       if (!this.ruleMatches(rule, action, target)) continue;
       const cand: PermissionDecision = { effect: rule.effect, matchedRule: rule };
       if (rule.pattern.startsWith('!')) {
@@ -346,9 +379,9 @@ export class PermissionEngine {
   private defaultDecision(
     action: string,
     target: string,
-    ctx: { mode: PermissionMode; toolName: string },
+    ctx: { mode: PermissionMode; toolName: string; agentRules?: PermissionRule[] },
   ): PermissionDecision {
-    if (this.canLook(action, target)) return { effect: 'allow' };
+    if (this.canLook(action, target, ctx.agentRules)) return { effect: 'allow' };
 
     // .env* files always default to ask for file actions.
     if (this.isPathAction(action)) {
@@ -382,21 +415,29 @@ export class PermissionEngine {
       return { effect: 'ask' };
     }
 
-    // Non-file actions. Asking the user has no effect of its own, so it never prompts.
-    if (ctx.toolName === 'question') return { effect: 'allow' };
+    // Non-file actions. These have no effect outside the session, so they never prompt;
+    // a subagent's own calls are checked one by one.
+    if (SESSION_TOOLS.has(ctx.toolName)) return { effect: 'allow' };
     if (ctx.mode === 'yolo') return { effect: 'allow' };
-    if (ctx.mode === 'plan') return { effect: 'deny' };
+    // Looking things up is part of planning, but what an outside service does is for the user to judge.
+    if (ctx.mode === 'plan') return { effect: WEB_TOOLS.has(ctx.toolName) || ctx.toolName.startsWith('mcp__') ? 'ask' : 'deny' };
     return { effect: 'ask' };
   }
 
+  /** Whether a command line only looks at things this session may read without asking. */
+  isLookingCommand(command: string, agentRules: PermissionRule[] = []): boolean {
+    // `cat` and `grep` may look at the same files, so the same rules hold them back.
+    return this.canLook('grep', '.', agentRules) && isReadOnlyShell(command, (path) => this.canLook('grep', path, agentRules));
+  }
+
   /** Looking at files in the opened folder needs no question, unless they look like secrets. */
-  private canLook(action: string, target: string): boolean {
+  private canLook(action: string, target: string, agentRules: PermissionRule[] = []): boolean {
     if (!LOOK_ACTIONS.has(action)) return false;
     // A search can show what a file says, so it must not get around a rule that limits reading.
     const limitsReading = (r: PermissionRule): boolean =>
       r.effect !== 'allow' && (r.action === '*' || r.action.startsWith('read'));
-    if (action !== 'read' && [...this.managedDenies, ...this.rules].some(limitsReading)) return false;
-    return isFreelyReadable(target, this.cwd, this.addDirs);
+    if (action !== 'read' && [...this.managedDenies, ...this.rules, ...agentRules].some(limitsReading)) return false;
+    return isFreelyReadable(target, this.cwd, [...this.addDirs, ...this.readDirs]);
   }
 
   /** External-directory policy from config; settable for tests/wiring. */
@@ -404,6 +445,12 @@ export class PermissionEngine {
 
   /** Extra directories treated as inside the project (`--add-dir`). */
   addDirs: string[] = [];
+
+  /** Directories outside the project that may be read, not written: saved tool output. */
+  readDirs: string[] = [];
+
+  /** User config directory. Set to keep rules the user approves trusted in later sessions. */
+  trustDir: string | null = null;
 
   /**
    * Persist a proposed rule to the project config file
@@ -421,6 +468,7 @@ export class PermissionEngine {
       doc = {};
     }
     if (typeof doc !== 'object' || doc === null) doc = {};
+    const before = structuredClone(doc);
     doc.permissions ??= {};
     doc.permissions.rules ??= [];
     // de-duplicate identical rules
@@ -429,6 +477,7 @@ export class PermissionEngine {
       doc.permissions.rules.push(rule);
     }
     await Bun.write(this.projectConfigPath, JSON.stringify(doc, null, 2) + '\n');
+    if (this.trustDir !== null) await vouchFor(this.trustDir, this.projectConfigPath, before, doc);
     // keep in-memory view consistent for the rest of the session
     if (!this.rules.some((r) => key(r) === key(rule))) this.rules.push(rule);
   }
@@ -531,13 +580,15 @@ function stripTrailingCommas(text: string): string {
 
 export function buildPattern(action: string, target: unknown, base?: string): string {
   const t = typeof target === 'string' ? target : String(target ?? '');
-  const cwd = base ?? (typeof process !== 'undefined' ? process.cwd() : '/');
+  const cwd = toSlashes(base ?? process.cwd());
 
   switch (action) {
     case 'shell': {
       const collapsed = t.replace(/\s+/g, ' ').trim();
       // Propose a prefix pattern: first two tokens + ` *`
       const tokens = collapsed.split(' ');
+      // A prefix is only as narrow as its second word: `rm -rf *` or `sudo x *` would allow far too much.
+      if (tokens.length > 1 && (tokens[1]!.startsWith('-') || EXACT_ONLY.has(tokens[0]!))) return `shell(${collapsed})`;
       const prefix = tokens.slice(0, 2).join(' ');
       return `shell(${prefix} *)`;
     }
@@ -575,6 +626,8 @@ export function buildPattern(action: string, target: unknown, base?: string): st
       return abs;
     }
     default:
+      // An MCP tool is allowed as a whole; its arguments rarely repeat.
+      if (action.startsWith('mcp__')) return '*';
       return `${action}(${t})`;
   }
 }

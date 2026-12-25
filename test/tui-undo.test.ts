@@ -4,13 +4,14 @@
  * virtual terminal with the fake provider.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { openTui } from '../src/tui/main.ts';
 import { VirtualTerm } from '../src/tui/term/virtual.ts';
 import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PROVIDER_ID = 'tuiundo';
 const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');
@@ -27,7 +28,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await rm(root, { recursive: true, force: true });
+  await removeDir(root);
 });
 
 async function waitFor(check: () => boolean | Promise<boolean>, what: string, ms = 5000): Promise<void> {
@@ -60,7 +61,9 @@ describe('TUI /undo and /redo', () => {
     });
 
     const mathFile = join(project, 'src/math.ts');
-    const isApplied = async (): Promise<boolean> => (await readFile(mathFile, 'utf8')).includes('a + b');
+    // Git removes a file before it writes the restored one, so a read can fall in between.
+    const readMath = (): Promise<string> => readFile(mathFile, 'utf8').catch(() => '');
+    const isApplied = async (): Promise<boolean> => (await readMath()).includes('a + b');
     const original = await readFile(mathFile, 'utf8');
 
     await waitFor(() => term.text().trim().length > 0, 'first frame');
@@ -82,7 +85,7 @@ describe('TUI /undo and /redo', () => {
 
     term.feedText('/undo');
     term.feedKey('enter');
-    await waitFor(async () => (await readFile(mathFile, 'utf8')) === original, 'undo restores the file');
+    await waitFor(async () => (await readMath()) === original, 'undo restores the file');
     await waitFor(() => !term.text().includes('fix the bug in src/math.ts'), 'undo removes the prompt from the screen');
     expect(term.text()).not.toContain('Fixed add()');
 

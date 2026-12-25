@@ -23,6 +23,8 @@
  * The adapter is offline-testable: all I/O flows through the injected
  * `HttpClient`, so tests feed canned SSE frames.
  */
+import { liftToolImages } from './tool-images.ts';
+import { acceptsThoughts, readDelta, refusesThoughts, thoughtsFor } from './thoughts.ts';
 import { ArgoError, Codes } from '../core/errors.ts';
 import { mapEffort } from '../core/effort.ts';
 import { lookup } from './models.ts';
@@ -62,7 +64,7 @@ interface ChatToolCallDelta {
 
 interface ChatDelta {
   role?: string;
-  content?: string | null;
+  content?: string | Array<Record<string, unknown>> | null;
   reasoning?: string | null;
   reasoning_content?: string | null;
   tool_calls?: ChatToolCallDelta[];
@@ -259,9 +261,9 @@ function partToChatContent(part: Part): ChatContentPart | null {
  *
  * Tool calls and their results are split into the OpenAI shape: an assistant
  * message carrying `tool_calls`, followed by one `role: 'tool'` message per
- * result. Reasoning parts are dropped (they are not replayable in chat mode).
+ * result. Thinking goes back to `thinker`, the model it came from.
  */
-function buildChatMessages(messages: Message[]): ChatMessage[] {
+function buildChatMessages(messages: Message[], thinker?: string): ChatMessage[] {
   const out: ChatMessage[] = [];
 
   for (const message of messages) {
@@ -317,6 +319,7 @@ function buildChatMessages(messages: Message[]): ChatMessage[] {
         content: plainText.length > 0 ? plainText : null,
       };
       if (toolCalls.length > 0) entry.tool_calls = toolCalls;
+      if (thinker !== undefined) Object.assign(entry, thoughtsFor(message, thinker, plainText));
       if (entry.content !== null || entry.tool_calls) out.push(entry);
       continue;
     }
@@ -493,7 +496,10 @@ class OpenAIProvider implements Provider {
     const model = lookup(this.id, req.model);
     const body: Record<string, unknown> = {
       model: req.model,
-      messages: buildChatMessages(req.messages),
+      messages: buildChatMessages(
+        liftToolImages(req.messages, model?.capabilities.vision === true),
+        acceptsThoughts(`${this.id}/${req.model}`) ? `${this.id}/${req.model}` : undefined,
+      ),
       stream: true,
       stream_options: { include_usage: true },
     };
@@ -530,7 +536,7 @@ class OpenAIProvider implements Provider {
 
   buildResponsesBody(req: PromptRequest): Record<string, unknown> {
     const model = lookup(this.id, req.model);
-    const { instructions, input } = buildResponsesInput(req.messages);
+    const { instructions, input } = buildResponsesInput(liftToolImages(req.messages, model?.capabilities.vision === true));
     const allInstructions = [...req.system, ...instructions];
 
     const body: Record<string, unknown> = {
@@ -622,6 +628,7 @@ class OpenAIProvider implements Provider {
     const decoder = new TextDecoder();
     let buffer = '';
     let sawTerminal = false;
+    let started = false;
     const state: ChatStreamState = { calls: new Map(), finishReason: undefined };
 
     try {
@@ -653,6 +660,7 @@ class OpenAIProvider implements Provider {
 
           for (const delta of deltas) {
             if (delta.type === 'done' || delta.type === 'error') sawTerminal = true;
+            started = true;
             yield delta;
             // An error delta is terminal: stop consuming the stream.
             if (delta.type === 'error') return;
@@ -662,6 +670,10 @@ class OpenAIProvider implements Provider {
     } catch (err) {
       if (req.signal.aborted) {
         yield { type: 'error', error: 'aborted', finishReason: 'error' };
+        return;
+      }
+      if (mode === 'chat' && !started && refusesThoughts(`${this.id}/${req.model}`, err)) {
+        yield* this.stream(req);
         return;
       }
       if (err instanceof ArgoError) {
@@ -719,14 +731,9 @@ class OpenAIProvider implements Provider {
     if (choice) {
       const delta = choice.delta ?? choice.message ?? {};
 
-      const reasoning = delta.reasoning ?? delta.reasoning_content;
-      if (typeof reasoning === 'string' && reasoning.length > 0) {
-        out.push({ type: 'reasoning', text: reasoning });
-      }
-
-      if (typeof delta.content === 'string' && delta.content.length > 0) {
-        out.push({ type: 'text', text: delta.content });
-      }
+      const { thoughts, text } = readDelta(delta);
+      if (thoughts) out.push({ type: 'reasoning', ...thoughts });
+      if (text) out.push({ type: 'text', text });
 
       if (Array.isArray(delta.tool_calls)) {
         for (const tc of delta.tool_calls) {
