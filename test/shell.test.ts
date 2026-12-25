@@ -175,11 +175,10 @@ describe('shell tool metadata', () => {
   test('exposes the contract name and required fields', () => {
     expect(shellTool.name).toBe('shell');
     expect(shellTool.isReadOnly).toBe(false);
-    expect(shellTool.schema.required).toEqual(['command', 'description']);
+    expect(shellTool.schema.required).toEqual(['command']);
     expect(Object.keys(shellTool.schema.properties as Record<string, unknown>).sort()).toEqual([
       'background',
       'command',
-      'description',
       'timeout',
       'workdir',
     ]);
@@ -200,11 +199,9 @@ describe('input validation', () => {
     );
   });
 
-  test('rejects a missing description', async () => {
+  test('needs nothing but a command', async () => {
     const { ctx } = makeCtx({ cwd: dir });
-    await expect(shellTool.execute({ command: 'true' } as any, ctx)).rejects.toThrow(
-      /description/,
-    );
+    expect((await shellTool.execute({ command: 'echo hello' }, ctx)).text).toContain('hello');
   });
 
   test('rejects a non-positive timeout', async () => {
@@ -396,12 +393,12 @@ describe('background execution', () => {
     const { ctx } = makeCtx({ cwd: dir });
     const started = Date.now();
     const out = await shellTool.execute(
-      { command: 'sleep 5', description: 'bg', background: true },
+      { command: 'sleep 5', background: true },
       ctx,
     );
     expect(Date.now() - started).toBeLessThan(2000);
     expect(out.text).toMatch(/job_/);
-    expect(out.text).toContain('bg');
+    expect(out.text).toContain('sleep 5');
   });
 
   test('its output can be read with task_output', async () => {

@@ -261,8 +261,9 @@ const schema: Record<string, unknown> = {
 export const todoTool: Tool<TodoInput> = {
   name: 'todo',
   description:
-    'Maintain the session todo list. Send the complete list every time; pass an empty array to clear it. ' +
-    'Keep exactly one item in_progress while working and mark items completed as soon as they are done.',
+    'A task list the user can follow. Only for long work with several separate parts, not for a single fix or a question. ' +
+    'Never call it on its own: send an update together with the calls of the next part. ' +
+    'Send the complete list every time, with one item in_progress; an empty array clears it.',
   schema,
   isReadOnly: false,
   concurrencySafe: false,

@@ -2,11 +2,11 @@
  * Shell tool — runs a command in bash/zsh/sh (on Windows: Git's bash, or PowerShell without it).
  *
  * Contract (§2):
- *   input:  { command, workdir?, timeout?, background?, description? }
+ *   input:  { command, workdir?, timeout?, background? }
  *   output: ToolOutput { text, spilledToFile? }
  *
  * Behaviour:
- *  - `description` is required (it is what the user sees in the UI).
+ *  - the interface shows the command itself, so the model is not asked to describe it.
  *  - timeout defaults to 2 min, hard-capped at 10 min. Config `shell.*` may
  *    lower either bound but can never raise the hard cap.
  *  - output larger than 50 KiB is saved to a file in the data directory; its start and
@@ -204,21 +204,14 @@ export const shellTool: Tool<ShellInput> = {
         type: 'boolean',
         description: 'Run in the background and return a job id immediately.',
       },
-      description: {
-        type: 'string',
-        description: 'Short human-readable description of what the command does.',
-      },
     },
-    required: ['command', 'description'],
+    required: ['command'],
     additionalProperties: false,
   },
 
   async execute(input: ShellInput, ctx: ToolCtx): Promise<ToolOutput> {
     if (typeof input?.command !== 'string' || input.command.trim() === '') {
       throw new ArgoError(Codes.ToolFailed, 'shell: `command` is required');
-    }
-    if (typeof input.description !== 'string' || input.description.trim() === '') {
-      throw new ArgoError(Codes.ToolFailed, 'shell: `description` is required');
     }
 
     const cwd = resolveWorkdir(input, ctx);
@@ -229,7 +222,7 @@ export const shellTool: Tool<ShellInput> = {
     if (input.background) {
       const jobId = defaultJobRegistry.start(input.command, { cwd });
       return {
-        text: `Started background job ${jobId}: ${input.description}\nRead its output with task_output and stop it with task_stop.`,
+        text: `Started background job ${jobId}: ${input.command}\nRead its output with task_output and stop it with task_stop.`,
       };
     }
 

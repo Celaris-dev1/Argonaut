@@ -167,7 +167,7 @@ async function present(tasks: Task[]): Promise<Set<string>> {
   const names = [...new Set(tasks.flatMap((t) => (t.source ? [t.source] : [])))];
   const found = await Promise.all(names.map(async (name) => {
     const { out } = await run(['find', '/', '-path', '/proc', '-prune', '-o', '-path', `*/${name.replace(/-[^-]+$/, '')}/__init__.py`, '-print'], base, 60);
-    return out.split('\n').some((l) => l.endsWith('/__init__.py')) ? [name] : [];
+    return out.split('\n').some((l) => l.endsWith('/__init__.py') && !l.startsWith(join(tmpdir(), WORK)) && !l.startsWith(HOME)) ? [name] : [];
   }));
   return new Set(found.flat());
 }

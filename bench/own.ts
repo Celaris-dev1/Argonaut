@@ -935,7 +935,9 @@ export const ownTasks: Task[] = [
       await put(c.dir, files);
     },
     async check(c) {
-      if (/customer/i.test(await get(c, 'README.md'))) return fail('README still says customer');
+      // Saying that old files or the provider still use the old name is right.
+      const readme = await get(c, 'README.md');
+      if (!readme.includes('accountId') || /byCustomer|customerId:|a `customerId` and/.test(readme)) return fail('README still describes the old names');
       if (/customer/i.test((await get(c, 'src/store.ts')) + (await get(c, 'src/report.ts')))) return fail('old name left in the code');
       return judge(c, { 'test/judge.test.ts': RENAME_TEST }, ['bun', 'test']);
     },
