@@ -88,6 +88,8 @@ export interface StartOptions {
 
 interface JobRecord extends JobInfo {
   child?: ChildProcess;
+  /** Record how the job ended. Only the first call counts. */
+  end?: (code: number | null, signal: NodeJS.Signals | null) => void;
   timer?: ReturnType<typeof setTimeout>;
   stream?: WriteStream;
   waiters: Array<(info: JobInfo) => void>;
@@ -233,7 +235,7 @@ export class JobRegistry {
       closeStream(() => this.finish(record));
     });
 
-    child.on('close', (code, signal) => {
+    record.end = (code, signal) => {
       if (record.done) return;
       let status: JobStatus;
       if (record.timedOut) status = 'timeout';
@@ -244,7 +246,8 @@ export class JobRegistry {
       record.signal = signal;
       record.status = status;
       closeStream(() => this.finish(record));
-    });
+    };
+    child.on('close', record.end);
 
     const cap = opts.maxDurationMs ?? this.maxDurationMs;
     if (Number.isFinite(cap) && cap > 0) {
@@ -344,6 +347,12 @@ export class JobRegistry {
     const child = record.child;
     if (!child || record.done) return;
     killTree(child, signal);
+    if (process.platform !== 'win32') return;
+    // Windows cannot find what a command left behind once the command is gone, and the output stays
+    // open for as long as that runs. A stopped job must not wait for it.
+    const end = (): void => void setTimeout(() => record.end?.(child.exitCode, child.signalCode), 300);
+    if (child.exitCode !== null || child.signalCode !== null) end();
+    else child.once('exit', end);
   }
 
   private finish(record: JobRecord): void {

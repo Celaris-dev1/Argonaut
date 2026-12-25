@@ -37,7 +37,9 @@ describe('stdio servers', () => {
 
   test('a tool that reports an error fails with its text', async () => {
     const { registry } = await connect({ calc: STDIO });
-    await expect(registry.get('mcp__calc__fail')!.execute({}, ctx)).rejects.toThrow('it broke');
+    // Not `rejects`: on Windows, Bun's waits without letting the server's answer in.
+    const error = await registry.get('mcp__calc__fail')!.execute({}, ctx).catch((e: Error) => e);
+    expect((error as Error).message).toContain('it broke');
   });
 
   test('settings can take values from the environment', async () => {

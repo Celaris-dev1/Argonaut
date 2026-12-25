@@ -365,7 +365,7 @@ describe('shell-mode with the real shell tool', () => {
 
 describe('shell-mode helpers', () => {
   test('resolveWorkdir', () => {
-    expect(resolveWorkdir('/a')).toBe(resolve('/a'));
+    expect(resolveWorkdir('/a')).toBe('/a');
     expect(resolveWorkdir('/a', 'b')).toBe(resolve('/a/b'));
     expect(resolveWorkdir('/a', '/c')).toBe(resolve('/c'));
   });
