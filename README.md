@@ -143,7 +143,7 @@ free models), more models, cloud handoff and priority.
 
 Prebuilt binaries for Linux, macOS and Windows are on the
 [releases page](https://github.com/Celaris-dev1/Argonaut/releases).
-Website: [argoai.top/argonaut](https://argoai.top/argonaut).
+Short link: [argonautcli.com](https://argonautcli.com).
 
 ## See it work
 
@@ -273,4 +273,4 @@ bun test
 
 ---
 
-Built by [Argo](https://argoai.top) · [argoai.top/argonaut](https://argoai.top/argonaut)
+Built by [Argo](https://argoai.top) · [argonautcli.com](https://argonautcli.com)
