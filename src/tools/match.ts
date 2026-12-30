@@ -9,7 +9,8 @@
  *  3. whole lines, ignoring trailing whitespace and typographic look-alikes
  *     (curly quotes, long dashes, non-breaking spaces);
  *  4. whole lines, ignoring indentation, when it differs consistently. The
- *     replacement is then re-indented to fit the file.
+ *     replacement is then re-indented to fit the file;
+ *  5. the same without the line numbers of `read`, when they were copied along.
  *
  * Tolerant levels never guess: the caller still requires a unique match, and lines
  * the model left unchanged keep the file's own bytes.
@@ -151,6 +152,24 @@ function matchLines(content: string, old: string, replacement: string, ignoreInd
   return { needle, replacement: adapted.join(eol), hits: found.map((i) => file.starts[i]!) };
 }
 
+/** The number `read` ("12| ") and `closestText` ("12: ") put before a line. */
+const LINE_NUMBER = /^\s*(\d+)[|:] ?/;
+
+/**
+ * `old` and `replacement` without copied line numbers. Every line after the first must carry
+ * its number, one higher each time; the first may have been copied from after its number.
+ */
+function withoutLineNumbers(old: string, replacement: string): { old: string; replacement: string; first: number } | undefined {
+  const numbers = linesOf(old).lines.map((line) => LINE_NUMBER.exec(line)?.[1]);
+  while (numbers.length > 1 && numbers.at(-1) === undefined && old.endsWith('\n')) numbers.pop();
+  const known = numbers.findIndex((n) => n !== undefined);
+  if (known < 0 || known > 1) return undefined;
+  const first = Number(numbers[known]) - known;
+  if (numbers.some((n, i) => i >= known && Number(n) !== first + i)) return undefined;
+  const strip = (text: string): string => text.split('\n').map((line) => line.replace(LINE_NUMBER, '')).join('\n');
+  return { old: strip(old), replacement: strip(replacement), first };
+}
+
 /**
  * Locate `old` in `content`. With several tolerant matches the `hits` list them all,
  * though only the first is guaranteed to equal `needle`.
@@ -168,7 +187,15 @@ export function locate(content: string, old: string, replacement: string): Locat
     if (hits.length > 0) return { needle, replacement: adapt(replacement), hits };
   }
 
-  return matchLines(content, old, replacement, false) ?? matchLines(content, old, replacement, true);
+  const found = matchLines(content, old, replacement, false) ?? matchLines(content, old, replacement, true);
+  if (found !== undefined) return found;
+
+  const bare = withoutLineNumbers(old, replacement);
+  if (bare === undefined) return undefined;
+  const same = matchLines(content, bare.old, bare.replacement, false) ?? matchLines(content, bare.old, bare.replacement, true);
+  // The numbers must be those of the lines found: then they are not part of the text.
+  const at = linesOf(content).starts[bare.first - 1];
+  return same !== undefined && same.hits.includes(at ?? -1) ? same : undefined;
 }
 
 const MAX_HINT_LINES = 25;

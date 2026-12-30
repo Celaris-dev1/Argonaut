@@ -33,6 +33,19 @@ describe('locate', () => {
     expect(apply('\tif x:\n\t\tgo()\n', '  if x:\n    go()', '  if x:\n    stop()')).toBe('\tif x:\n\t\tstop()\n');
   });
 
+  test('drops line numbers copied from read, also when only the first line lacks one', () => {
+    const file = 'a() {\n  one();\n  two();\n}\n';
+    expect(apply(file, '2|   one();\n3|   two();', '2|   one();\n3|   three();')).toBe('a() {\n  one();\n  three();\n}\n');
+    expect(apply(file, '  one();\n3|   two();\n4| }', '  one();\n3|   three();\n4| }')).toBe('a() {\n  one();\n  three();\n}\n');
+    expect(apply(file, '2:   one();\n3:   two();\n', '  one();\n')).toBe('a() {\n  one();\n}\n');
+  });
+
+  test('keeps numbers that are part of the text or belong to other lines', () => {
+    expect(apply('1| x\n2| y\n', '1| x\n2| y', '1| x\n2| z')).toBe('1| x\n2| z\n');
+    expect(locate('one\ntwo\nthree\n', '7| two\n8| three', '7| two\n8| four')).toBeUndefined();
+    expect(locate('one\ntwo\nthree\n', '2| two\n9| three', '2| two')).toBeUndefined();
+  });
+
   test('refuses inconsistent indentation', () => {
     expect(locate('a:\n    b\n  c\n', 'a:\n  b\n  c', 'a:\n  d')).toBeUndefined();
   });

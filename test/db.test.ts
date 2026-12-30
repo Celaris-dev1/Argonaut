@@ -21,6 +21,24 @@ describe('Db', () => {
     expect(SCHEMA_VERSION).toBe(MIGRATIONS[MIGRATIONS.length - 1]!.version);
   });
 
+  test('several first starts at the same moment all open the database', async () => {
+    const script = join(dir, 'open.ts');
+    await Bun.write(
+      script,
+      `import { Db } from ${JSON.stringify(join(import.meta.dir, '../src/storage/db.ts'))};
+       const db = new Db(process.argv[2]!);
+       db.migrate();
+       db.close();`,
+    );
+    const path = join(dir, 'data', 'test.db');
+    const starts = Array.from({ length: 6 }, () =>
+      Bun.spawn([process.execPath, script, path], { stdout: 'ignore', stderr: 'pipe' }),
+    );
+    const errors = await Promise.all(starts.map((p) => new Response(p.stderr).text()));
+    expect(errors.join('')).toBe('');
+    expect(await Promise.all(starts.map((p) => p.exited))).toEqual([0, 0, 0, 0, 0, 0]);
+  }, 30_000);
+
   test('migrate creates all contract tables and WAL mode', () => {
     const db = new Db(join(dir, 'data', 'test.db'));
     db.migrate();
