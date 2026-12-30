@@ -51,7 +51,7 @@ export const PLANS = {
   free: { together: 1, seconds: 30 * 60 },
   paid: { together: 3, seconds: 2 * 60 * 60 },
 };
-/** BoxLite gives us 30; the rest is for our own tests and for computers still being removed. */
+/** Computers for everyone together. BoxLite gives us 30; the rest can be reserved for one person with `reserve`. */
 export const MAX_BOXES = 25;
 export const MAX_WAITING = 3;
 export const MAX_A_DAY = 30;
@@ -94,20 +94,29 @@ export class Jobs {
     this.w.sql('INSERT INTO settings (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value', name, value);
   }
 
+  /** Give a person computers of their own, outside the shared ones. 0 takes them back. */
+  reserve(uid: string, computers: number): void {
+    this.set(`reserved:${uid}`, String(computers));
+  }
+
+  private reserved(uid: string): number {
+    return Number(this.setting(`reserved:${uid}`) ?? 0);
+  }
+
   /** Throws a message for the person when they cannot start another job now. */
   check(uid: string): void {
     if (this.setting('off') === '1') throw new Refused('Cloud jobs are paused right now. Try again later.');
     const count = (where: string, ...values: number[]): number =>
       this.w.sql(`SELECT COUNT(*) AS n FROM jobs WHERE uid = ? AND ${where}`, uid, ...values)[0]!.n;
     if (count(`state = 'waiting'`) >= MAX_WAITING) throw new Refused(`You already have ${MAX_WAITING} cloud jobs waiting.`);
-    if (count('created > ?', this.w.now() - 86_400_000) >= MAX_A_DAY) throw new Refused(`You can start ${MAX_A_DAY} cloud jobs a day.`);
+    if (this.reserved(uid) === 0 && count('created > ?', this.w.now() - 86_400_000) >= MAX_A_DAY) throw new Refused(`You can start ${MAX_A_DAY} cloud jobs a day.`);
   }
 
   async create(job: NewJob): Promise<JobView> {
     this.check(job.uid);
     this.w.sql(
       `INSERT INTO jobs (id, uid, email, paid, project, prompt, model, languages, state, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)`,
-      job.id, job.uid, job.email, job.paid ? 1 : 0, job.project, job.prompt, job.model, job.languages.join(' '), this.w.now(),
+      job.id, job.uid, job.email, job.paid || this.reserved(job.uid) > 0 ? 1 : 0, job.project, job.prompt, job.model, job.languages.join(' '), this.w.now(),
     );
     await this.pump();
     return this.view(this.row(job.uid, job.id)!);
@@ -200,10 +209,12 @@ export class Jobs {
   private next(): Record<string, any> | undefined {
     if (this.setting('off') === '1') return undefined;
     const running = this.w.sql(`SELECT uid FROM jobs WHERE state IN ${RUNNING}`);
-    if (running.length >= MAX_BOXES) return undefined;
-    return this.w
-      .sql(`SELECT * FROM jobs WHERE state = 'waiting' ORDER BY created`)
-      .find((r) => running.filter((o) => o.uid === r.uid).length < PLANS[r.paid ? 'paid' : 'free'].together);
+    const shared = running.filter((r) => this.reserved(r.uid) === 0).length;
+    return this.w.sql(`SELECT * FROM jobs WHERE state = 'waiting' ORDER BY created`).find((r) => {
+      const own = this.reserved(r.uid);
+      const mine = running.filter((o) => o.uid === r.uid).length;
+      return own > 0 ? mine < own : shared < MAX_BOXES && mine < PLANS[r.paid ? 'paid' : 'free'].together;
+    });
   }
 
   /** False when no computer is to be had now, so the others wait too. */

@@ -88,6 +88,18 @@ describe('cloud jobs', () => {
     expect(waiting.map((j) => j.ahead)).toEqual([0, 1, 2, 3, 4]);
   });
 
+  test('reserved computers are there even when all the shared ones are taken', async () => {
+    const { w, jobs, add } = world();
+    jobs.reserve('own', 5);
+    for (let i = 0; i < MAX_BOXES; i++) await add(`p${i}`);
+    expect((await add('late')).state).toBe('waiting');
+    for (let i = 0; i < 5; i++) expect((await add('own')).state).toBe('working');
+    expect(w.env.SECONDS_LEFT).toBe('7200');
+    expect((await add('own')).state).toBe('waiting');
+    expect(w.up.size).toBe(MAX_BOXES + 5);
+    expect(jobs.list('late')[0]!.state).toBe('waiting');
+  });
+
   test('refuses too many waiting jobs and too many in a day', async () => {
     const { w, jobs, add } = world();
     for (let i = 0; i <= MAX_WAITING; i++) await add('ann');

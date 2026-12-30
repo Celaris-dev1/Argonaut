@@ -92,6 +92,7 @@ export class CloudJobs extends DurableObject {
   finished(id: string, state: 'done' | 'time' | 'failed', files: number, summary: string) { return this.jobs.finished(id, state, files, summary); }
   counts() { return { ...this.jobs.counts(), off: this.jobs.setting('off') === '1', key: !!this.jobs.setting('boxlite') }; }
   set(name: string, value: string) { this.jobs.set(name, value); }
+  reserve(uid: string, computers: number) { this.jobs.reserve(uid, computers); }
   /** A page to enter the BoxLite key once, so that it never passes through a chat. */
   openForm(): string {
     const token = randomHex(24);
@@ -192,6 +193,10 @@ export default {
       if (!env.OPS_KEY || bearer !== env.OPS_KEY) return no('Not found.', 404);
       const act = url.searchParams.get('do');
       if (request.method === 'POST' && (act === 'on' || act === 'off')) await jobs.set('off', act === 'off' ? '1' : '0');
+      if (request.method === 'POST' && act === 'reserve') {
+        const { uid, computers } = (await request.json()) as { uid: string; computers: number };
+        await jobs.reserve(uid, computers);
+      }
       if (request.method === 'POST' && act === 'form') return json({ url: `https://argoai.top${BASE}/key?t=${await jobs.openForm()}` });
       return json(await jobs.counts());
     }
