@@ -42,7 +42,11 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             Linux) sudo apt-get install -y ripgrep ;;
-            macOS) brew install ripgrep ;;
+            # Homebrew has no ready-made copy for Intel Macs and would build it for 15 minutes.
+            macOS)
+              rg=ripgrep-14.1.1-x86_64-apple-darwin
+              curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/$rg.tar.gz" | tar xz -C "$RUNNER_TEMP"
+              echo "$RUNNER_TEMP/$rg" >> "$GITHUB_PATH" ;;
             Windows) choco install ripgrep -y --no-progress ;;
           esac
       - run: bun run test
