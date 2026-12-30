@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { headlessMain, type HeadlessDepsOverride } from '../src/cli/run';
 import { ArgoError, Codes } from '../src/core/errors';
@@ -172,7 +172,7 @@ describe('headlessMain — happy path', () => {
     expect(h.calls.created).toHaveLength(1);
     expect(h.calls.created[0].model).toBe('fake/one');
     expect(h.calls.created[0].agent).toBe('plan');
-    expect(h.calls.created[0].projectDir).toBe('/work');
+    expect(h.calls.created[0].projectDir).toBe(resolve('/work'));
   });
 
   test('passes the prompt through to the loop as a user message', async () => {
@@ -296,7 +296,7 @@ describe('headlessMain — config and flags', () => {
     const h = makeHarness();
     await headlessMain(args({ addDir: ['lib', '/abs/dir'] }), h.deps);
     const cfg = h.calls.runLoop[0].cfg.config;
-    expect(cfg.experimental.addDirs).toEqual(['/work/lib', '/abs/dir']);
+    expect(cfg.experimental.addDirs).toEqual([resolve('/work/lib'), resolve('/abs/dir')]);
   });
 
   test('--mode is forwarded to the prompter and loop', async () => {

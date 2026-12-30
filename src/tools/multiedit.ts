@@ -5,6 +5,7 @@ import * as path from 'node:path';
 
 import { ArgoError, Codes } from '../core/errors.ts';
 import type { Tool, ToolCtx } from './interface.ts';
+import { locate, notFoundHint } from './match.ts';
 import type { ToolOutput } from '../core/types.ts';
 
 /** A single ordered replacement inside a multiedit batch. */
@@ -167,36 +168,6 @@ function displayPath(cwd: string, absPath: string): string {
   return rel.startsWith('..') ? absPath : rel;
 }
 
-/**
- * The `read` tool strips trailing `\r` from displayed lines, so a model working
- * on a CRLF file naturally emits `\n` in `old`. Mirror `edit`: accept the
- * line-ending variant that actually matches the file, and adapt `new` the same
- * way so a replacement never mixes CRLF and LF inside one file.
- */
-function matchVariant(text: string, old: string): string | null {
-  if (countOccurrences(text, old) > 0) return old;
-
-  const fileCrlf = text.includes('\r\n');
-  const oldCrlf = old.includes('\r\n');
-
-  if (fileCrlf && !oldCrlf) {
-    const crlf = old.replace(/\n/g, '\r\n');
-    if (countOccurrences(text, crlf) > 0) return crlf;
-  }
-  if (!fileCrlf && oldCrlf) {
-    const lf = old.replace(/\r\n/g, '\n');
-    if (countOccurrences(text, lf) > 0) return lf;
-  }
-  return null;
-}
-
-/** Rewrite `new` to use the same line endings as the needle we matched. */
-function adaptReplacement(needle: string, old: string, replacement: string): string {
-  if (needle === old) return replacement;
-  if (needle.includes('\r\n')) return replacement.replace(/\r?\n/g, '\r\n');
-  return replacement.replace(/\r\n/g, '\n');
-}
-
 /* -------------------------------------------------------------------------- */
 /* edit application (pure, in memory)                                         */
 /* -------------------------------------------------------------------------- */
@@ -213,13 +184,16 @@ function applyEdits(
     const edit = edits[i]!;
     const index = i + 1;
 
-    const needle = matchVariant(text, edit.old);
-    if (needle === null) {
-      fail(`edit ${index} of ${edits.length}: text to replace was not found in ${shown}`);
+    const found = locate(text, edit.old, edit.new);
+    if (found === undefined) {
+      fail(
+        `edit ${index} of ${edits.length}: text to replace was not found in ${shown}. ` +
+          notFoundHint(text, edit.old),
+      );
     }
 
-    const replacement = adaptReplacement(needle, edit.old, edit.new);
-    const count = countOccurrences(text, needle);
+    const { needle, replacement } = found;
+    const count = edit.replace_all ? countOccurrences(text, needle) : found.hits.length;
 
     if (!edit.replace_all && count > 1) {
       fail(

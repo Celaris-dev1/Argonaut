@@ -1,7 +1,7 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
 import { mkdtemp, rm, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   PermissionEngine,
   buildPattern,
@@ -209,9 +209,10 @@ describe('defaults', () => {
 
   test('addDirs are not treated as external', () => {
     const e = new PermissionEngine(cfg([], [], { external_directory: 'deny' }), dir);
-    e.addDirs = ['/tmp/extra'];
-    expect(e.check('read', '/tmp/extra/x.ts', { mode: 'ask', toolName: 'read' }).effect).toBe('allow');
-    expect(e.check('write', '/tmp/extra/x.ts', MODE).effect).toBe('ask');
+    const extra = resolve('/tmp/extra');
+    e.addDirs = [extra];
+    expect(e.check('read', join(extra, 'x.ts'), { mode: 'ask', toolName: 'read' }).effect).toBe('allow');
+    expect(e.check('write', join(extra, 'x.ts'), MODE).effect).toBe('ask');
   });
 
   test('external directory policy is honored', () => {

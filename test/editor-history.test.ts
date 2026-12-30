@@ -199,7 +199,7 @@ describe('historyFilePath', () => {
     const env = { HOME: '/home/tester' } as NodeJS.ProcessEnv;
     const a = historyFilePath('/work/project-a', env);
     const b = historyFilePath('/work/project-b', env);
-    expect(a).toContain('/home/tester/.local/share/argonaut/history/');
+    expect(a).toContain(join('argonaut', 'history', 'project-a-'));
     expect(a).not.toBe(b);
     expect(a.endsWith('.json')).toBe(true);
   });
@@ -211,6 +211,6 @@ describe('historyFilePath', () => {
 
   test('honours ARGO_DATA_HOME', () => {
     const env = { HOME: '/home/tester', ARGO_DATA_HOME: '/custom/data' } as NodeJS.ProcessEnv;
-    expect(historyFilePath('/work/project', env).startsWith('/custom/data/history/')).toBe(true);
+    expect(historyFilePath('/work/project', env).startsWith(join('/custom/data/history/'))).toBe(true);
   });
 });

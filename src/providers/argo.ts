@@ -4,7 +4,7 @@
  * (10M tokens/day), GPT-6.1 Sol (5M tokens/day) and Symbiosis v2 /
  * Palamedes / Cerberus (free, 10M tokens/day), capped per device per day by
  * the server. `argonaut login` is optional and unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models,
- * more models, cloud handoff and priority. It speaks chat completions, so the wire format is the
+ * more models, cloud jobs and priority. It speaks chat completions, so the wire format is the
  * shared OpenAI-compatible adapter; this module adds what is specific to
  * Argo: the sign-in token and its refresh, the device and session headers,
  * the per-request signature, and the failure rules (429 and 403-blocked are
@@ -16,6 +16,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { LoadedConfig } from '../config/loader.ts';
 import type { Keychain } from '../core/keychain.ts';
@@ -243,9 +244,9 @@ function loginUnlocksMore(anon = false): ArgoError {
     anon
       ? 'Argo: the anonymous request was rejected. Qwen 10M/day, Sol 5M/day ' +
           'and Symbiosis v2/Palamedes/Cerberus need no login; run `argonaut login` ' +
-          'to unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority.'
+          'to unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and priority.'
       : 'Argo: the sign-in has expired or was rejected. Run `argonaut login` to ' +
-          'unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority, or `argonaut logout` to ' +
+          'unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and priority, or `argonaut logout` to ' +
           'keep using Qwen/Sol/Symbiosis v2/Palamedes/Cerberus without login.',
   );
 }
@@ -431,6 +432,40 @@ function signedTransport(http: HttpClient, state: SigningState): HttpTransport {
 /* Provider                                                            */
 /* ------------------------------------------------------------------ */
 
+/** How long to wait when the server says there were too many requests this minute. Tests shorten it. */
+export const busyWait = { ms: 20_000 };
+const MAX_BUSY_WAITS = 4;
+
+/** The limit per minute, which passes by itself; daily limits and a second run do not. */
+function isPerMinuteLimit(err: unknown): boolean {
+  return err instanceof ArgoError && err.code === ARGO_RATE_LIMITED && /wait a minute/i.test(err.message);
+}
+
+/** Ends when the last signed-out request of this process has ended. */
+let anonQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Wait for this process's earlier signed-out requests. Without a login the server answers
+ * one request per device at a time, so parallel subagents take turns instead of failing.
+ */
+async function anonTurn(signal: AbortSignal): Promise<() => void> {
+  const earlier = anonQueue;
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => (release = resolve));
+  anonQueue = earlier.then(() => mine);
+  let onAbort!: () => void;
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    if (signal.aborted) resolve();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  await Promise.race([earlier, aborted]);
+  signal.removeEventListener('abort', onAbort);
+  if (!signal.aborted) return release;
+  release();
+  throw new DOMException('aborted', 'AbortError');
+}
+
 function dataDirOf(env: NodeJS.ProcessEnv): string {
   return resolvePaths(env).data;
 }
@@ -489,18 +524,36 @@ class ArgoProvider implements Provider {
     // through signed out. Map any other picked Argo model to Qwen client-side
     // so the request, usage and UI agree.
     const effectiveReq = anon && !ARGO_ANON_MODEL_IDS.has(req.model) ? { ...req, model: ARGO_ANON_MODEL_ID } : req;
-    for await (const delta of inner.stream(effectiveReq)) {
-      if (delta.type === 'error' && state.failure.current !== undefined) throw state.failure.current;
-      yield delta;
+    const release = anon ? await anonTurn(req.signal) : undefined;
+    try {
+      for (let waits = 0; ; waits++) {
+        state.failure.current = undefined;
+        let started = false;
+        try {
+          for await (const delta of inner.stream(effectiveReq)) {
+            if (delta.type === 'error' && state.failure.current !== undefined) throw state.failure.current;
+            started = true;
+            yield delta;
+          }
+          return;
+        } catch (err) {
+          if (started || waits >= MAX_BUSY_WAITS || !isPerMinuteLimit(err)) throw err;
+          await sleep(busyWait.ms, undefined, { signal: req.signal });
+        }
+      }
+    } finally {
+      release?.();
     }
   }
 
   /**
-   * The saved token, refreshed first when it expires within a week, or null
+   * The token in ARGONAUT_TOKEN, for machines nobody signs in on, or the saved one, refreshed first when it expires within a week, or null
    * for anonymous mode. No sign-in — or one that can no longer be refreshed —
    * falls back to the free anon models instead of blocking the run.
    */
   private async currentSignIn(): Promise<ArgoSignIn | null> {
+    const given = this.env.ARGONAUT_TOKEN?.trim();
+    if (given) return { token: given, expiresAt: null };
     const stored = await loadSignIn(this.ctx.keychain).catch(() => null);
     if (!stored) return null;
     if (stored.expiresAt === null || stored.expiresAt - Date.now() > REFRESH_BEFORE_MS) return stored;
@@ -563,6 +616,7 @@ export async function defaultModelSpec(
     const key = await resolveApiKey({ provider: id, keychain, env });
     if (key) return undefined;
   }
+  if (env.ARGONAUT_TOKEN?.trim()) return ARGO_SIGNED_IN_DEFAULT_MODEL;
   const signIn = await loadSignIn(keychain).catch(() => null);
   const signedIn = signIn !== null && (signIn.expiresAt === null || signIn.expiresAt > Date.now());
   return signedIn ? ARGO_SIGNED_IN_DEFAULT_MODEL : ARGO_DEFAULT_MODEL;

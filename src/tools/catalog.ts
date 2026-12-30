@@ -19,6 +19,7 @@ import { todoTool } from './todo.ts';
 import { skillTool } from './skill.ts';
 import { planTools } from './plan.ts';
 import { jobTools } from './jobs.ts';
+import { findToolsTool } from './find-tools.ts';
 
 export const baseTools: Tool[] = [
   readTool,
@@ -36,4 +37,5 @@ export const baseTools: Tool[] = [
   skillTool,
   ...planTools,
   ...jobTools,
+  findToolsTool,
 ];

@@ -42,7 +42,7 @@ export const EXIT = {
 } as const;
 
 /** Subcommands that are recognised but not implemented yet. */
-const NOT_IMPLEMENTED = new Set(['mcp', 'update', 'uninstall', 'serve']);
+const NOT_IMPLEMENTED = new Set(['update', 'uninstall', 'serve']);
 
 /* ------------------------------------------------------------------ */
 /* lazy module resolution                                              */
@@ -213,7 +213,7 @@ export function fallbackParseArgs(argv: string[]): CliArgs {
 
 export const USAGE = `argonaut ${VERSION} — a terminal coding agent
 
-Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. \`argonaut login\` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.
+Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. \`argonaut login\` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud jobs and priority.
 
 Usage:
   argonaut                    open the interactive TUI
@@ -222,10 +222,14 @@ Usage:
   argonaut logout             sign out (free Qwen/Sol/Symbiosis v2/Palamedes/Cerberus keep working)
   argonaut whoami             show the plan and limits (anon plan signed out)
   argonaut auth <sub>         manage provider credentials
+  argonaut mcp <sub>          add/list/test/remove MCP servers
+  argonaut worktree <sub>     list/remove worktrees made with --worktree
+  argonaut trust              review settings that come with this project
+  argonaut acp                run as an agent inside an editor (Agent Client Protocol)
   argonaut doctor             check the local installation
   argonaut skills <sub>       list/add/new/remove drop-in skills
   argonaut goal [objective]   persistent goal: status|pause|resume|clear, or set one
-  argonaut cloud ["task"]     hand task + diff to your Argo bot (--dry-run to preview)
+  argonaut cloud ["task"]     run a task on a cloud computer; then list, watch, pull or stop
   argonaut import [--dry-run] import Claude Code / Codex setup (no secrets)
   argonaut usage              plan + daily limits (alias: whoami)
   argonaut debug paths [k]    print resolved data/config/cache/log/db paths
@@ -235,6 +239,7 @@ Options:
   -m, --model <spec>          model override
       --agent <name>          agent override
       --mode <mode>           permission mode (ask|accept-edits|plan|dont-ask|yolo)
+      --worktree[=<name>]     work in a separate checkout on its own branch
   -c, --continue              continue the most recent session
   -r, --resume <id>           resume a specific session
       --output-format <fmt>   text | json | stream-json
@@ -380,7 +385,8 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
 
   // --help / --version are handled before any parsing or wiring so they work
   // even in a broken environment (contract: args + cli wiring fix).
-  if (argv.includes('--help') || argv.includes('-h')) {
+  // `cloud` has its own.
+  if (argv[0] !== 'cloud' && (argv.includes('--help') || argv.includes('-h'))) {
     out(USAGE);
     return EXIT.ok;
   }
@@ -432,6 +438,19 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
       return EXIT.error;
     }
     return skillsMod.skillsMain(argv.slice(1), { cwd, env, out, err });
+  }
+
+  // These take arguments of their own too.
+  const own = { cwd, env, out, err };
+  if (argv[0] === 'mcp') return (await import('./cli/mcp.ts')).mcpMain(argv.slice(1), own);
+  if (argv[0] === 'trust') return (await import('./cli/trust.ts')).trustMain(argv.slice(1), own);
+  if (argv[0] === 'worktree') return (await import('./cli/worktree.ts')).worktreeMain(argv.slice(1), own);
+  if (argv[0] === 'acp') return (await import('./acp/server.ts')).acpMain({ env });
+
+  if (argv.some((a) => a === '--worktree' || a.startsWith('--worktree='))) {
+    const { takeWorktreeFlag, inWorktree } = await import('./cli/worktree.ts');
+    const flag = takeWorktreeFlag(argv);
+    if (flag.wanted) return inWorktree(flag.name, own, (dir) => main(flag.argv, { ...io, cwd: dir }));
   }
 
   const argsMod = await tryImport(() => import('./cli/args.ts'));
@@ -486,6 +505,7 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
       !args.flags.sessionId && !args.flags.continueSession && !args.flags.resume;
     const interactive =
       io.interactive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
+    if (interactive && !io.tui) await (await import('./cli/trust.ts')).askBeforeSession(own);
     if (freshSession && interactive && (io.firstTask || !io.tui)) {
       try {
         if (io.firstTask) {

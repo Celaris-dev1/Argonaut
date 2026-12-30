@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileMode } from './file-mode.ts';
 import { getKeychain } from '../src/core/keychain.ts';
 import { ArgoError } from '../src/core/errors.ts';
 
@@ -75,8 +76,8 @@ describe('file keychain (key file)', () => {
     await getKeychain(envFor()).set('openai', 'api-key', 'x');
     const key = await stat(join(dir, 'keychain.key'));
     const data = await stat(join(dir, 'keychain.json'));
-    expect(key.mode & 0o777).toBe(0o600);
-    expect(data.mode & 0o777).toBe(0o600);
+    expect(key.mode & 0o777).toBe(fileMode(0o600));
+    expect(data.mode & 0o777).toBe(fileMode(0o600));
     expect(key.size).toBe(32);
   });
 

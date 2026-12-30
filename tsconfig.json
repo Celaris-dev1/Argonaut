@@ -19,6 +19,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test"],
+  "include": ["src", "test", "bench", "cloud"],
   "exclude": ["node_modules", "vendor"]
 }

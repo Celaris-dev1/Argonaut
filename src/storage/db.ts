@@ -24,6 +24,11 @@ export const SCHEMA_VERSION: number = MIGRATIONS.reduce(
   0,
 );
 
+/** How long to wait for another Argonaut that is writing. */
+const BUSY_MS = 5000;
+
+const isBusy = (e: unknown): boolean => String((e as { code?: string }).code).startsWith('SQLITE_BUSY');
+
 export class Db {
   private db: Database;
   private migrated = false;
@@ -34,9 +39,10 @@ export class Db {
     }
     try {
       this.db = new Database(path, { create: true });
-      this.db.exec('PRAGMA journal_mode = WAL;');
+      // First, so that everything after it waits for another Argonaut instead of failing.
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_MS};`);
+      this.useWal();
       this.db.exec('PRAGMA foreign_keys = ON;');
-      this.db.exec('PRAGMA busy_timeout = 5000;');
       this.db.exec('PRAGMA synchronous = NORMAL;');
       this.db.exec(`CREATE TABLE IF NOT EXISTS migrations (
         version    INTEGER PRIMARY KEY,
@@ -45,6 +51,20 @@ export class Db {
       )`);
     } catch (e) {
       throw new ArgoError(DB_ERROR, `failed to open database at ${path}`, e);
+    }
+  }
+
+  /** Switching a new file to WAL does not honour busy_timeout when another process does the same. */
+  private useWal(): void {
+    const deadline = Date.now() + BUSY_MS;
+    for (;;) {
+      try {
+        this.db.exec('PRAGMA journal_mode = WAL;');
+        return;
+      } catch (e) {
+        if (!isBusy(e) || Date.now() > deadline) throw e;
+        Bun.sleepSync(20);
+      }
     }
   }
 
@@ -87,19 +107,18 @@ export class Db {
 
   /**
    * Apply pending migrations in order. Each migration runs in its own
-   * transaction and is recorded in `migrations` before commit.
+   * transaction and is recorded in `migrations` before commit. The write lock is taken
+   * before looking, so two first starts at once do not both apply one.
    */
   migrate(): void {
     if (this.migrated) return;
-    const applied = new Set(
-      this.query<{ version: number }>('SELECT version FROM migrations').map(
-        (r) => r.version,
-      ),
-    );
+    const isApplied = (version: number): boolean =>
+      this.get('SELECT 1 FROM migrations WHERE version = ?', [version]) !== undefined;
 
     for (const m of MIGRATIONS) {
-      if (applied.has(m.version)) continue;
+      if (isApplied(m.version)) continue;
       const apply = this.db.transaction(() => {
+        if (isApplied(m.version)) return;
         this.exec(m.sql);
         this.exec(
           'INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)',
@@ -107,7 +126,7 @@ export class Db {
         );
       });
       try {
-        apply();
+        apply.immediate();
       } catch (e) {
         throw new ArgoError(
           DB_ERROR,

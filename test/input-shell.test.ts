@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { resolve } from 'node:path';
 
 import { ArgoError, Codes } from '../src/core/errors';
 import { EventBus } from '../src/core/event-bus';
@@ -365,7 +366,7 @@ describe('shell-mode with the real shell tool', () => {
 describe('shell-mode helpers', () => {
   test('resolveWorkdir', () => {
     expect(resolveWorkdir('/a')).toBe('/a');
-    expect(resolveWorkdir('/a', 'b')).toBe('/a/b');
+    expect(resolveWorkdir('/a', 'b')).toBe(resolve('/a/b'));
     expect(resolveWorkdir('/a', '/c')).toBe('/c');
   });
 

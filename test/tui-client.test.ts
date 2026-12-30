@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createLocalClient, persistUserModel } from '../src/tui/client.ts';
@@ -8,6 +8,7 @@ import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
 import type { FakeStep } from '../src/testkit/fake-provider.ts';
 import type { PermissionRequest } from '../src/permissions/engine.ts';
+import { removeDir } from './remove-dir.ts';
 
 const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');
 
@@ -24,7 +25,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await removeDir(root);
 });
 
 /** A provider with a unique id, registered for this test and set as the model. */
@@ -61,6 +62,46 @@ describe('TuiClient sessions and turns', () => {
     expect(text).toEqual(['hello', 'Hi there']);
     expect(messages.at(-1)!.role).toBe('assistant');
     expect((await client.listSessions()).map((s) => s.id)).toContain(meta.id);
+  });
+
+  test('a side question sees the conversation and leaves no trace in it', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const provider = useProvider(client, [{ text: 'pineapple' }, { text: 'I said pineapple' }]);
+    const meta = await client.createSession({});
+    await client.prompt(meta.id, 'say a word');
+    expect(await client.btw('what did you say?')).toBe('I said pineapple');
+    const asked = provider.requests.at(-1)!;
+    expect(JSON.stringify(asked.messages)).toContain('pineapple');
+    // Models whose limit is unknown report 0, which is not a usable limit.
+    expect(asked.maxTokens).toBeGreaterThan(0);
+    expect(asked.tools.length).toBeGreaterThan(0);
+    expect(await client.activeMessages()).toHaveLength(2);
+  });
+
+  test('a session is named after its first request, without another model call', async () => {
+    const client = await createLocalClient({ cwd: project, env });
+    const provider = useProvider(client, [{ text: 'ok' }]);
+    const meta = await client.createSession({});
+    await client.prompt(meta.id, 'fix the login page');
+    await Bun.sleep(20);
+    expect((await client.listSessions())[0]!.title).toContain('fix the login page');
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  test('MCP tools reach the model, and a server that fails is reported once', async () => {
+    const server = resolve(import.meta.dir, '../fixtures/servers/mcp.ts');
+    const client = await createLocalClient({
+      cwd: project, env, mcpServers: { calc: { command: process.execPath, args: [server] }, gone: { command: 'no-such-program-here' } },
+    });
+    const notices: string[] = [];
+    client.bus.on('loop.notice', ({ text }) => notices.push(text));
+    const provider = useProvider(client, [{ text: 'a' }, { text: 'b' }]);
+    const meta = await client.createSession({});
+    await client.prompt(meta.id, 'one');
+    await client.prompt(meta.id, 'two');
+    client.dispose();
+    expect(provider.requests[0]!.tools.map((t) => t.name)).toContain('mcp__calc__add');
+    expect(notices.filter((n) => n.includes('gone'))).toHaveLength(1);
   });
 
   test('a rejected permission request is recorded and the tool is not run', async () => {
@@ -138,7 +179,7 @@ describe('TuiClient undo and files', () => {
     expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
 
     const undone = await client.undo();
-    expect(undone?.some((p) => p.endsWith('src/math.ts'))).toBe(true);
+    expect(undone?.some((p) => p.endsWith(join('src', 'math.ts')))).toBe(true);
     expect(await readFile(mathPath(), 'utf8')).toBe(original);
 
     await client.redo();
@@ -193,7 +234,7 @@ describe('TuiClient undo and rewind roll back the conversation', () => {
     expect(await readFile(mathPath(), 'utf8')).toContain('a + b');
 
     const undone = await client.undo();
-    expect(undone?.some((p) => p.endsWith('src/math.ts'))).toBe(true);
+    expect(undone?.some((p) => p.endsWith(join('src', 'math.ts')))).toBe(true);
     expect(await readFile(mathPath(), 'utf8')).toBe(original);
     expect(await countMessages(client, meta.id)).toBe(0);
 

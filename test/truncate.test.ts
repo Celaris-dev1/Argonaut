@@ -115,10 +115,10 @@ describe('truncate', () => {
     expect(out.text).toContain('showing 2000 of 2500 lines');
   });
 
-  test('still returns truncated text when the spill write fails', () => {
+  test('still returns truncated text when the spill write fails', async () => {
     // A file path used as a directory makes mkdirSync fail.
     const blocker = join(dir, 'blocker');
-    Bun.write(blocker, 'x');
+    await Bun.write(blocker, 'x');
     const out = truncate(lines(100), { max_lines: 2, max_bytes: 1_000_000 }, join(blocker, 'sub'));
 
     expect(out.truncated).toBe(true);

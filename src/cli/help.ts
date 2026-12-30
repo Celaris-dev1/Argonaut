@@ -122,11 +122,11 @@ const SKILLS_FLAGS: FlagDoc[] = [
 ];
 
 const MCP_FLAGS: FlagDoc[] = [
-  { flags: 'serve', desc: 'expose argonaut tools over the MCP stdio transport' },
   { flags: 'list', desc: 'list configured MCP servers' },
-  { flags: 'add', arg: '<name> <cmd>', desc: 'register a stdio MCP server' },
-  { flags: 'remove', arg: '<name>', desc: 'remove a registered MCP server' },
-  { flags: '--config, -c', arg: '<file>', desc: 'MCP config file to operate on' },
+  { flags: 'add', arg: '<name> <command|URL>', desc: 'add a server and check that it connects' },
+  { flags: 'test', arg: '[name]', desc: 'connect and list the tools' },
+  { flags: 'remove', arg: '<name>', desc: 'remove a server' },
+  { flags: '--project', desc: 'add to or remove from this project instead of your settings' },
 ];
 
 const DEBUG_FLAGS: FlagDoc[] = [
@@ -164,7 +164,7 @@ export const COMMANDS: CommandHelp[] = [
       '(qwen4-35b-a3b-abliterated) 10M tokens/day, GPT-6.1 Sol',
       '5M tokens/day, and Symbiosis v2 / Palamedes / Cerberus free',
       'at 10M tokens/day, per device. Signing in with a free Argo',
-      'account unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.',
+      'account unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud jobs and priority.',
       '`argonaut logout` signs out; the free models keep working.',
     ],
     flags: [],
@@ -225,10 +225,10 @@ export const COMMANDS: CommandHelp[] = [
   {
     name: 'mcp',
     summary: 'manage Model Context Protocol servers',
-    usage: 'argonaut mcp <serve|list|add|remove> [args] [flags]',
+    usage: 'argonaut mcp <list|add|test|remove> [args] [flags]',
     description: [
-      'Configure and serve MCP servers. `mcp serve` speaks the MCP stdio',
-      'protocol on stdin/stdout so argonaut tools can be used by other clients.',
+      'Connect MCP servers, local or over HTTP. Their tools are offered to',
+      'the model as mcp__<server>__<tool>.',
     ],
     flags: MCP_FLAGS,
   },
@@ -308,7 +308,7 @@ function renderTopLevel(): string {
   const lines: string[] = [];
   lines.push(`argonaut ${getVersion()} — a terminal coding agent`);
   lines.push('');
-  lines.push('Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. `argonaut login` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.');
+  lines.push('Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. `argonaut login` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud jobs and priority.');
   lines.push('');
   lines.push('Usage:');
   lines.push('  argonaut [command] [flags]');

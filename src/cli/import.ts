@@ -53,6 +53,7 @@ import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { toSlashes } from '../lib/paths.ts';
 import type { McpServerConfig } from '../config/schema.ts';
 
 export type ImportSourceKind = 'claude' | 'codex';
@@ -196,10 +197,10 @@ function sha256(text: string): string {
 
 function displayPath(cwd: string, home: string, path: string): string {
   const rel = relative(cwd, path);
-  if (rel && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) return rel;
+  if (rel && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) return toSlashes(rel);
   const homeRel = relative(home, path);
   if (homeRel && !homeRel.startsWith(`..${sep}`) && homeRel !== '..' && !isAbsolute(homeRel)) {
-    return join('~', homeRel);
+    return toSlashes(join('~', homeRel));
   }
   return path;
 }

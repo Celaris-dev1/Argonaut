@@ -15,6 +15,7 @@
  */
 
 import type {
+  ReasoningPart,
   EffortLevel,
   Message,
   ModelInfo,
@@ -42,6 +43,8 @@ export interface StreamDelta {
     | 'done'
     | 'error';
   text?: string;
+  /** For `reasoning`: how it arrived, when it can be sent back the same way. */
+  field?: ReasoningPart['field'];
   callId?: string;
   name?: string;
   inputDelta?: string;

@@ -1,10 +1,11 @@
 import { describe, expect, test, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Db } from '../src/storage/db.ts';
 import { SessionStore } from '../src/storage/sessions.ts';
 import type { Message, Part, SessionMeta } from '../src/core/types.ts';
+import { removeDir } from './remove-dir.ts';
 
 const PROJECT = '/tmp/argo-project';
 
@@ -40,9 +41,9 @@ beforeEach(() => {
   store = new SessionStore(db);
 });
 
-afterEach(() => {
+afterEach(async () => {
   db.close();
-  rmSync(dir, { recursive: true, force: true });
+  await removeDir(dir);
 });
 
 describe('SessionStore.create', () => {
@@ -357,7 +358,7 @@ describe('SessionStore schema compatibility', () => {
       expect((await migratedStore.list(PROJECT)).map((s) => s.id)).toEqual(['ses_mig']);
     } finally {
       migratedDb.close();
-      rmSync(migratedDir, { recursive: true, force: true });
+      await removeDir(migratedDir);
     }
   });
 

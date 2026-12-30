@@ -16,8 +16,13 @@ import { PermissionEngine } from '../src/permissions/engine.ts';
 import type { PermissionRequest } from '../src/permissions/engine.ts';
 import type { Prompter } from '../src/permissions/prompt.ts';
 import { ToolRegistry } from '../src/tools/interface.ts';
+import type { Tool } from '../src/tools/interface.ts';
+import { findToolsTool } from '../src/tools/find-tools.ts';
+import { subagentTool } from '../src/tools/subagent.ts';
+import { registry as providers } from '../src/providers/interface.ts';
 import { readTool } from '../src/tools/read.ts';
 import { editTool } from '../src/tools/edit.ts';
+import { shellTool } from '../src/tools/shell.ts';
 import { writeTool } from '../src/tools/write.ts';
 import type { LoadedConfig } from '../src/config/loader.ts';
 import type { ResolvedAgent } from '../src/core/agents.ts';
@@ -172,6 +177,7 @@ function optionsFor(h: Harness, o: RunOpts): LoopOptions {
     skills: [],
     allowedTools: o.allowedTools,
     disallowedTools: o.disallowedTools,
+    mode: o.mode,
     signal: o.signal,
   };
 }
@@ -480,3 +486,180 @@ describe('runLoop message shape', () => {
   });
 });
 
+/* ------------------------------------------------------------------ */
+/* keeping a run on track                                              */
+/* ------------------------------------------------------------------ */
+
+/** The last message of the last request. */
+function lastUserText(p: FakeProvider): string {
+  return JSON.stringify(p.requests.at(-1)!.messages.slice(-1));
+}
+
+describe('runLoop keeps a run on track', () => {
+  const read = (input: Record<string, unknown>, raw?: string): FakeStep => ({ calls: [{ name: 'read', input, raw }] });
+
+  test('a nearly right call is repaired and runs', async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [{ calls: [{ name: 'Read', input: {}, raw: '{"file_path": "notes.txt",}' }] }, { text: 'done' }]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    const [result] = toolResultsOf(await transcript(h));
+    expect(result).not.toHaveProperty('isError', true);
+    expect(JSON.stringify(result)).toContain('1| hi');
+  });
+
+  test('a call cut off halfway is refused, not guessed', async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [
+      { calls: [{ name: 'write', input: {}, raw: '{"path": "half.txt", "content": "only ha' }] },
+      { text: 'done' },
+    ]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    expect(toolResultsOf(await transcript(h))[0]).toMatchObject({ isError: true });
+    expect(await Bun.file(join(h.work, 'half.txt')).exists()).toBe(false);
+  });
+
+  test('an answer cut off by the output limit is continued', async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [{ text: 'first half', cutOff: true }, { text: 'second half' }]);
+    const result = await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    expect(result.stopReason).toBe('end');
+    expect(result.result).toBe('second half');
+    expect(lastUserText(provider)).toContain('cut off');
+  });
+
+  test('empty answers are nudged twice, then the run ends', async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [{ text: '' }, { text: '' }, { text: '' }, { text: 'never asked' }]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    expect(provider.requests).toHaveLength(3);
+  });
+
+  test('the same call with the same result ends the run', async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', Array.from({ length: 20 }, () => read({ path: 'notes.txt' })));
+    const result = await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    expect(result.stopReason).toBe('stuck');
+    expect(provider.requests.length).toBeLessThan(10);
+    assertTranscriptPaired(await transcript(h));
+  });
+
+  test('a prompt that is too long is compacted and sent again', async () => {
+    for (let i = 0; i < 12; i++) {
+      await h.store.appendMessage({ id: `old_u${i}`, sessionId: h.session.id, role: 'user', parts: [{ type: 'text', text: `question ${i} ${'x'.repeat(4000)}` }], createdAt: i * 2 });
+      await h.store.appendMessage({ id: `old_a${i}`, sessionId: h.session.id, role: 'assistant', parts: [{ type: 'text', text: `answer ${i}` }], createdAt: i * 2 + 1 });
+    }
+    await h.prompt('go on');
+    const provider = new FakeProvider('fake', [
+      { error: 'HTTP 400: prompt is too long: maximum context length exceeded' },
+      { text: 'summary of the work so far' },
+      { text: 'carried on' },
+    ]);
+    const result = await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    expect(result.result).toBe('carried on');
+    const [first, , last] = provider.requests.map((r) => JSON.stringify(r.messages).length);
+    expect(last!).toBeLessThan(first!);
+    expect(JSON.stringify(provider.requests[2]!.messages)).toContain('go on');
+  });
+});
+
+describe('runLoop permissions', () => {
+  test('dont-ask refuses what would need a question', async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [{ calls: [{ name: 'write', input: { path: 'new.txt', content: 'x' } }] }, { text: 'ok' }]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider), mode: 'dont-ask' }));
+    expect(h.asked).toHaveLength(0);
+    expect(toolResultsOf(await transcript(h))[0]).toMatchObject({ isError: true });
+    expect(await Bun.file(join(h.work, 'new.txt')).exists()).toBe(false);
+  });
+
+  test("an agent's tool list is enforced, not only suggested", async () => {
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [{ calls: [{ name: 'write', input: { path: 'new.txt', content: 'x' } }] }, { text: 'ok' }]);
+    const agent: ResolvedAgent = { ...BUILD_AGENT, name: 'reader', tools: ['read'] };
+    await runLoop(optionsFor(h, { chain: chainOf(provider), agent }));
+    expect(provider.requests[0]!.tools.map((t) => t.name)).toEqual(['read']);
+    expect(await Bun.file(join(h.work, 'new.txt')).exists()).toBe(false);
+  });
+
+  test('switching to plan mode mid-run stops edits at once', async () => {
+    await h.prompt('go');
+    let mode: PermissionMode = 'accept-edits';
+    const write = (path: string): FakeStep => ({ calls: [{ name: 'write', input: { path, content: 'x' } }] });
+    const provider = new FakeProvider('fake', [write('one.txt'), write('two.txt'), { text: 'ok' }]);
+    h.bus.on('tool.end', () => void (mode = 'plan'));
+    await runLoop({ ...optionsFor(h, { chain: chainOf(provider) }), mode: () => mode });
+    expect(await Bun.file(join(h.work, 'one.txt')).exists()).toBe(true);
+    expect(await Bun.file(join(h.work, 'two.txt')).exists()).toBe(false);
+  });
+
+  test('plan mode is explained to the model, lets it look around, and refuses the rest', async () => {
+    await h.prompt('go');
+    const registry = tools();
+    registry.add(shellTool);
+    const shell = (command: string) => ({ name: 'shell', input: { command, description: 'x' } });
+    const provider = new FakeProvider('fake', [{ calls: [shell('ls -a'), shell('touch new.txt')] }, { text: 'the plan' }]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider), registry, mode: 'plan' }));
+    const [look, touch] = toolResultsOf(await transcript(h));
+    expect(JSON.stringify(look)).toContain('notes.txt');
+    expect(touch).toMatchObject({ isError: true });
+    expect(JSON.stringify(provider.requests[0]!.messages)).toContain('Plan mode is on');
+  });
+
+  test('a PreToolUse hook can refuse a call, and a Stop hook can ask for more', async () => {
+    h.cfg.config.hooks = {
+      PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'echo no writing >&2; exit 2' }] }],
+      Stop: [{ hooks: [{ type: 'command', command: 'echo run the tests >&2; exit 2' }] }],
+    };
+    await h.prompt('go');
+    const provider = new FakeProvider('fake', [{ calls: [{ name: 'write', input: { path: 'new.txt', content: 'x' } }] }, { text: 'done' }, { text: 'tests pass' }]);
+    const result = await runLoop(optionsFor(h, { chain: chainOf(provider) }));
+    expect(JSON.stringify(toolResultsOf(await transcript(h))[0])).toContain('no writing');
+    expect(await Bun.file(join(h.work, 'new.txt')).exists()).toBe(false);
+    expect(lastUserText(provider)).toContain('run the tests');
+    expect(result.result).toBe('tests pass');
+  });
+});
+
+describe('runLoop tools', () => {
+  const remote = (name: string, size: number, run = 'ran'): Tool => ({
+    name, description: `${name} does things`, schema: { type: 'object', properties: { x: { type: 'string', description: 'y'.repeat(size) } } },
+    isReadOnly: true, concurrencySafe: true, deferrable: true, execute: async () => ({ text: run }),
+  });
+
+  test('a large set of MCP tools is searched for instead of sent every time', async () => {
+    await h.prompt('go');
+    const registry = tools();
+    registry.add(findToolsTool);
+    for (let i = 0; i < 30; i++) registry.add(remote(`mcp__big__tool${i}`, 2000));
+    registry.add(remote('mcp__tracker__create_issue', 2000, 'created'));
+    const provider = new FakeProvider('fake', [
+      { calls: [{ name: 'find_tools', input: { query: 'create issue' } }] },
+      { calls: [{ name: 'mcp__tracker__create_issue', input: {} }] },
+      { text: 'ok' },
+    ]);
+    await runLoop(optionsFor(h, { chain: chainOf(provider), registry }));
+    const offered = provider.requests.map((r) => r.tools.map((t) => t.name));
+    expect(offered[0]).not.toContain('mcp__tracker__create_issue');
+    expect(offered[1]).toContain('mcp__tracker__create_issue');
+    expect(offered[1]!.length).toBeLessThan(15);
+    expect(JSON.stringify(toolResultsOf(await transcript(h)))).toContain('created');
+  });
+
+  test('a background subagent hands its answer to the run that started it', async () => {
+    await h.prompt('go');
+    const registry = tools();
+    registry.add(subagentTool);
+    const provider = new FakeProvider('subfake', [
+      { calls: [{ name: 'subagent', input: { description: 'look around', agent: 'explore', prompt: 'look', background: true } }] },
+      { text: 'one of two' },
+      { text: 'two of two' },
+      { text: 'final' },
+    ]);
+    providers.registerInstance(provider);
+    h.session.model = 'subfake/model';
+    await runLoop(optionsFor(h, { chain: chainOf(provider), registry }));
+    const sent = JSON.stringify((await transcript(h)).filter((m) => m.role === 'user'));
+    expect(sent).toContain('<background-result>');
+    expect(sent).toContain('look around');
+  });
+});

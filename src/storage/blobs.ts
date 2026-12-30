@@ -61,6 +61,8 @@ export class BlobStore {
       } catch {
         /* tmp may never have been created */
       }
+      // Windows refuses to replace a file that another writer of the same bytes just put there.
+      if (await isIntact(finalPath, hash, data.byteLength)) return hash;
       throw new ArgoError(BlobCodes.Write, `failed to store blob ${hash.slice(0, 12)}`, e);
     }
     return hash;

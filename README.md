@@ -11,7 +11,7 @@ and checks its own work — using open models that don't refuse legitimate
 security research, red-teaming, or automation work just because a keyword
 tripped a filter.
 
-**Free with no login — Qwen 10M tokens/day, GPT-6.1 Sol 5M tokens/day, Symbiosis v2 / Palamedes / Cerberus free at 10M tokens/day. No card, no API key. Optional login unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.**
+**Free with no login — Qwen 10M tokens/day, GPT-6.1 Sol 5M tokens/day, Symbiosis v2 / Palamedes / Cerberus free at 10M tokens/day. No card, no API key. Optional login unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud jobs and priority.**
 
 macOS / Linux:
 
@@ -34,6 +34,28 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 [Changelog](https://argoai.top/changelog)
 
 ![Argonaut home screen](docs/argonaut-home.png)
+
+## v0.4.0: a stronger agent
+
+- **Longer tasks hold together.** Old tool output is trimmed before anything is
+  summarised, a prompt that turns out too long is compacted and sent again, and
+  a model that repeats itself, goes silent or gets cut off is put back on track.
+- **Edits land.** Near-miss edits and malformed tool calls are repaired when
+  there is one way to read them, and refused when there is not.
+- **MCP servers**, local or over HTTP: `argonaut mcp add <name> <command or URL>`.
+  Large tool sets are searched when needed instead of filling every prompt.
+- **`/goal` checks for itself.** Argonaut runs your test command after each turn
+  and stops when it passes, not when the model says it is done.
+- **`argonaut --worktree`** works in a separate checkout on its own branch.
+- **`argonaut acp`** runs Argonaut inside editors that speak the Agent Client
+  Protocol, such as Zed.
+- **Hooks, formatters and language servers** run around edits, and Claude Code
+  hooks work unchanged.
+- **Projects cannot surprise you.** Settings that come with a repository and
+  could run code or skip questions wait until you approve them
+  (`argonaut trust`).
+- **Subagents** run in parallel or in the background, under the same permissions
+  and budget as the session that started them.
 
 ## v0.3.5: signing in is optional, and now it says so
 
@@ -70,16 +92,33 @@ irm https://argoai.top/argonaut/install.ps1 | iex
   10M tokens/day — pick them in `/model` or with `-m argo/gpt-6-astra`.
   `argonaut login` (free Argo account) unlocks Scout (Qwen 20M/day, Astra 10M/day,
   Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more
-  models, cloud handoff and priority.
+  models, cloud jobs and priority.
 
 ## v0.3.0 — free, no login
 
 - **No account needed** — install and run, no login gate.
 
+## Cloud jobs
+
+Give a task to a cloud computer and close your laptop. Needs a free account (`argonaut login`) and a git project.
+
+```
+argonaut cloud "make the tests pass"   start a job
+argonaut cloud list                    see your jobs
+argonaut cloud watch                   follow it live
+argonaut cloud pull                    put the changes on a new branch
+argonaut cloud stop                    stop it
+```
+
+- **What is sent:** your files as they are now, without git history. Ignored files and files that look like secrets (`.env`, keys, credentials) stay on your computer. Add `--dry-run` to see what would go.
+- **Where it runs:** on a [BoxLite](https://boxlite.ai) computer of its own, deleted after the job. It reaches only Argo, GitHub, Debian and the package registries of your languages. Your sign-in never goes there.
+- **What comes back:** a new branch, `argonaut/cloud-<job>`. Your working folder is not touched. Results are kept for 7 days.
+- **Limits:** one job at a time for up to 30 minutes; three at a time for up to 2 hours on a paid plan. Tokens count towards your daily limits as usual.
+
 ## v0.2.0 — set a /goal, close your laptop
 
 - **`/goal <objective>`** — persistent goal in `.argonaut/goal.json`. Argonaut writes criteria, works the checklist, runs your verify command (tests/build), fixes failures, and only stops when verified done, blocked, or budget hit. `/goal status|pause|resume|clear`.
-- **`argonaut cloud "task"`** — hand the task + git diff to your Argo bot computer; it keeps working while your laptop is closed. `--dry-run` previews the payload (secrets excluded/redacted).
+- **`argonaut cloud "task"`** — run a task on a cloud computer; it keeps working while your laptop is closed. [How it works](#cloud-jobs).
 - **`argo/auto` router** — picks explore/simple/hard/security models per task, with refusal fallback to uncensored models. Pick it in the model picker or `-m argo/auto`.
 - **`argonaut import`** — bring your Claude Code / Codex setup (instructions, MCP servers, skills). Secrets are never imported. Keep your setup, drop the $20 subscription.
 - **`/rewind`, `/diff`, `/plan`, subagents, `/usage`** — checkpoints before edits, per-file diff review, plan mode, parallel explore/review/fix agents, plan + daily-limit meter.
@@ -106,7 +145,7 @@ Argonaut is built for that work:
   and Symbiosis v2 / Palamedes / Cerberus 10M tokens/day signed out.
   A free Argo account (Scout) raises that to Qwen 20M/day, Symbiosis
   v2 / Palamedes / Cerberus 20M/day and 20M/day shared by Sol and the other
-  free models, and unlocks 16 hosted models, cloud handoff and priority.
+  free models, and unlocks 16 hosted models, cloud jobs and priority.
   Paid plans add more models and higher limits.
 - **Bring your own keys too** — Anthropic, OpenAI, Google, OpenRouter, or a
   local Ollama, if you prefer.
@@ -139,7 +178,7 @@ argonaut
 That's it — no login, no API key. Ask for what you want built, fixed or
 explained. Run `argonaut login` anytime for Scout limits (Qwen 20M/day,
 Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other
-free models), more models, cloud handoff and priority.
+free models), more models, cloud jobs and priority.
 
 Prebuilt binaries for Linux, macOS and Windows are on the
 [releases page](https://github.com/Celaris-dev1/Argonaut/releases).
@@ -210,6 +249,52 @@ argonaut skills path
 skills folder, and never runs install scripts. Project skills live in
 `.argonaut/skills/`.
 
+## Extend it
+
+```sh
+argonaut mcp add files npx -y @modelcontextprotocol/server-filesystem .
+argonaut mcp add -H "Authorization: Bearer {env:TOKEN}" tracker https://example.com/mcp
+argonaut mcp test
+```
+
+A project's `.mcp.json` is read too. Servers that need a browser sign-in
+(OAuth) and the old SSE transport are not supported yet.
+
+Hooks, formatters and language servers go in `settings.json`, yours or the
+project's `.argonaut/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "shell", "hooks": [{ "type": "command", "command": "./check-command.sh" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "npm test >&2 || exit 2" }] }]
+  },
+  "format": true,
+  "lsp": true
+}
+```
+
+A hook gets the event as JSON on stdin. Exit code 2 blocks the action and
+tells the model why. The events are `SessionStart`, `UserPromptSubmit`,
+`PreToolUse`, `PostToolUse` and `Stop`.
+
+In an editor with Agent Client Protocol support, set the agent command to
+`argonaut acp`.
+
+## Permissions
+
+| Mode | What happens without asking |
+|---|---|
+| `ask` | reading the opened folder, and commands that only look (`ls`, `git diff`) |
+| `accept-edits` | the same, and editing files in the folder |
+| `plan` | looking only; nothing can be changed |
+| `dont-ask` | what your rules allow; everything else is refused |
+| `yolo` | everything, except changes to protected files |
+
+Headless runs have nobody to ask: `ask`, `accept-edits` and `yolo` approve
+what comes up, so use `--mode plan` or `--mode dont-ask` where that matters.
+Commands run on your machine with your rights. There is no sandbox.
+
 ## Models
 
 No login: Qwen4 35B Abliterated (10M tokens a day per device), GPT-6.1
@@ -220,7 +305,7 @@ Free account — Scout (`argonaut login`): Qwen 20M tokens/day,
 Symbiosis v2 / Palamedes / Cerberus 20M/day, and 20M/day shared by GPT-6.1 Sol
 and the other free models. 16 hosted models, including Nemotron 3 Ultra Uncensored (the
 signed-in default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3
-Flash, Mistral Large 4 and MiniMax M3.1 Flash, plus cloud handoff and
+Flash, Mistral Large 4 and MiniMax M3.1 Flash, plus cloud jobs and
 priority.
 
 Paid Argo plans add GPT-6.3 Astra, Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8 with
@@ -236,13 +321,13 @@ day, GPT-6.1 Sol at 5M tokens a day, and Symbiosis v2 / Palamedes /
 Cerberus free at 10M tokens/day. Sign in with a free Argo account
 (Scout) for Qwen 20M/day, Symbiosis v2 / Palamedes /
 Cerberus 20M/day, 20M/day shared by Sol and the other free models and 16 hosted models, cloud
-handoff and priority. Paid Argo plans raise limits and add models.
+jobs and priority. Paid Argo plans raise limits and add models.
 
 **Do I need an API key or an account?**
 No. Qwen, Sol and Symbiosis v2 / Palamedes / Cerberus work
 immediately, no login, no key. `/login` is optional and unlocks Scout
 limits (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus
-20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and
+20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and
 priority. Bring-your-own-key is optional too.
 
 **What does "uncensored" mean here?**
@@ -268,8 +353,16 @@ tools. Then open an issue with its output.
 ```sh
 bun install
 bun run src/cli.ts
-bun test
+bun run test
 ```
+
+## Thanks
+
+Argonaut learned from other open source agents:
+[opencode](https://github.com/anomalyco/opencode),
+[Pi](https://github.com/badlogic/pi-mono),
+[T3 Code](https://github.com/pingdotgg/t3code) and
+[Kilo Code](https://github.com/Kilo-Org/kilocode).
 
 ---
 

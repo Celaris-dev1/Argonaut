@@ -59,7 +59,7 @@ describe('project skeleton', () => {
     expect(pkg.type).toBe('module');
     expect(pkg.dependencies).toEqual({});
     expect(pkg.bin.argonaut).toBe('./src/cli.ts');
-    expect(pkg.scripts.test).toBe('bun test');
+    expect(pkg.scripts.test).toBe('bun test --parallel');
   });
 
   test('tsconfig is strict and includes src + test', () => {
@@ -195,7 +195,7 @@ describe('main dispatch', () => {
   });
 
   test('wave-1 stubs exit 1 with a "not implemented" message', async () => {
-    for (const cmd of ['mcp', 'update', 'uninstall']) {
+    for (const cmd of ['update', 'uninstall']) {
       const r = await runMain([cmd], { HOME: '/home/t' });
       expect(r.code).toBe(EXIT.error);
       expect(r.err).toContain('not implemented');

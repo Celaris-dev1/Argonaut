@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Db } from '../src/storage/db.ts';
@@ -8,6 +8,7 @@ import { exportSession, importSession, resolveSession } from '../src/storage/ses
 import type { SessionOpsStore } from '../src/storage/session-ops.ts';
 import type { Message, Part, SessionMeta } from '../src/core/types.ts';
 import { ArgoError } from '../src/core/errors.ts';
+import { removeDir } from './remove-dir.ts';
 
 /* ------------------------------------------------------------------ */
 /* in-memory fake store (no sqlite, fully deterministic)               */
@@ -441,9 +442,9 @@ describe('session-ops with the real SessionStore', () => {
     store = new SessionStore(db);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     db.close();
-    rmSync(dir, { recursive: true, force: true });
+    await removeDir(dir);
   });
 
   test('export → import → resolve across a real database', async () => {

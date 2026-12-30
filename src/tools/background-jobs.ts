@@ -5,5 +5,5 @@
  * `./background-jobs`, so this module keeps that import path valid without
  * duplicating the implementation.
  */
-export { JobRegistry } from './jobs';
+export { JobRegistry, defaultJobRegistry } from './jobs';
 export type { JobInfo } from './jobs';

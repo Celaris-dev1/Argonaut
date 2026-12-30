@@ -66,8 +66,8 @@ const ETC_SHELL_FILES = new Set<string>([
 /**
  * Split a path into normalized, lower-cased segments.
  *
- * Both separators are accepted so Windows-style inputs behave the same as
- * POSIX ones, and `.` / `..` are collapsed before matching so that
+ * Both separators are accepted, and a drive letter is left out, so Windows-style
+ * inputs behave the same as POSIX ones, and `.` / `..` are collapsed before matching so that
  * `/repo/.git/../src/a.ts` is not mistaken for a protected path.
  */
 function segmentsOf(input: string): string[] {
@@ -75,7 +75,7 @@ function segmentsOf(input: string): string[] {
   const normalized = path.posix.normalize(unified);
   return normalized
     .split('/')
-    .filter((s) => s.length > 0 && s !== '.')
+    .filter((s, i) => s.length > 0 && s !== '.' && !(i === 0 && /^[a-z]:$/i.test(s)))
     .map((s) => s.toLowerCase());
 }
 

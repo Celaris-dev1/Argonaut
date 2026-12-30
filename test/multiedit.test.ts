@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import { fileMode } from './file-mode.ts';
 
 import { multieditTool } from '../src/tools/multiedit.ts';
 import { ArgoError, Codes } from '../src/core/errors.ts';
@@ -408,7 +409,7 @@ describe('multiedit atomicity', () => {
     await multieditTool.execute({ path: 'mode.sh', edits: [{ old: 'hi', new: 'bye' }] }, ctx as any);
 
     const st = await stat(abs);
-    expect(st.mode & 0o777).toBe(0o755);
+    expect(st.mode & 0o777).toBe(fileMode(0o755));
   });
 });
 

@@ -4,7 +4,7 @@
  * a pending question. The VirtualTerm case drives the real QuestionDialog.
  */
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, test } from 'bun:test';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createLocalClient } from '../src/tui/client.ts';
@@ -13,6 +13,7 @@ import { openTui } from '../src/tui/main.ts';
 import { VirtualTerm } from '../src/tui/term/virtual.ts';
 import { registry } from '../src/providers/interface.ts';
 import { FakeProvider } from '../src/testkit/fake-provider.ts';
+import { removeDir } from './remove-dir.ts';
 
 const FIXTURE = resolve(import.meta.dir, '../fixtures/wave2/math-bug');
 const QUESTION_INPUT = {
@@ -32,7 +33,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await removeDir(root);
 });
 
 function useProvider(client: TuiClient, provider: FakeProvider): void {
