@@ -1,277 +1,233 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { buildCloudPayload, cloudMain, isSecretPath } from '../src/cli/cloud.ts';
-import type { ArgoFetch } from '../src/providers/argo.ts';
+import { cloudMain, isSecretPath, parseCloudArgs, snapshot, toBranch } from '../src/cli/cloud.ts';
 
+const made: string[] = [];
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 function tmp(): string {
-  return mkdtempSync(join(tmpdir(), 'argonaut-cloud-'));
+  const dir = mkdtempSync(join(tmpdir(), 'argonaut-cloud-test-'));
+  made.push(dir);
+  return dir;
 }
 
-function envFor(home: string): NodeJS.ProcessEnv {
-  return { HOME: home, ARGO_HOME: join(home, 'argo') };
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
 }
 
-function git(cwd: string, ...args: string[]): void {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
-}
-
-/** A repo with a committed file + tracked .env, then uncommitted changes. */
-function repoWithChanges(): string {
+/** A project with a commit, then uncommitted work, ignored files and secrets. */
+function project(): string {
   const dir = tmp();
   git(dir, 'init', '-q', '-b', 'main');
   git(dir, 'config', 'user.email', 'test@example.com');
   git(dir, 'config', 'user.name', 'Test');
+  git(dir, 'config', 'core.autocrlf', 'false');
   writeFileSync(join(dir, 'a.txt'), 'hello\n');
-  writeFileSync(join(dir, '.env'), 'API_KEY=original-secret-value\n');
-  writeFileSync(join(dir, 'config.ts'), 'export const apiKey = "placeholder";\n');
+  writeFileSync(join(dir, 'gone.txt'), 'old\n');
+  writeFileSync(join(dir, 'tool.py'), '');
+  writeFileSync(join(dir, '.env'), 'KEY=committed\n');
+  writeFileSync(join(dir, '.gitignore'), 'build/\n');
   git(dir, 'add', '.');
   git(dir, 'commit', '-qm', 'init');
   writeFileSync(join(dir, 'a.txt'), 'hello\nworld\n');
-  writeFileSync(join(dir, '.env'), 'API_KEY=rotated-secret-value\n');
-  writeFileSync(join(dir, 'config.ts'), 'export const apiKey = "sk-live-1234567890";\n');
-  writeFileSync(join(dir, 'new.txt'), 'brand new file\n');
-  writeFileSync(join(dir, 'notes.pem'), '-----BEGIN PRIVATE KEY-----\nnope\n');
-  mkdirSync(join(dir, '.argonaut'));
-  writeFileSync(join(dir, '.argonaut', 'goal.json'), JSON.stringify({ objective: 'ship it', steps: ['a'] }));
+  rmSync(join(dir, 'gone.txt'));
+  mkdirSync(join(dir, 'src'));
+  mkdirSync(join(dir, 'build'));
+  writeFileSync(join(dir, 'src', 'secret-utils.ts'), 'export {};\n');
+  writeFileSync(join(dir, 'server.pem'), 'private\n');
+  writeFileSync(join(dir, 'build', 'out.js'), 'x\n');
   return dir;
 }
 
-interface Captured {
-  url: string;
-  headers: Record<string, string>;
-  body: string;
+/** What the cloud computer does with a bundle: open it, change files, make a patch. */
+function inCloud(bundle: Uint8Array, change: (dir: string) => void): { files: string[]; patch: Uint8Array } {
+  const dir = tmp();
+  writeFileSync(join(dir, 'project.bundle'), bundle);
+  const ref = git(dir, 'bundle', 'list-heads', 'project.bundle').trim().split(' ')[1]!;
+  git(dir, 'init', '-q', '-b', 'main', 'p');
+  const p = join(dir, 'p');
+  git(p, 'config', 'core.autocrlf', 'false');
+  git(p, 'fetch', '-q', '../project.bundle', ref);
+  git(p, 'reset', '-q', '--hard', 'FETCH_HEAD');
+  expect(git(p, 'rev-list', '--count', 'HEAD').trim()).toBe('1');
+  const files = git(p, 'ls-files').trim().split('\n');
+  change(p);
+  git(p, 'add', '-A');
+  const r = spawnSync('git', ['diff', '--cached', '--binary', 'HEAD'], { cwd: p });
+  return { files, patch: new Uint8Array(r.stdout) };
 }
 
-function fakeFetch(status: number, body: string, captured: Captured[]): ArgoFetch {
-  return async (url, init) => {
-    captured.push({ url, headers: init.headers, body: init.body ?? '' });
-    return { status, text: async () => body };
-  };
-}
-
-describe('cloud handoff packaging', () => {
-  test('isSecretPath covers env/keys/credentials but allows .env.example', () => {
-    expect(isSecretPath('.env')).toBe(true);
-    expect(isSecretPath('apps/web/.env.local')).toBe(true);
-    expect(isSecretPath('.env.example')).toBe(false);
-    expect(isSecretPath('certs/prod.pem')).toBe(true);
-    expect(isSecretPath('id_ed25519')).toBe(true);
-    expect(isSecretPath('.aws/credentials')).toBe(true);
-    expect(isSecretPath('src/secret-utils.ts')).toBe(true);
-    expect(isSecretPath('src/index.ts')).toBe(false);
+describe('what is sent', () => {
+  test('secret files stay, code and examples go', () => {
+    for (const p of ['.env', 'apps/web/.env.local', 'certs/prod.pem', 'id_ed25519', '.aws/credentials', 'config/secrets.yaml', 'credentials.json', '.npmrc'])
+      expect(isSecretPath(p)).toBe(true);
+    for (const p of ['.env.example', 'src/secret-utils.ts', 'credentials_form.py', 'src/index.ts']) expect(isSecretPath(p)).toBe(false);
   });
 
-  test('payload has branch/status/diff/goal, excludes secrets, redacts assignments', () => {
-    const dir = repoWithChanges();
-    const payload = buildCloudPayload(dir, { prompt: 'finish this', env: envFor(tmp()) });
-    expect(payload.kind).toBe('argonaut.cloud-handoff');
-    expect(payload.prompt).toBe('finish this');
-    expect(payload.goal).toEqual({ objective: 'ship it', steps: ['a'] });
-    expect(payload.goalSource).toBe('.argonaut/goal.json');
-    expect(payload.git.isRepo).toBe(true);
-    expect(payload.git.branch).toBe('main');
-    expect(payload.git.head).toMatch(/^[0-9a-f]{40}$/);
-    expect(payload.git.diff).toContain('+world');
-    expect(payload.git.status).toContain('a.txt');
-    expect(payload.git.untrackedFiles).toEqual([
-      { path: 'new.txt', content: 'brand new file\n', truncated: false },
-    ]);
-    const serialized = JSON.stringify(payload);
-    expect(serialized).not.toContain('rotated-secret-value');
-    expect(serialized).not.toContain('sk-live-1234567890');
-    expect(serialized).not.toContain('BEGIN PRIVATE KEY');
-    expect(payload.git.diff).toContain('[redacted]');
-    expect(payload.git.excludedSecretCount).toBeGreaterThanOrEqual(2); // .env + notes.pem
-    expect(payload.git.redactionCount).toBeGreaterThanOrEqual(1);
+  test('the files as they are now, without history, ignored files and secrets', () => {
+    const dir = project();
+    const before = git(dir, 'status', '--porcelain');
+    const shot = snapshot(dir);
+    expect(shot.secrets.sort()).toEqual(['.env', 'server.pem']);
+    expect(git(dir, 'status', '--porcelain')).toBe(before);
+    expect(git(dir, 'for-each-ref', 'refs/argonaut')).toBe('');
+    const { files } = inCloud(shot.bundle, () => {});
+    expect(files.sort()).toEqual(['.gitignore', 'a.txt', 'src/secret-utils.ts', 'tool.py']);
+    expect(shot.files).toBe(4);
+    expect(shot.languages).toEqual(['python']);
+    // The new secret file is not in the local commit either; the committed one still is.
+    const kept = git(dir, 'ls-tree', '-r', '--name-only', shot.commit).trim().split('\n');
+    expect(kept).toContain('.env');
+    expect(kept).not.toContain('server.pem');
   });
 
-  test('diff is capped with a truncation flag', () => {
+  test('without uncommitted work it is just the last commit', () => {
+    const dir = project();
+    git(dir, 'checkout', '-q', '.');
+    git(dir, 'clean', '-fdq');
+    expect(snapshot(dir).commit).toBe(git(dir, 'rev-parse', 'HEAD').trim());
+  });
+
+  test('from a folder inside the project, all of it is sent', () => {
+    const dir = project();
+    expect(snapshot(join(dir, 'src')).files).toBe(4);
+  });
+
+  test('needs a git project with a commit', () => {
     const dir = tmp();
-    git(dir, 'init', '-q', '-b', 'main');
-    git(dir, 'config', 'user.email', 'test@example.com');
-    git(dir, 'config', 'user.name', 'Test');
-    writeFileSync(join(dir, 'big.txt'), 'small\n');
-    git(dir, 'add', '.');
-    git(dir, 'commit', '-qm', 'init');
-    writeFileSync(join(dir, 'big.txt'), `${'x'.repeat(300_000)}\n`);
-    const payload = buildCloudPayload(dir, { prompt: 'go', env: envFor(tmp()) });
-    expect(payload.git.diffTruncated).toBe(true);
-    expect(payload.git.diff.length).toBe(200_000);
-  });
-
-  test('non-git directory packages prompt/goal only', () => {
-    const dir = tmp();
-    const payload = buildCloudPayload(dir, { prompt: 'just do it', env: envFor(tmp()) });
-    expect(payload.git.isRepo).toBe(false);
-    expect(payload.prompt).toBe('just do it');
-    expect(payload.goal).toBeNull();
+    expect(() => snapshot(dir)).toThrow('git init');
+    git(dir, 'init', '-q');
+    expect(() => snapshot(dir)).toThrow('Commit your files');
   });
 });
 
-describe('cloudMain', () => {
-  test('--dry-run prints summary, sends nothing, writes nothing, needs no token', async () => {
-    const dir = repoWithChanges();
-    const captured: Captured[] = [];
-    let out = '';
-    let err = '';
-    const code = await cloudMain(['--dry-run', 'finish', 'this'], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: (s) => (out += s),
-      err: (s) => (err += s),
-      fetchFn: fakeFetch(200, '{}', captured),
-      token: null,
+describe('arguments', () => {
+  test('commands and tasks', () => {
+    expect(parseCloudArgs([])).toEqual({ kind: 'list' });
+    expect(parseCloudArgs(['pull'])).toEqual({ kind: 'pull', id: undefined });
+    expect(parseCloudArgs(['stop', '7f3a9c21'])).toEqual({ kind: 'stop', id: '7f3a9c21' });
+    expect(parseCloudArgs(['--', 'watch 7f3a'])).toEqual({ kind: 'watch', id: '7f3a' });
+    expect(parseCloudArgs(['stop', 'using', 'tabs'])).toMatchObject({ kind: 'start', prompt: 'stop using tabs' });
+    expect(parseCloudArgs(['stop tabs'])).toMatchObject({ kind: 'start', prompt: 'stop tabs' });
+    expect(parseCloudArgs(['fix it', '--model', 'x', '-n'])).toEqual({ kind: 'start', prompt: 'fix it', model: 'x', dryRun: true });
+    expect(parseCloudArgs(['--nope'])).toMatchObject({ kind: 'wrong' });
+    expect(parseCloudArgs(['--dry-run'])).toMatchObject({ kind: 'wrong' });
+  });
+});
+
+/** A server with one job that does what `change` does. */
+function cloud(change: (dir: string) => void) {
+  const calls: Array<{ method: string; path: string; auth: string }> = [];
+  const state = { job: null as any, result: new Uint8Array(), polls: 0, spec: null as any };
+  const fetchFn = async (url: string, init: RequestInit): Promise<Response> => {
+    const path = new URL(url).pathname.replace('/cli/cloud/jobs', '');
+    const headers = new Headers(init.headers);
+    calls.push({ method: init.method!, path, auth: headers.get('authorization')! });
+    if (init.method === 'POST' && path === '') {
+      state.spec = JSON.parse(Buffer.from(headers.get('x-argonaut-job')!, 'base64').toString());
+      const { patch } = inCloud(new Uint8Array(init.body as Uint8Array), change);
+      state.result = new Uint8Array([...new TextEncoder().encode('{"summary":"Did \\u001b[2Jit."}\n'), ...patch]);
+      state.job = { id: '7f3a9c21', state: 'working', project: 'p', prompt: state.spec.prompt, createdAt: 1, startedAt: Date.now() - 65_000, endedAt: null, files: 0, summary: '' };
+      return Response.json({ job: state.job }, { status: 201 });
+    }
+    if (path === '') return Response.json({ jobs: state.job ? [state.job] : [] });
+    if (path.endsWith('/log')) {
+      const log = ['one\n', 'one\ntwo\n', ''][state.polls++]!;
+      if (log === '') state.job = { ...state.job, state: 'done', endedAt: Date.now(), files: 2, summary: 'Did it.' };
+      return Response.json({ job: state.job, log });
+    }
+    if (path.endsWith('/result')) return new Response(state.result);
+    if (path.endsWith('/stop')) state.job = { ...state.job, state: 'stopped', endedAt: Date.now() };
+    return state.job ? Response.json({ job: state.job }) : Response.json({ error: { message: 'There is no cloud job.' } }, { status: 404 });
+  };
+  return { calls, state, fetchFn };
+}
+
+async function run(argv: string[], cwd: string, over: object): Promise<{ code: number; out: string; err: string }> {
+  let out = '';
+  let err = '';
+  const env = { HOME: tmp(), ARGO_HOME: tmp() };
+  const code = await cloudMain(argv, { cwd, env, token: 'agt_x', out: (s) => (out += s), err: (s) => (err += s), sleep: async () => {}, ...over });
+  return { code, out, err };
+}
+
+describe('a job from start to branch', () => {
+  test('start, watch, pull; the working folder is never touched', async () => {
+    const dir = project();
+    const status = git(dir, 'status', '--porcelain');
+    const server = cloud((p) => {
+      writeFileSync(join(p, 'a.txt'), 'hello\ncloud\n');
+      writeFileSync(join(p, 'pic.bin'), new Uint8Array([0, 1, 2, 255]));
     });
-    expect(code).toBe(0);
-    expect(captured).toHaveLength(0);
-    expect(out).toContain('branch: main');
-    expect(out).toContain('excluded secret paths:');
-    expect(out).toContain('Dry run: nothing sent, nothing written.');
-    expect(out).not.toContain('rotated-secret-value');
-    expect(err).toBe('');
-    expect(existsSync(join(dir, '.argonaut', 'cloud-handoff.json'))).toBe(false);
+    const go = (...argv: string[]) => run(argv, dir, { fetchFn: server.fetchFn });
+
+    const started = await go('make it better\nplease', '--model', 'qwen');
+    expect(started).toMatchObject({ code: 0, err: '' });
+    expect(started.out).toContain('Not sent: .env, server.pem.');
+    expect(started.out).toContain('Started cloud job 7f3a9c21');
+    expect(server.state.spec).toMatchObject({ prompt: 'make it better\nplease', model: 'argo/qwen' });
+    expect(server.calls[0]!.auth).toBe('Bearer agt_x');
+
+    expect((await go('list')).out).toContain('7f3a9c21  working      1 min       make it better please');
+    expect((await go('pull', '7f3a9c21')).err).toContain('still working');
+    const watched = await go('watch');
+    expect(watched.out).toStartWith('one\ntwo\nCloud job 7f3a9c21: done\n\nDid it.');
+    expect(watched.out).toContain('2 files changed');
+
+    const pulled = await go('pull');
+    expect(pulled.out).toBe('Did it.\n\n2 files changed, on branch argonaut/cloud-7f3a9c21\n');
+    expect(git(dir, 'show', 'argonaut/cloud-7f3a9c21:a.txt')).toBe('hello\ncloud\n');
+    expect(git(dir, 'log', '--format=%s', 'argonaut/cloud-7f3a9c21').trim().split('\n')).toEqual(['make it better', 'Uncommitted work', 'init']);
+    expect((await go('pull')).out).toContain('argonaut/cloud-7f3a9c21-2');
+    expect(git(dir, 'status', '--porcelain')).toBe(status);
+    expect(git(dir, 'branch', '--show-current').trim()).toBe('main');
+
+    // In another project the changes land in a file instead.
+    const other = project();
+    const elsewhere = await run(['pull'], other, { fetchFn: server.fetchFn });
+    expect(elsewhere.out).toContain('argonaut-cloud-7f3a9c21.patch');
+    expect(readFileSync(join(other, 'argonaut-cloud-7f3a9c21.patch'), 'utf8')).toContain('+cloud');
   });
 
-  test('POSTs payload with Bearer token to the Argo endpoint', async () => {
-    const dir = repoWithChanges();
-    const captured: Captured[] = [];
-    let out = '';
-    const code = await cloudMain(['finish this'], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: (s) => (out += s),
-      err: () => {},
-      fetchFn: fakeFetch(201, JSON.stringify({ id: 'handoff-1', url: 'https://argoai.top/cloud/handoff-1' }), captured),
-      token: 'cli-token-123',
-    });
-    expect(code).toBe(0);
-    expect(out).toContain('Cloud handoff sent.');
-    expect(out).toContain('handoff-1');
-    expect(captured).toHaveLength(1);
-    expect(captured[0]?.url).toBe('https://argoai.top/cli/cloud-handoff');
-    expect(captured[0]?.headers.Authorization).toBe('Bearer cli-token-123');
-    const body = JSON.parse(captured[0]?.body ?? '{}') as {
-      prompt: string;
-      goal: { objective: string };
-      git: { branch: string; diff: string };
+  test('stop, and nothing to pull', async () => {
+    const dir = project();
+    const server = cloud(() => {});
+    const go = (...argv: string[]) => run(argv, dir, { fetchFn: server.fetchFn });
+    await go('x y');
+    expect((await go('stop')).out).toBe('Stopped cloud job 7f3a9c21.\n');
+    expect((await go('stop')).err).toContain('No cloud job is running');
+    expect((await go('pull')).err).toContain('No cloud job has changes');
+  });
+
+  test('a patch cannot write into .git or outside the project', () => {
+    const dir = project();
+    git(dir, 'update-ref', 'refs/argonaut/cloud/aaaa', 'HEAD');
+    for (const path of ['.git/hooks/pre-commit', '../outside.txt']) {
+      const patch = `diff --git a/${path} b/${path}\nnew file mode 100755\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+x\n`;
+      expect(() => toBranch(dir, {}, { id: 'aaaa', prompt: 'x' }, new TextEncoder().encode(patch))).toThrow();
+    }
+    expect(existsSync(join(dir, '.git', 'hooks', 'pre-commit'))).toBe(false);
+  });
+});
+
+describe('messages', () => {
+  test('signed out, server refusals, no server, dry run', async () => {
+    const dir = project();
+    const never = async (): Promise<Response> => {
+      throw new Error('must not be called');
     };
-    expect(body.prompt).toBe('finish this');
-    expect(body.goal.objective).toBe('ship it');
-    expect(body.git.branch).toBe('main');
-    expect(captured[0]?.body).not.toContain('cli-token-123');
-    expect(captured[0]?.body).not.toContain('rotated-secret-value');
-  });
-
-  test('404 says beta not enabled and packages payload locally', async () => {
-    const dir = repoWithChanges();
-    let err = '';
-    const code = await cloudMain(['finish this'], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: () => {},
-      err: (s) => (err += s),
-      fetchFn: fakeFetch(404, 'not found', []),
-      token: 'cli-token-123',
-    });
-    expect(code).toBe(1);
-    expect(err).toContain('beta is not enabled server-side yet');
-    expect(err).toContain('.argonaut/cloud-handoff.json');
-    const packaged = readFileSync(join(dir, '.argonaut', 'cloud-handoff.json'), 'utf8');
-    const payload = JSON.parse(packaged) as { prompt: string; git: { branch: string } };
-    expect(payload.prompt).toBe('finish this');
-    expect(payload.git.branch).toBe('main');
-    expect(packaged).not.toContain('cli-token-123');
-    expect(packaged).not.toContain('rotated-secret-value');
-  });
-
-  test('no sign-in gives a clear login error and does not fetch', async () => {
-    const dir = repoWithChanges();
-    const captured: Captured[] = [];
-    let err = '';
-    // token omitted: loads via loadSignIn(getKeychain(env)) against an empty home.
-    const code = await cloudMain(['finish this'], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: () => {},
-      err: (s) => (err += s),
-      fetchFn: fakeFetch(200, '{}', captured),
-    });
-    expect(code).toBe(1);
-    expect(captured).toHaveLength(0);
-    expect(err).toContain('argonaut login');
-    expect(existsSync(join(dir, '.argonaut', 'cloud-handoff.json'))).toBe(true);
-  });
-
-  test('401 asks for a fresh login; network failure is graceful', async () => {
-    const dir = repoWithChanges();
-    let err = '';
-    const code = await cloudMain(['go'], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: () => {},
-      err: (s) => (err += s),
-      fetchFn: fakeFetch(401, '{"error":"bad token"}', []),
-      token: 'stale',
-    });
-    expect(code).toBe(1);
-    expect(err).toContain('argonaut login');
-
-    let err2 = '';
-    const code2 = await cloudMain(['go'], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: () => {},
-      err: (s) => (err2 += s),
-      fetchFn: async () => {
-        throw new Error('socket hang up');
-      },
-      token: 'tok',
-    });
-    expect(code2).toBe(1);
-    expect(err2).toContain('could not reach Argo');
-    expect(err2).toContain('.argonaut/cloud-handoff.json');
-  });
-
-  test('goal-only handoff works; no prompt and no goal is a usage error', async () => {
-    const dir = repoWithChanges();
-    const captured: Captured[] = [];
-    const code = await cloudMain([], {
-      cwd: dir,
-      env: envFor(tmp()),
-      out: () => {},
-      err: () => {},
-      fetchFn: fakeFetch(200, '{}', captured),
-      token: 'tok',
-    });
-    expect(code).toBe(0);
-    expect(JSON.parse(captured[0]?.body ?? '{}').prompt).toBeNull();
-
-    let err = '';
-    const bare = tmp();
-    const code2 = await cloudMain(['--dry-run'], {
-      cwd: bare,
-      env: envFor(tmp()),
-      out: () => {},
-      err: (s) => (err += s),
-      token: null,
-    });
-    expect(code2).toBe(2);
-    expect(err).toContain('.argonaut/goal.json');
-  });
-
-  test('--help and unknown options', async () => {
-    let out = '';
-    expect(await cloudMain(['--help'], { cwd: tmp(), env: envFor(tmp()), out: (s) => (out += s), err: () => {} })).toBe(0);
-    expect(out).toContain('Usage: argonaut cloud');
-    let err = '';
-    expect(
-      await cloudMain(['--nope'], { cwd: tmp(), env: envFor(tmp()), out: () => {}, err: (s) => (err += s) }),
-    ).toBe(2);
-    expect(err).toContain('unknown option');
+    expect((await run(['x y'], dir, { token: null, fetchFn: never })).err).toContain('argonaut login');
+    expect((await run(['x y', '--dry-run'], dir, { token: null, fetchFn: never })).out).toStartWith('Would send 4 files');
+    const full = async () => Response.json({ error: { message: 'You already have 3 cloud jobs waiting.' } }, { status: 429 });
+    expect(await run(['x y'], dir, { fetchFn: full })).toMatchObject({ code: 1, err: 'argonaut cloud: You already have 3 cloud jobs waiting.\n' });
+    expect((await run(['list'], dir, { fetchFn: never })).err).toContain('Could not reach');
+    expect((await run(['--nope'], dir, { fetchFn: never })).code).toBe(2);
   });
 });

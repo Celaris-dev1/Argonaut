@@ -300,7 +300,7 @@ describe('argo provider requests', () => {
     const err = (await collect(provider.stream(prompt())).catch((e: unknown) => e)) as ArgoError;
     expect(err.code).toBe(Codes.ProviderAuth);
     expect(err.message).toContain('argonaut login');
-    expect(err.message).toContain('unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority');
+    expect(err.message).toContain('unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and priority');
     expect(err.message).toContain('Qwen/Sol/Symbiosis v2/Palamedes/Cerberus without login');
     expect(stub.records.filter((r) => r.path === '/v1/chat/completions').length).toBe(1);
   });

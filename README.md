@@ -11,7 +11,7 @@ and checks its own work — using open models that don't refuse legitimate
 security research, red-teaming, or automation work just because a keyword
 tripped a filter.
 
-**Free with no login — Qwen 10M tokens/day, GPT-6.1 Sol 5M tokens/day, Symbiosis v2 / Palamedes / Cerberus free at 10M tokens/day. No card, no API key. Optional login unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.**
+**Free with no login — Qwen 10M tokens/day, GPT-6.1 Sol 5M tokens/day, Symbiosis v2 / Palamedes / Cerberus free at 10M tokens/day. No card, no API key. Optional login unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud jobs and priority.**
 
 macOS / Linux:
 
@@ -92,16 +92,33 @@ irm https://argoai.top/argonaut/install.ps1 | iex
   10M tokens/day — pick them in `/model` or with `-m argo/gpt-6-astra`.
   `argonaut login` (free Argo account) unlocks Scout (Qwen 20M/day, Astra 10M/day,
   Symbiosis v2/Palamedes/Cerberus 20M/day, free/shared 20M/day), more
-  models, cloud handoff and priority.
+  models, cloud jobs and priority.
 
 ## v0.3.0 — free, no login
 
 - **No account needed** — install and run, no login gate.
 
+## Cloud jobs
+
+Give a task to a cloud computer and close your laptop. Needs a free account (`argonaut login`) and a git project.
+
+```
+argonaut cloud "make the tests pass"   start a job
+argonaut cloud list                    see your jobs
+argonaut cloud watch                   follow it live
+argonaut cloud pull                    put the changes on a new branch
+argonaut cloud stop                    stop it
+```
+
+- **What is sent:** your files as they are now, without git history. Ignored files and files that look like secrets (`.env`, keys, credentials) stay on your computer. Add `--dry-run` to see what would go.
+- **Where it runs:** on a [BoxLite](https://boxlite.ai) computer of its own, deleted after the job. It reaches only Argo, GitHub, Debian and the package registries of your languages. Your sign-in never goes there.
+- **What comes back:** a new branch, `argonaut/cloud-<job>`. Your working folder is not touched. Results are kept for 7 days.
+- **Limits:** one job at a time for up to 30 minutes; three at a time for up to 2 hours on a paid plan. Tokens count towards your daily limits as usual.
+
 ## v0.2.0 — set a /goal, close your laptop
 
 - **`/goal <objective>`** — persistent goal in `.argonaut/goal.json`. Argonaut writes criteria, works the checklist, runs your verify command (tests/build), fixes failures, and only stops when verified done, blocked, or budget hit. `/goal status|pause|resume|clear`.
-- **`argonaut cloud "task"`** — hand the task + git diff to your Argo bot computer; it keeps working while your laptop is closed. `--dry-run` previews the payload (secrets excluded/redacted).
+- **`argonaut cloud "task"`** — run a task on a cloud computer; it keeps working while your laptop is closed. [How it works](#cloud-jobs).
 - **`argo/auto` router** — picks explore/simple/hard/security models per task, with refusal fallback to uncensored models. Pick it in the model picker or `-m argo/auto`.
 - **`argonaut import`** — bring your Claude Code / Codex setup (instructions, MCP servers, skills). Secrets are never imported. Keep your setup, drop the $20 subscription.
 - **`/rewind`, `/diff`, `/plan`, subagents, `/usage`** — checkpoints before edits, per-file diff review, plan mode, parallel explore/review/fix agents, plan + daily-limit meter.
@@ -128,7 +145,7 @@ Argonaut is built for that work:
   and Symbiosis v2 / Palamedes / Cerberus 10M tokens/day signed out.
   A free Argo account (Scout) raises that to Qwen 20M/day, Symbiosis
   v2 / Palamedes / Cerberus 20M/day and 20M/day shared by Sol and the other
-  free models, and unlocks 16 hosted models, cloud handoff and priority.
+  free models, and unlocks 16 hosted models, cloud jobs and priority.
   Paid plans add more models and higher limits.
 - **Bring your own keys too** — Anthropic, OpenAI, Google, OpenRouter, or a
   local Ollama, if you prefer.
@@ -161,7 +178,7 @@ argonaut
 That's it — no login, no API key. Ask for what you want built, fixed or
 explained. Run `argonaut login` anytime for Scout limits (Qwen 20M/day,
 Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other
-free models), more models, cloud handoff and priority.
+free models), more models, cloud jobs and priority.
 
 Prebuilt binaries for Linux, macOS and Windows are on the
 [releases page](https://github.com/Celaris-dev1/Argonaut/releases).
@@ -288,7 +305,7 @@ Free account — Scout (`argonaut login`): Qwen 20M tokens/day,
 Symbiosis v2 / Palamedes / Cerberus 20M/day, and 20M/day shared by GPT-6.1 Sol
 and the other free models. 16 hosted models, including Nemotron 3 Ultra Uncensored (the
 signed-in default), Qwen4 35B Abliterated, DeepSeek V4.1 Flash, GLM 5.3
-Flash, Mistral Large 4 and MiniMax M3.1 Flash, plus cloud handoff and
+Flash, Mistral Large 4 and MiniMax M3.1 Flash, plus cloud jobs and
 priority.
 
 Paid Argo plans add GPT-6.3 Astra, Kimi K3.1 Pro, Kimi K3, GLM 5.3 and Qwen 3.8 with
@@ -304,13 +321,13 @@ day, GPT-6.1 Sol at 5M tokens a day, and Symbiosis v2 / Palamedes /
 Cerberus free at 10M tokens/day. Sign in with a free Argo account
 (Scout) for Qwen 20M/day, Symbiosis v2 / Palamedes /
 Cerberus 20M/day, 20M/day shared by Sol and the other free models and 16 hosted models, cloud
-handoff and priority. Paid Argo plans raise limits and add models.
+jobs and priority. Paid Argo plans raise limits and add models.
 
 **Do I need an API key or an account?**
 No. Qwen, Sol and Symbiosis v2 / Palamedes / Cerberus work
 immediately, no login, no key. `/login` is optional and unlocks Scout
 limits (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus
-20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and
+20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and
 priority. Bring-your-own-key is optional too.
 
 **What does "uncensored" mean here?**

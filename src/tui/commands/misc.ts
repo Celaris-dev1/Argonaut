@@ -448,13 +448,13 @@ async function pursueGoal(ctx: SlashCtx, cwd: string): Promise<void> {
 
 export const cloudCommand: SlashCommand = {
   name: 'cloud',
-  description: 'Hand task + diff to your Argo bot computer: /cloud [task] [--dry-run]',
-  args: '[task] [--dry-run]',
+  description: 'Run a task on a cloud computer: /cloud [task | list | watch | pull | stop]',
+  args: '[task | list | watch | pull | stop]',
   async run(args, ctx) {
     const { cloudMain } = await import('../../cli/cloud.ts');
-    const argv = args.trim() ? [args.trim()] : [];
-    if (args.includes('--dry-run')) argv.push('--dry-run');
-    await cloudMain(argv, { cwd: ctx.cwd ?? process.cwd(), out: (s) => ctx.print(s.trimEnd()), err: (s) => notify(ctx, s.trim(), 'error') });
+    const dryRun = /(?:^|\s)--dry-run$/.test(args.trim());
+    const text = args.trim().replace(/\s*--dry-run$/, '');
+    await cloudMain([...(dryRun ? ['--dry-run'] : []), '--', text], { follow: false, cwd: ctx.cwd ?? process.cwd(), out: (s) => ctx.print(s.trimEnd()), err: (s) => notify(ctx, s.trim(), 'error') });
   },
 };
 

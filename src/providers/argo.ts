@@ -4,7 +4,7 @@
  * (10M tokens/day), GPT-6.1 Sol (5M tokens/day) and Symbiosis v2 /
  * Palamedes / Cerberus (free, 10M tokens/day), capped per device per day by
  * the server. `argonaut login` is optional and unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models,
- * more models, cloud handoff and priority. It speaks chat completions, so the wire format is the
+ * more models, cloud jobs and priority. It speaks chat completions, so the wire format is the
  * shared OpenAI-compatible adapter; this module adds what is specific to
  * Argo: the sign-in token and its refresh, the device and session headers,
  * the per-request signature, and the failure rules (429 and 403-blocked are
@@ -244,9 +244,9 @@ function loginUnlocksMore(anon = false): ArgoError {
     anon
       ? 'Argo: the anonymous request was rejected. Qwen 10M/day, Sol 5M/day ' +
           'and Symbiosis v2/Palamedes/Cerberus need no login; run `argonaut login` ' +
-          'to unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority.'
+          'to unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and priority.'
       : 'Argo: the sign-in has expired or was rejected. Run `argonaut login` to ' +
-          'unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud handoff and priority, or `argonaut logout` to ' +
+          'unlock Scout (Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models), more models, cloud jobs and priority, or `argonaut logout` to ' +
           'keep using Qwen/Sol/Symbiosis v2/Palamedes/Cerberus without login.',
   );
 }
@@ -547,11 +547,13 @@ class ArgoProvider implements Provider {
   }
 
   /**
-   * The saved token, refreshed first when it expires within a week, or null
+   * The token in ARGONAUT_TOKEN, for machines nobody signs in on, or the saved one, refreshed first when it expires within a week, or null
    * for anonymous mode. No sign-in — or one that can no longer be refreshed —
    * falls back to the free anon models instead of blocking the run.
    */
   private async currentSignIn(): Promise<ArgoSignIn | null> {
+    const given = this.env.ARGONAUT_TOKEN?.trim();
+    if (given) return { token: given, expiresAt: null };
     const stored = await loadSignIn(this.ctx.keychain).catch(() => null);
     if (!stored) return null;
     if (stored.expiresAt === null || stored.expiresAt - Date.now() > REFRESH_BEFORE_MS) return stored;
@@ -614,6 +616,7 @@ export async function defaultModelSpec(
     const key = await resolveApiKey({ provider: id, keychain, env });
     if (key) return undefined;
   }
+  if (env.ARGONAUT_TOKEN?.trim()) return ARGO_SIGNED_IN_DEFAULT_MODEL;
   const signIn = await loadSignIn(keychain).catch(() => null);
   const signedIn = signIn !== null && (signIn.expiresAt === null || signIn.expiresAt > Date.now());
   return signedIn ? ARGO_SIGNED_IN_DEFAULT_MODEL : ARGO_DEFAULT_MODEL;

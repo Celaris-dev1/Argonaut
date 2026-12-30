@@ -213,7 +213,7 @@ export function fallbackParseArgs(argv: string[]): CliArgs {
 
 export const USAGE = `argonaut ${VERSION} — a terminal coding agent
 
-Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. \`argonaut login\` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud handoff and priority.
+Free with no login: Qwen 10M/day, Sol 5M/day, Symbiosis v2/Palamedes/Cerberus 10M/day. \`argonaut login\` unlocks Scout: Qwen 20M/day, Symbiosis v2/Palamedes/Cerberus 20M/day, 20M/day shared by Sol and the other free models, more models, cloud jobs and priority.
 
 Usage:
   argonaut                    open the interactive TUI
@@ -229,7 +229,7 @@ Usage:
   argonaut doctor             check the local installation
   argonaut skills <sub>       list/add/new/remove drop-in skills
   argonaut goal [objective]   persistent goal: status|pause|resume|clear, or set one
-  argonaut cloud ["task"]     hand task + diff to your Argo bot (--dry-run to preview)
+  argonaut cloud ["task"]     run a task on a cloud computer; then list, watch, pull or stop
   argonaut import [--dry-run] import Claude Code / Codex setup (no secrets)
   argonaut usage              plan + daily limits (alias: whoami)
   argonaut debug paths [k]    print resolved data/config/cache/log/db paths
@@ -385,7 +385,8 @@ export async function main(argv: string[], io: MainIO = {}): Promise<number> {
 
   // --help / --version are handled before any parsing or wiring so they work
   // even in a broken environment (contract: args + cli wiring fix).
-  if (argv.includes('--help') || argv.includes('-h')) {
+  // `cloud` has its own.
+  if (argv[0] !== 'cloud' && (argv.includes('--help') || argv.includes('-h'))) {
     out(USAGE);
     return EXIT.ok;
   }
