@@ -226,7 +226,7 @@ describe('openrouter streaming', () => {
     ];
     const p = new OpenRouterProvider({}, ctx(new FakeHttpClient(sse)));
     const deltas = await collect(p.stream(makeReq()));
-    expect(deltas[0]).toEqual({ type: 'reasoning', text: 'thinking...' });
+    expect(deltas[0]).toEqual({ type: 'reasoning', text: 'thinking...', field: 'reasoning' });
     expect(deltas[1]).toEqual({ type: 'text', text: 'answer' });
   });
 

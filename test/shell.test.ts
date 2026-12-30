@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeDir } from './remove-dir.ts';
 
 /**
  * This module is tested in isolation: any sibling module that has not been
@@ -154,13 +155,16 @@ function makeCtx(opts: {
 }
 
 let dir: string;
+// Git's bash prints `/c/x` unless asked for the Windows form.
+const PWD = process.platform === 'win32' ? 'cygpath -w "$PWD"' : 'pwd';
 
 beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'argo-shell-'));
+  // The real path, because that is what a shell reports.
+  dir = await realpath(await mkdtemp(join(tmpdir(), 'argo-shell-')));
 });
 
 afterAll(async () => {
-  await rm(dir, { recursive: true, force: true });
+  await removeDir(dir);
 });
 
 // ---------------------------------------------------------------------------
@@ -171,11 +175,10 @@ describe('shell tool metadata', () => {
   test('exposes the contract name and required fields', () => {
     expect(shellTool.name).toBe('shell');
     expect(shellTool.isReadOnly).toBe(false);
-    expect(shellTool.schema.required).toEqual(['command', 'description']);
+    expect(shellTool.schema.required).toEqual(['command']);
     expect(Object.keys(shellTool.schema.properties as Record<string, unknown>).sort()).toEqual([
       'background',
       'command',
-      'description',
       'timeout',
       'workdir',
     ]);
@@ -196,11 +199,9 @@ describe('input validation', () => {
     );
   });
 
-  test('rejects a missing description', async () => {
+  test('needs nothing but a command', async () => {
     const { ctx } = makeCtx({ cwd: dir });
-    await expect(shellTool.execute({ command: 'true' } as any, ctx)).rejects.toThrow(
-      /description/,
-    );
+    expect((await shellTool.execute({ command: 'echo hello' }, ctx)).text).toContain('hello');
   });
 
   test('rejects a non-positive timeout', async () => {
@@ -236,7 +237,7 @@ describe('execution', () => {
 
   test('runs in ctx.cwd by default', async () => {
     const { ctx } = makeCtx({ cwd: dir });
-    const out = await shellTool.execute({ command: 'pwd', description: 'pwd' }, ctx);
+    const out = await shellTool.execute({ command: PWD, description: 'pwd' }, ctx);
     expect(out.text.trim()).toBe(dir);
   });
 
@@ -246,19 +247,20 @@ describe('execution', () => {
     await Bun.write(join(sub, '.keep'), '');
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute(
-      { command: 'pwd', workdir: 'nested', description: 'pwd' },
+      { command: PWD, workdir: 'nested', description: 'pwd' },
       ctx,
     );
     expect(out.text.trim()).toBe(sub);
   });
 
   test('honours an absolute workdir', async () => {
+    const other = await realpath(tmpdir());
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute(
-      { command: 'pwd', workdir: '/tmp', description: 'pwd' },
+      { command: PWD, workdir: other, description: 'pwd' },
       ctx,
     );
-    expect(out.text.trim()).toBe('/tmp');
+    expect(out.text.trim()).toBe(other);
   });
 
   test('propagates the environment', async () => {
@@ -307,6 +309,26 @@ describe('timeout', () => {
     expect(out.text).toContain('timed out after 120ms');
   });
 
+  test('stops everything the command started, not just the shell', async () => {
+    const { ctx } = makeCtx({ cwd: dir });
+    const marker = join(dir, 'outlived');
+    await shellTool.execute(
+      { command: `(sleep 1; touch ${marker}) & sleep 5`, description: 'tree', timeout: 100 },
+      ctx,
+    );
+    await Bun.sleep(1200);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  });
+
+  test('returns when the command exits, even if a child keeps the output open', async () => {
+    const { ctx } = makeCtx({ cwd: dir });
+    const started = Date.now();
+    const out = await shellTool.execute({ command: 'sleep 4 & echo ready', description: 'server' }, ctx);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(out.text).toContain('ready');
+    expect(out.text).toContain('still running');
+  });
+
   test('a fast command is not reported as timed out', async () => {
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute({ command: 'echo ok', description: 'fast' }, ctx);
@@ -338,6 +360,19 @@ describe('output spilling', () => {
     expect(contents).toBe('a'.repeat(80_000));
   });
 
+  test('returns the end of long output, where failures are reported', async () => {
+    const { ctx } = makeCtx({ cwd: dir });
+    const out = await shellTool.execute(
+      { command: 'echo FIRST; head -c 80000 /dev/zero | tr "\\0" "a"; echo; echo "1 test failed"; exit 1', description: 'big' },
+      ctx,
+    );
+    expect(out.text).toContain('FIRST');
+    expect(out.text).toContain('1 test failed');
+    expect(out.text).toContain('[exit code: 1]');
+    expect(out.text.length).toBeLessThan(25_000);
+    expect(out.spilledToFile!.startsWith(dir)).toBe(false);
+  });
+
   test('does not spill output below the threshold', async () => {
     const { ctx } = makeCtx({ cwd: dir });
     const out = await shellTool.execute(
@@ -358,13 +393,69 @@ describe('background execution', () => {
     const { ctx } = makeCtx({ cwd: dir });
     const started = Date.now();
     const out = await shellTool.execute(
-      { command: 'sleep 5', description: 'bg', background: true },
+      { command: 'sleep 5', background: true },
       ctx,
     );
     expect(Date.now() - started).toBeLessThan(2000);
     expect(out.text).toMatch(/job_/);
-    expect(out.text).toContain('bg');
+    expect(out.text).toContain('sleep 5');
   });
+
+  test('its output can be read with task_output', async () => {
+    const { taskOutputTool } = await import('../src/tools/jobs');
+    const { ctx } = makeCtx({ cwd: dir });
+    const out = await shellTool.execute({ command: 'echo from-the-job', description: 'bg', background: true }, ctx);
+    const id = /job_\w+/.exec(out.text)![0];
+    await Bun.sleep(200);
+    expect((await taskOutputTool.execute({ id }, ctx)).text).toContain('from-the-job');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// idle commands
+// ---------------------------------------------------------------------------
+
+// Windows does not tell how much processor time a command and its children used.
+describe.skipIf(process.platform === 'win32')('a command that does nothing', () => {
+  const idleCtx = (idleMs: number): any => ({ ...makeCtx({ cwd: dir }).ctx, idleMs });
+
+  test('goes on in the background, with all its output', async () => {
+    const { taskOutputTool } = await import('../src/tools/jobs');
+    const ctx = idleCtx(600);
+    const go = join(dir, 'go');
+    await rm(go, { force: true });
+    // A shell that waits for a pipe is as idle as a test that waits for a server.
+    const command = `echo before; mkfifo '${go}'; read line < '${go}'; echo after $line`;
+    const out = await shellTool.execute({ command, timeout: 60_000 }, ctx);
+    expect(out.text).toContain('before');
+    expect(out.text).not.toContain('after');
+    expect(out.text).toContain('idle');
+    const id = /job_\w+/.exec(out.text)![0];
+    expect((await taskOutputTool.execute({ id }, ctx)).text).toContain('running');
+
+    await Bun.write(Bun.file(go), 'all\n');
+    const end = (await taskOutputTool.execute({ id, wait: true }, ctx)).text;
+    expect(end).toContain('exited (exit 0)');
+    expect(end).toContain('before');
+    expect(end).toContain('after all');
+    await rm(go, { force: true });
+  }, 60_000);
+
+  test('still ends at its timeout', async () => {
+    const { defaultJobRegistry } = await import('../src/tools/jobs');
+    const out = await shellTool.execute({ command: 'sleep 60', timeout: 3_000 }, idleCtx(300));
+    const info = await defaultJobRegistry.wait(/job_\w+/.exec(out.text)![0]);
+    expect(info.status).toBe('timeout');
+  }, 30_000);
+
+  test('is not one that works or prints', async () => {
+    const work = 'end=$(($(date +%s) + 3)); while [ $(date +%s) -lt $end ]; do :; done; echo worked';
+    const print = 'for i in 1 2 3 4 5 6 7 8 9 10; do echo $i; sleep 0.3; done; echo printed';
+    const [a, b] = await Promise.all([work, print].map((command) => shellTool.execute({ command, timeout: 60_000 }, idleCtx(1_500))));
+    expect(a!.text).toBe('worked');
+    expect(b!.text).toEndWith('printed');
+    expect(b!.text).not.toContain('idle');
+  }, 60_000);
 });
 
 // ---------------------------------------------------------------------------

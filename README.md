@@ -35,6 +35,28 @@ irm https://argoai.top/argonaut/install.ps1 | iex
 
 ![Argonaut home screen](docs/argonaut-home.png)
 
+## v0.4.0: a stronger agent
+
+- **Longer tasks hold together.** Old tool output is trimmed before anything is
+  summarised, a prompt that turns out too long is compacted and sent again, and
+  a model that repeats itself, goes silent or gets cut off is put back on track.
+- **Edits land.** Near-miss edits and malformed tool calls are repaired when
+  there is one way to read them, and refused when there is not.
+- **MCP servers**, local or over HTTP: `argonaut mcp add <name> <command or URL>`.
+  Large tool sets are searched when needed instead of filling every prompt.
+- **`/goal` checks for itself.** Argonaut runs your test command after each turn
+  and stops when it passes, not when the model says it is done.
+- **`argonaut --worktree`** works in a separate checkout on its own branch.
+- **`argonaut acp`** runs Argonaut inside editors that speak the Agent Client
+  Protocol, such as Zed.
+- **Hooks, formatters and language servers** run around edits, and Claude Code
+  hooks work unchanged.
+- **Projects cannot surprise you.** Settings that come with a repository and
+  could run code or skip questions wait until you approve them
+  (`argonaut trust`).
+- **Subagents** run in parallel or in the background, under the same permissions
+  and budget as the session that started them.
+
 ## v0.3.5: signing in is optional, and now it says so
 
 - **After a good answer, Argonaut mentions that signing in is free and doubles
@@ -210,6 +232,52 @@ argonaut skills path
 skills folder, and never runs install scripts. Project skills live in
 `.argonaut/skills/`.
 
+## Extend it
+
+```sh
+argonaut mcp add files npx -y @modelcontextprotocol/server-filesystem .
+argonaut mcp add -H "Authorization: Bearer {env:TOKEN}" tracker https://example.com/mcp
+argonaut mcp test
+```
+
+A project's `.mcp.json` is read too. Servers that need a browser sign-in
+(OAuth) and the old SSE transport are not supported yet.
+
+Hooks, formatters and language servers go in `settings.json`, yours or the
+project's `.argonaut/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "shell", "hooks": [{ "type": "command", "command": "./check-command.sh" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "npm test >&2 || exit 2" }] }]
+  },
+  "format": true,
+  "lsp": true
+}
+```
+
+A hook gets the event as JSON on stdin. Exit code 2 blocks the action and
+tells the model why. The events are `SessionStart`, `UserPromptSubmit`,
+`PreToolUse`, `PostToolUse` and `Stop`.
+
+In an editor with Agent Client Protocol support, set the agent command to
+`argonaut acp`.
+
+## Permissions
+
+| Mode | What happens without asking |
+|---|---|
+| `ask` | reading the opened folder, and commands that only look (`ls`, `git diff`) |
+| `accept-edits` | the same, and editing files in the folder |
+| `plan` | looking only; nothing can be changed |
+| `dont-ask` | what your rules allow; everything else is refused |
+| `yolo` | everything, except changes to protected files |
+
+Headless runs have nobody to ask: `ask`, `accept-edits` and `yolo` approve
+what comes up, so use `--mode plan` or `--mode dont-ask` where that matters.
+Commands run on your machine with your rights. There is no sandbox.
+
 ## Models
 
 No login: Qwen4 35B Abliterated (10M tokens a day per device), GPT-6.1
@@ -268,8 +336,16 @@ tools. Then open an issue with its output.
 ```sh
 bun install
 bun run src/cli.ts
-bun test
+bun run test
 ```
+
+## Thanks
+
+Argonaut learned from other open source agents:
+[opencode](https://github.com/anomalyco/opencode),
+[Pi](https://github.com/badlogic/pi-mono),
+[T3 Code](https://github.com/pingdotgg/t3code) and
+[Kilo Code](https://github.com/Kilo-Org/kilocode).
 
 ---
 

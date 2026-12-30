@@ -305,8 +305,11 @@ describe('skills wave-2', () => {
         watcher.onChange((skills) => resolvePromise(skills));
       });
 
-      await write(join(dir, 'SKILL.md'), '---\nname: live\n---\nversion two\n');
-      const updated = await changed;
+      // macOS starts watching a moment late, so a single early change could go unseen.
+      const save = () => write(join(dir, 'SKILL.md'), '---\nname: live\n---\nversion two\n');
+      await save();
+      const again = setInterval(save, 200);
+      const updated = await changed.finally(() => clearInterval(again));
 
       expect(updated.map((s) => s.body)).toEqual(['version two']);
       expect(watcher.current().map((s) => s.body)).toEqual(['version two']);
@@ -343,10 +346,11 @@ describe('skills wave-2', () => {
       off();
 
       await write(join(root, '.argonaut', 'skills', 'later', 'SKILL.md'), '---\nname: later\n---\nbody\n');
-      await new Promise((r) => setTimeout(r, 150));
+      const names = () => watcher.current().map((s) => s.name);
+      for (let i = 0; i < 200 && names().length === 0; i++) await Bun.sleep(20);
 
+      expect(names()).toEqual(['later']);
       expect(calls).toBe(0);
-      expect(watcher.current().map((s) => s.name)).toEqual(['later']);
     } finally {
       await watcher.close();
     }

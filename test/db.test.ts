@@ -1,18 +1,19 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Db, SCHEMA_VERSION } from '../src/storage/db';
 import { MIGRATIONS } from '../src/storage/migrations';
 import { ArgoError } from '../src/core/errors';
+import { removeDir } from './remove-dir.ts';
 
 let dir: string;
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'argo-db-'));
 });
-afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
+afterEach(async () => {
+  await removeDir(dir);
 });
 
 describe('Db', () => {

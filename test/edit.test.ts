@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileMode } from './file-mode.ts';
 import { ArgoError, Codes } from '../src/core/errors';
 import { editTool } from '../src/tools/edit';
 import type { ToolCtx } from '../src/tools/interface';
@@ -134,7 +135,7 @@ describe('edit tool — happy path', () => {
 
     await editTool.execute({ path: 'run.sh', old: 'hi', new: 'bye' }, makeCtx(dir, sessions));
     const info = await stat(abs);
-    expect(info.mode & 0o777).toBe(0o755);
+    expect(info.mode & 0o777).toBe(fileMode(0o755));
   });
 
   test('tolerates CRLF files when the model sends LF', async () => {

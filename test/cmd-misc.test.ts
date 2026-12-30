@@ -19,7 +19,6 @@ import {
   planCommand,
   registerMiscCommands,
   tasksCommand,
-  wave3Commands,
   type SlashCommand,
   type SlashCtx,
   type SlashRegistryLike,
@@ -92,9 +91,6 @@ describe('/help', () => {
     for (const c of miscCommands) {
       expect(text).toContain(`/${c.name}`);
     }
-    // wave-3 stubs appear in the listing too
-    expect(text).toContain('/mcp');
-    expect(text).toContain('/share');
     // no duplicate command rows (the footer hint also mentions /help)
     const rows = captured.lines.filter((l) => l.trimStart().startsWith('/help'));
     expect(rows).toHaveLength(1);
@@ -230,20 +226,20 @@ describe('/plan', () => {
 /* ------------------------------------------------------------------ */
 
 describe('/tasks', () => {
-  test('empty checklist prints a hint', () => {
+  test('empty checklist prints a hint', async () => {
     const { ctx, captured } = makeCtx();
-    tasksCommand.run('', ctx);
+    await tasksCommand.run('', ctx);
     expect(captured.lines.join(' ')).toContain('no tasks yet');
   });
 
-  test('renders each task with a status glyph and label', () => {
+  test('renders each task with a status glyph and label', async () => {
     const items: TaskItem[] = [
       { content: 'write tests', status: 'completed' },
       { content: 'ship it', status: 'in_progress', activeForm: 'shipping it' },
       { content: 'celebrate', status: 'pending' },
     ];
     const { ctx, captured } = makeCtx({ client: { tasks: () => items } });
-    tasksCommand.run('', ctx);
+    await tasksCommand.run('', ctx);
     const text = captured.lines.join('\n');
     expect(text).toContain('Tasks (3)');
     expect(text).toContain('[x] write tests');
@@ -348,26 +344,17 @@ describe('/editor', () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Wave-3 stubs + registration                                         */
+/* Registration                                         */
 /* ------------------------------------------------------------------ */
 
-describe('wave-3 stubs and registration', () => {
-  test('each stub announces wave 3', async () => {
-    expect(wave3Commands.map((c) => c.name)).toEqual(['plugins', 'hooks']);
-    for (const c of wave3Commands) {
-      const { ctx, captured } = makeCtx();
-      await c.run('', ctx);
-      expect(captured.lines[0]).toBe(`/${c.name} is available in wave 3`);
-    }
-  });
-
+describe('registration', () => {
   test('registerMiscCommands registers the full set', () => {
     const reg = new MemoryRegistry();
     registerMiscCommands(reg);
     const names = reg.commands.map((c) => c.name);
     expect(names).toEqual([
       'help', 'exit', 'btw', 'plan', 'tasks', 'doctor', 'login', 'logout', 'editor',
-      'goal', 'cloud', 'usage', 'agents', 'share', 'mcp', 'skills', 'plugins', 'hooks',
+      'goal', 'cloud', 'usage', 'agents', 'mcp', 'skills', 'hooks', 'trust',
     ]);
   });
 

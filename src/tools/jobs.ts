@@ -19,6 +19,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ArgoError, Codes } from '../core/errors';
 import { newId } from '../lib/id';
+import { killTree } from '../lib/process';
+import { shellSpec } from '../lib/shell';
 import type { ToolOutput } from '../core/types';
 import type { Tool, ToolCtx } from './interface';
 
@@ -71,8 +73,6 @@ export interface JobRegistryOptions {
   outputDir?: string;
   /** Hard cap per job in ms. Defaults to {@link HEADLESS_MAX_MS}. */
   maxDurationMs?: number;
-  /** Shell used to interpret commands. Defaults to platform-appropriate. */
-  shell?: string;
   /** Base environment for spawned jobs. Defaults to `process.env`. */
   env?: NodeJS.ProcessEnv;
   /** Invoked whenever a job terminates. */
@@ -86,31 +86,20 @@ export interface StartOptions {
   maxDurationMs?: number;
 }
 
+export interface AdoptOptions extends StartOptions {
+  /** What the command printed before. */
+  output?: string;
+}
+
 interface JobRecord extends JobInfo {
   child?: ChildProcess;
+  /** Record how the job ended. Only the first call counts. */
+  end?: (code: number | null, signal: NodeJS.Signals | null) => void;
   timer?: ReturnType<typeof setTimeout>;
   stream?: WriteStream;
   waiters: Array<(info: JobInfo) => void>;
   stopRequested: boolean;
   timedOut: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Shell helpers
-// ---------------------------------------------------------------------------
-
-function defaultShell(): string {
-  if (process.platform === 'win32') return process.env.COMSPEC || 'cmd.exe';
-  return process.env.SHELL || '/bin/sh';
-}
-
-function shellArgs(shell: string, command: string): string[] {
-  const base = shell.toLowerCase();
-  if (base.endsWith('cmd.exe') || base.endsWith('cmd')) return ['/d', '/s', '/c', command];
-  if (base.endsWith('powershell.exe') || base.endsWith('powershell') || base.endsWith('pwsh')) {
-    return ['-NoProfile', '-NonInteractive', '-Command', command];
-  }
-  return ['-c', command];
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +151,6 @@ export class JobRegistry {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly outputDir: string;
   private readonly maxDurationMs: number;
-  private readonly shell: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly onExit?: (info: JobInfo) => void;
   private exitHookInstalled = false;
@@ -170,26 +158,54 @@ export class JobRegistry {
   constructor(opts: JobRegistryOptions = {}) {
     this.outputDir = opts.outputDir ?? join(tmpdir(), 'argonaut-jobs');
     this.maxDurationMs = opts.maxDurationMs ?? HEADLESS_MAX_MS;
-    this.shell = opts.shell ?? defaultShell();
     this.env = opts.env ?? process.env;
     this.onExit = opts.onExit;
   }
 
   /** Start a background command. Returns the job id. */
   start(cmd: string, opts: StartOptions = {}): string {
+    const record = this.add(cmd, opts.cwd);
+    let child: ChildProcess;
+    try {
+      const shell = shellSpec();
+      child = spawn(shell.file, [...shell.args, cmd], {
+        cwd: record.cwd,
+        env: { ...this.env, ...(opts.env ?? {}) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
+    } catch (err) {
+      record.status = 'failed';
+      this.finish(record);
+      return record.id;
+    }
+    this.follow(record, child, opts.maxDurationMs);
+    return record.id;
+  }
+
+  /** Go on with a command that already runs. Its output must not be read by anyone else. */
+  adopt(child: ChildProcess, cmd: string, opts: AdoptOptions = {}): string {
+    const record = this.add(cmd, opts.cwd, opts.output);
+    this.follow(record, child, opts.maxDurationMs);
+    return record.id;
+  }
+
+  /** A record for a new job, with its output file. */
+  private add(cmd: string, dir?: string, output = ''): JobRecord {
     if (typeof cmd !== 'string' || cmd.trim() === '') {
       throw new ArgoError(Codes.ToolFailed, 'JobRegistry.start: command must be a non-empty string');
     }
 
     const id = newId('job');
-    const cwd = opts.cwd ?? process.cwd();
+    const cwd = dir ?? process.cwd();
     const outputFile = join(this.outputDir, `${id}.log`);
 
     try {
       mkdirSync(this.outputDir, { recursive: true });
       // Create the log eagerly so callers can rely on `outputFile` existing
       // even before the job has produced any output.
-      appendFileSync(outputFile, '');
+      appendFileSync(outputFile, output, { mode: 0o600 });
     } catch (err) {
       throw new ArgoError(Codes.ToolFailed, `cannot create job output file ${outputFile}`, err);
     }
@@ -211,25 +227,15 @@ export class JobRegistry {
       timedOut: false,
     };
     this.jobs.set(id, record);
+    return record;
+  }
 
-    let child: ChildProcess;
-    try {
-      child = spawn(this.shell, shellArgs(this.shell, cmd), {
-        cwd,
-        env: { ...this.env, ...(opts.env ?? {}) },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
-      });
-    } catch (err) {
-      record.status = 'failed';
-      this.finish(record);
-      return id;
-    }
-
+  /** Keep a job's output, and notice how it ends. */
+  private follow(record: JobRecord, child: ChildProcess, maxDurationMs = this.maxDurationMs): void {
     record.child = child;
     record.pid = child.pid ?? undefined;
 
-    const stream = createWriteStream(outputFile, { flags: 'a' });
+    const stream = createWriteStream(record.outputFile, { flags: 'a' });
     stream.on('error', () => {
       /* output file may vanish during cleanup; never crash the registry */
     });
@@ -251,7 +257,7 @@ export class JobRegistry {
       closeStream(() => this.finish(record));
     });
 
-    child.on('close', (code, signal) => {
+    record.end = (code, signal) => {
       if (record.done) return;
       let status: JobStatus;
       if (record.timedOut) status = 'timeout';
@@ -262,9 +268,10 @@ export class JobRegistry {
       record.signal = signal;
       record.status = status;
       closeStream(() => this.finish(record));
-    });
+    };
+    child.on('close', record.end);
 
-    const cap = opts.maxDurationMs ?? this.maxDurationMs;
+    const cap = maxDurationMs;
     if (Number.isFinite(cap) && cap > 0) {
       record.timer = setTimeout(() => {
         if (record.done) return;
@@ -279,7 +286,6 @@ export class JobRegistry {
     }
 
     this.installExitHook();
-    return id;
   }
 
   /** Read the current (or final) output of a job. */
@@ -361,19 +367,13 @@ export class JobRegistry {
   private kill(record: JobRecord, signal: NodeJS.Signals): void {
     const child = record.child;
     if (!child || record.done) return;
-    try {
-      if (process.platform !== 'win32' && child.pid) {
-        try {
-          process.kill(-child.pid, signal);
-          return;
-        } catch {
-          /* fall through to child.kill */
-        }
-      }
-      child.kill(signal);
-    } catch {
-      /* already gone */
-    }
+    killTree(child, signal);
+    if (process.platform !== 'win32') return;
+    // Windows cannot find what a command left behind once the command is gone, and the output stays
+    // open for as long as that runs. A stopped job must not wait for it.
+    const end = (): void => void setTimeout(() => record.end?.(child.exitCode, child.signalCode), 300);
+    if (child.exitCode !== null || child.signalCode !== null) end();
+    else child.once('exit', end);
   }
 
   private finish(record: JobRecord): void {

@@ -6,8 +6,6 @@ import {
   PermissionBridge,
   SimplePermissionDialog,
   SimpleQuestionDialog,
-  WRITE_ACTIONS,
-  autoApprove,
   type AppLike,
   type ClientLike,
   type DialogHandle,
@@ -60,32 +58,8 @@ function bridge(opts: {
     bus: opts.bus,
     client: opts.client,
     app: opts.app,
-    getMode: () => opts.mode ?? 'ask',
   });
 }
-
-describe('autoApprove', () => {
-  test('yolo approves everything', () => {
-    expect(autoApprove('yolo', req('1', 'shell'))).toBe(true);
-    expect(autoApprove('yolo', req('2', 'edit'))).toBe(true);
-  });
-
-  test('accept-edits approves write actions only', () => {
-    expect(WRITE_ACTIONS.has('edit')).toBe(true);
-    expect(autoApprove('accept-edits', req('1', 'edit'))).toBe(true);
-    expect(autoApprove('accept-edits', req('2', 'write'))).toBe(true);
-    expect(autoApprove('accept-edits', req('3', 'multiedit'))).toBe(true);
-    expect(autoApprove('accept-edits', req('4', 'patch'))).toBe(true);
-    expect(autoApprove('accept-edits', req('5', 'shell'))).toBe(false);
-    expect(autoApprove('accept-edits', req('6', 'read'))).toBe(false);
-  });
-
-  test('ask never auto-approves', () => {
-    expect(autoApprove('ask', req('1', 'edit'))).toBe(false);
-    expect(autoApprove('plan', req('2', 'edit'))).toBe(false);
-    expect(autoApprove('dont-ask', req('3', 'edit'))).toBe(false);
-  });
-});
 
 describe('PermissionBridge — permission flow', () => {
   test('ask mode opens a dialog and routes the reply', () => {
@@ -122,38 +96,20 @@ describe('PermissionBridge — permission flow', () => {
     p.stop();
   });
 
-  test('accept-edits auto-approves edits without a dialog', () => {
-    const b = new EventBus();
-    const client = makeClient();
-    const app = makeApp();
-    const p = bridge({ bus: b, client, app, mode: 'accept-edits' });
-    p.start();
-
-    b.emit('permission.request', { sessionId: 's1', req: req('r1', 'edit') });
-    expect(app.open).toHaveLength(0);
-    expect(client.replies).toEqual([['r1', 'once']]);
-
-    // shell still asks
-    b.emit('permission.request', { sessionId: 's1', req: req('r2', 'shell') });
-    expect(app.open).toHaveLength(1);
-    p.stop();
-  });
-
-  test('yolo auto-approves everything without a dialog', () => {
-    const b = new EventBus();
-    const client = makeClient();
-    const app = makeApp();
-    const p = bridge({ bus: b, client, app, mode: 'yolo' });
-    p.start();
-
-    b.emit('permission.request', { sessionId: 's1', req: req('r1', 'shell') });
-    b.emit('permission.request', { sessionId: 's1', req: req('r2', 'edit') });
-    expect(app.open).toHaveLength(0);
-    expect(client.replies).toEqual([
-      ['r1', 'once'],
-      ['r2', 'once'],
-    ]);
-    p.stop();
+  // The engine applies the mode before it asks, so whatever still arrives here needs the
+  // user: a protected path in yolo, for example.
+  test('a request is never answered without the user, whatever the mode', () => {
+    for (const mode of ['accept-edits', 'yolo'] as const) {
+      const b = new EventBus();
+      const client = makeClient();
+      const app = makeApp();
+      const p = bridge({ bus: b, client, app, mode });
+      p.start();
+      b.emit('permission.request', { sessionId: 's1', req: req('r1', 'edit') });
+      expect(app.open).toHaveLength(1);
+      expect(client.replies).toHaveLength(0);
+      p.stop();
+    }
   });
 
   test('requests queue while a dialog is open, then present in order', () => {

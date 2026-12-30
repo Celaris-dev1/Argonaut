@@ -12,8 +12,11 @@
  *   /logout    drop provider credentials (delegates to `cli/auth`)
  *   /editor    show the external editor configuration
  *
- * Wave-3 stubs (registered so completion/palette sees them):
- *   /mcp /plugins /hooks /skills /agents /share
+ *   /mcp       connected MCP servers and their tools
+ *   /hooks     configured hooks
+ *   /agents    agents that can be used
+ *   /skills    skills that can be used
+ *   /trust     project settings waiting for approval
  *
  * Like the sibling command modules, the `SlashCommand`/`SlashCtx` shapes are
  * declared structurally so this file composes with the rest of the TUI
@@ -22,6 +25,8 @@
  */
 
 import { doctor } from '../../cli/doctor.ts';
+import type { HooksConfig } from '../../config/extensions.ts';
+import type { Untrusted } from '../../config/trust.ts';
 import { authMain, type AuthIO, type AuthOptions } from '../../cli/auth.ts';
 
 /* ------------------------------------------------------------------ */
@@ -53,12 +58,15 @@ export interface TaskItem {
 
 /** The slice of TuiClient that misc commands need. */
 export interface SlashClient {
-  state(): { model: string; agent: string; mode: string };
+  state(): { model: string; agent: string; mode: string; tokens?: { input: number; output: number } };
   setMode?(mode: string): void;
   /** Run a side question without touching session history; resolves to the answer text. */
   btw?(text: string): Promise<string>;
   /** Current task checklist, when the host tracks one. */
-  tasks?(): TaskItem[] | null;
+  tasks?(): TaskItem[] | null | Promise<TaskItem[] | null>;
+  agentList?(): Array<{ name: string; description?: string; source: string }>;
+  skillList?(): Promise<Array<{ name: string; description?: string }>>;
+  mcpStatus?(): Array<{ name: string; state: string; where: string; tools: string[]; error?: string }>;
   /** Loaded config, handed to `/doctor`. */
   config?: unknown;
   /** Optional env override for auth/doctor (tests). */
@@ -70,6 +78,10 @@ export interface SlashCtx {
   client: SlashClient;
   print(text: string): void;
   submit?(text: string): Promise<void> | void;
+  /** Whether the user interrupted the turn that just ended. */
+  interrupted?(): boolean;
+  /** Whether a turn is running now. */
+  busy?(): boolean;
   /** Registry access so /help can list every command, not just its own. */
   registry?: { list(): SlashCommand[] };
   /** Working directory (defaults to process.cwd()). */
@@ -233,8 +245,8 @@ const TASK_GLYPHS: Record<TaskItem['status'], string> = {
 export const tasksCommand: SlashCommand = {
   name: 'tasks',
   description: 'Show the current task checklist',
-  run(_args, ctx) {
-    const items = ctx.client.tasks?.() ?? null;
+  async run(_args, ctx) {
+    const items = (await ctx.client.tasks?.()) ?? null;
     if (!items || items.length === 0) {
       notify(ctx, 'no tasks yet — the agent creates a checklist when it plans multi-step work');
       return;
@@ -370,13 +382,11 @@ export const editorCommand: SlashCommand = {
 };
 
 /* ------------------------------------------------------------------ */
-/* Wave-3 stubs                                                        */
+/* Goals, plan and account                                             */
 /* ------------------------------------------------------------------ */
 
-const WAVE_3: Array<{ name: string; description: string }> = [
-  { name: 'plugins', description: 'Manage plugins' },
-  { name: 'hooks', description: 'Manage lifecycle hooks' },
-];
+/** Goals set or resumed by the user in this process, by folder. */
+const confirmedGoals = new Set<string>();
 
 export const goalCommand: SlashCommand = {
   name: 'goal',
@@ -388,13 +398,13 @@ export const goalCommand: SlashCommand = {
     const cmd = g.parseGoalCommand(args);
     const existing = g.loadGoal(cwd);
     if (cmd.kind === 'status') {
-      // Bare /goal with an active goal resumes it; with none, shows help.
-      if (existing && existing.status === 'active' && args.trim() === '' && typeof ctx.submit === 'function') {
-        ctx.print(g.formatGoalStatus(existing));
-        await ctx.submit(g.buildGoalPrompt(existing));
+      ctx.print(g.formatGoalStatus(existing));
+      if (existing && existing.status === 'active' && args.trim() === '') {
+        // The goal file may have come with the project, and its check is a command.
+        if (existing.verifyCommand === null || confirmedGoals.has(cwd)) await pursueGoal(ctx, cwd);
+        else ctx.print('/goal resume continues it, and runs its check after every turn.');
         return;
       }
-      ctx.print(g.formatGoalStatus(existing));
       if (!existing) ctx.print('Set one: /goal <objective>  (e.g. /goal migrate auth, tests green)');
       return;
     }
@@ -402,7 +412,9 @@ export const goalCommand: SlashCommand = {
     if (cmd.kind === 'pause' || cmd.kind === 'resume') {
       if (!existing) { notify(ctx, 'no goal set — /goal <objective>', 'error'); return; }
       const next = cmd.kind === 'pause' ? g.pauseGoal(existing) : g.resumeGoal(existing);
-      g.saveGoal(cwd, next); ctx.print(g.formatGoalStatus(next)); return;
+      g.saveGoal(cwd, next); ctx.print(g.formatGoalStatus(next));
+      if (cmd.kind === 'resume') await pursueGoal(ctx, cwd);
+      return;
     }
     const goal = g.createGoal(cmd.objective, {
       criteria: cmd.criteria, maxIterations: cmd.maxIterations, tokenBudget: cmd.tokenBudget,
@@ -410,10 +422,29 @@ export const goalCommand: SlashCommand = {
     });
     g.saveGoal(cwd, goal);
     ctx.print(g.formatGoalStatus(goal));
-    if (typeof ctx.submit === 'function') await ctx.submit(g.buildGoalPrompt(goal));
-    else ctx.print('Goal saved to .argonaut/goal.json — type /goal to start it.');
+    await pursueGoal(ctx, cwd);
   },
 };
+
+async function pursueGoal(ctx: SlashCtx, cwd: string): Promise<void> {
+  if (typeof ctx.submit !== 'function') {
+    ctx.print('Goal saved to .argonaut/goal.json — type /goal to start it.');
+    return;
+  }
+  if (ctx.busy?.()) return notify(ctx, 'wait for the current turn to end, then type /goal', 'error');
+  confirmedGoals.add(cwd);
+  const { runGoal } = await import('../../core/goal-runner.ts');
+  await runGoal({
+    cwd,
+    submit: async (text) => ctx.submit!(text),
+    tokens: () => {
+      const used = ctx.client.state?.().tokens;
+      return used ? used.input + used.output : 0;
+    },
+    interrupted: () => ctx.interrupted?.() ?? false,
+    say: (text) => ctx.print(text),
+  });
+}
 
 export const cloudCommand: SlashCommand = {
   name: 'cloud',
@@ -436,50 +467,65 @@ export const usageCommand: SlashCommand = {
   },
 };
 
+function row(name: string, about: string | undefined): string {
+  return `  ${name}${about ? `: ${about.split('\n')[0]}` : ''}`;
+}
+
 export const agentsCommand: SlashCommand = {
   name: 'agents',
-  description: 'List subagents (explore / review / fix run in parallel)',
+  description: 'List the agents you and the model can use',
   run(_args, ctx) {
-    ctx.print('Subagents: explore (read-only search), review (diff critique), fix (scoped edits).');
-    ctx.print('The agent spawns them automatically on multi-part tasks; ask for "3 agents in parallel" to force it.');
-  },
-};
-
-export const shareCommand: SlashCommand = {
-  name: 'share',
-  description: 'Share this session as a file you can send',
-  run(_args, ctx) {
-    ctx.print('Use /export to write the session to a file, then send it. (Public share links: coming with Argo cloud.)');
+    const agents = ctx.client.agentList?.() ?? [];
+    if (agents.length === 0) return ctx.print('No agents.');
+    ctx.print(agents.map((a) => row(a.source === 'builtin' ? a.name : `${a.name} (${a.source})`, a.description)).join('\n'));
   },
 };
 
 export const mcpCommand: SlashCommand = {
   name: 'mcp',
-  description: 'MCP servers: configure in settings, import with `argonaut import`',
+  description: 'Show MCP servers and their tools',
   run(_args, ctx) {
-    ctx.print('MCP servers load from settings (mcpServers). Coming from Claude Code/Codex? Run: argonaut import');
+    const servers = ctx.client.mcpStatus?.() ?? [];
+    if (servers.length === 0) return ctx.print('No MCP servers. Add one in your shell: argonaut mcp add <name> <command or URL>');
+    for (const s of servers) {
+      ctx.print(row(`${s.name} (${s.state})`, s.error ?? s.where));
+      if (s.tools.length > 0) ctx.print(`    ${s.tools.join(', ')}`);
+    }
   },
 };
 
 export const skillsSlashCommand: SlashCommand = {
   name: 'skills',
-  description: 'Skills: `argonaut skills list` in your shell',
-  run(_args, ctx) {
-    ctx.print('Bundled security + coding skills are active. Manage: argonaut skills list|add|new|remove');
+  description: 'List the skills the model can use',
+  async run(_args, ctx) {
+    const skills = (await ctx.client.skillList?.()) ?? [];
+    if (skills.length === 0) return ctx.print('No skills. Add one in your shell: argonaut skills add <source>');
+    ctx.print(skills.map((s) => row(s.name, s.description)).join('\n'));
   },
 };
 
-export function wave3Stub(name: string, description: string): SlashCommand {
-  return {
-    name,
-    description,
-    run(_args, ctx) {
-      notify(ctx, `/${name} is available in wave 3`);
-    },
-  };
-}
+export const hooksCommand: SlashCommand = {
+  name: 'hooks',
+  description: 'List the hooks that are active',
+  run(_args, ctx) {
+    const loaded = ctx.client.config as { config?: { hooks?: HooksConfig } } | undefined;
+    const rows = Object.entries(loaded?.config?.hooks ?? {}).flatMap(([event, matchers]) =>
+      matchers.flatMap((m) => m.hooks.map((h) => row(m.matcher ? `${event} (${m.matcher})` : event, h.command))),
+    );
+    ctx.print(rows.length > 0 ? rows.join('\n') : 'No hooks. Add them under "hooks" in settings.json.');
+  },
+};
 
-export const wave3Commands: SlashCommand[] = WAVE_3.map((w) => wave3Stub(w.name, w.description));
+export const trustCommand: SlashCommand = {
+  name: 'trust',
+  description: 'Show project settings that were ignored until you approve them',
+  run(_args, ctx) {
+    const pending = (ctx.client.config as { untrusted?: Untrusted[] } | undefined)?.untrusted ?? [];
+    if (pending.length === 0) return ctx.print('Nothing was ignored.');
+    for (const u of pending) ctx.print([u.path, ...u.items.map((i) => `  ${i}`)].join('\n'));
+    ctx.print('To approve, run `argonaut trust` in your shell and start again.');
+  },
+};
 
 /* ------------------------------------------------------------------ */
 /* Registration                                                        */
@@ -499,10 +545,10 @@ export const miscCommands: SlashCommand[] = [
   cloudCommand,
   usageCommand,
   agentsCommand,
-  shareCommand,
   mcpCommand,
   skillsSlashCommand,
-  ...wave3Commands,
+  hooksCommand,
+  trustCommand,
 ];
 
 export function registerMiscCommands(registry: SlashRegistryLike): void {

@@ -178,7 +178,7 @@ describe('buildContext', () => {
     });
   });
 
-  test('windows transcript to the newest messages within budget', async () => {
+  test('sends the whole live transcript, however small keepTokens is', async () => {
     const messages: Message[] = [];
     for (let i = 0; i < 40; i++) messages.push(msg(i % 2 === 0 ? 'user' : 'assistant', 'x'.repeat(400)));
 
@@ -193,10 +193,7 @@ describe('buildContext', () => {
       tools: registry([]),
     });
 
-    expect(ctx.messages.length).toBeGreaterThan(0);
-    expect(ctx.messages.length).toBeLessThan(messages.length);
-    expect(ctx.messages.at(-1)!.id).toBe(messages.at(-1)!.id);
-    expect(ctx.approxTokens).toBeLessThanOrEqual(600);
+    expect(ctx.messages.map((m) => m.id)).toEqual(messages.map((m) => m.id));
   });
 
   test('always keeps at least the final message', async () => {
@@ -211,6 +208,66 @@ describe('buildContext', () => {
       tools: registry([]),
     });
     expect(ctx.messages.length).toBe(1);
+  });
+
+  test('over the hard limit, keeps the latest request and the newest messages', async () => {
+    const request = msg('user', 'the actual task');
+    const messages: Message[] = [msg('user', 'older'), request];
+    for (let i = 0; i < 40; i++) messages.push(msg('assistant', 'x'.repeat(400)));
+
+    const ctx = await buildContext({
+      session: session(),
+      agent: agent(),
+      store: store(messages),
+      cfg: cfg(),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([]),
+      limitTokens: 500,
+    });
+
+    expect(ctx.messages[0]!.id).toBe(request.id);
+    expect(ctx.messages.length).toBeLessThan(8);
+    expect(ctx.messages.at(-1)!.id).toBe(messages.at(-1)!.id);
+  });
+
+  test('starts from the latest compaction summary, sent as a user message', async () => {
+    const summary: Message = {
+      id: 'msg_sum',
+      sessionId: 'ses_1',
+      role: 'system',
+      agent: 'compaction',
+      parts: [{ type: 'text', text: '## Compacted conversation summary\nearlier work' }],
+      createdAt: 2,
+    };
+    const ctx = await buildContext({
+      session: session(),
+      agent: agent(),
+      store: store([msg('user', 'old'), summary, msg('assistant', 'new')]),
+      cfg: cfg(),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([]),
+    });
+    expect(ctx.messages.length).toBe(2);
+    expect(ctx.messages[0]!.role).toBe('user');
+    expect(JSON.stringify(ctx.messages[0])).toContain('earlier work');
+  });
+
+  test('uses a custom agent body as its role prompt', async () => {
+    const ctx = await buildContext({
+      session: session(),
+      agent: agent({ body: 'Only ever write haiku.' }),
+      store: store([]),
+      cfg: cfg(),
+      instructions: [],
+      skills: [],
+      cwd: '/repo',
+      tools: registry([]),
+    });
+    expect(ctx.system.join('\n')).toContain('Only ever write haiku.');
   });
 
   test('drops leading orphaned tool results after windowing', async () => {
@@ -234,7 +291,8 @@ describe('buildContext', () => {
       session: session(),
       agent: agent(),
       store: store([call, result, tail]),
-      cfg: cfg({ compaction: { keepTokens: 100 } }),
+      cfg: cfg(),
+      limitTokens: 100,
       instructions: [],
       skills: [],
       cwd: '/repo',
@@ -257,9 +315,10 @@ describe('buildContext', () => {
       cwd: '/repo',
       tools: registry([]),
     });
-    // 400 chars message + 400 chars instruction block (+ small identity block) → ~200+ tokens
-    expect(ctx.approxTokens).toBeGreaterThan(200);
-    expect(ctx.approxTokens).toBeLessThan(400);
+    // 400 chars message + 400 chars instruction block + the identity block
+    const identity = ctx.system[0]!.length / 4;
+    expect(ctx.approxTokens - identity).toBeGreaterThan(199);
+    expect(ctx.approxTokens - identity).toBeLessThan(220);
   });
 
   test('hides non user-invocable skills from the index', async () => {

@@ -198,6 +198,13 @@ export function mountScreen(
       screen.timeline.refresh();
       app.dirty = true;
     },
+    onToolProgress: (e) => {
+      const running = screen.tools.get(e.callId);
+      if (running?.status !== 'running') return;
+      running.output = e.text;
+      screen.timeline.refresh();
+      app.dirty = true;
+    },
     onToolEnd: (e) => {
       screen.tools.set(e.callId, { status: e.isError ? 'error' : 'success', output: e.output?.text ?? '', durationMs: e.durationMs });
       screen.timeline.refresh();
@@ -240,7 +247,7 @@ export function mountScreen(
     if (command) {
       const args = text.trim().slice(command.name.length + 1).trim();
       void Promise.resolve(
-        command.run(args, { app, client, print: info, cwd: (client as { cwd?: string }).cwd, registry: slash, submit: (t: string) => runloop.submit(t) } as never),
+        command.run(args, { app, client, print: info, cwd: (client as { cwd?: string }).cwd, registry: slash, submit: (t: string) => runloop.submit(t), interrupted: () => runloop.wasInterrupted, busy: () => runloop.isBusy() } as never),
       ).catch((err: unknown) => app.toast?.(err instanceof Error ? err.message : String(err), 'error'));
       return;
     }
@@ -250,7 +257,7 @@ export function mountScreen(
   const runSlash = (name: string, args = '') => {
     const command = slash.get(name);
     if (!command) return false;
-    void Promise.resolve(command.run(args, { app, client, print: info, cwd: (client as { cwd?: string }).cwd, registry: slash, submit: (t: string) => runloop.submit(t) } as never)).catch(
+    void Promise.resolve(command.run(args, { app, client, print: info, cwd: (client as { cwd?: string }).cwd, registry: slash, submit: (t: string) => runloop.submit(t), interrupted: () => runloop.wasInterrupted, busy: () => runloop.isBusy() } as never)).catch(
       (err: unknown) => app.toast?.(err instanceof Error ? err.message : String(err), 'error'),
     );
     return true;

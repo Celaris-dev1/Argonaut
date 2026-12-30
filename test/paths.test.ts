@@ -2,7 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ensureDirs, resolvePaths, type ArgoPaths } from '../src/lib/paths';
+import { ensureDirs, resolvePaths as pathsFor, type ArgoPaths } from '../src/lib/paths';
+
+/** The Unix rules, on every system. A Windows-shaped environment still gets the Windows ones. */
+const resolvePaths = (e: NodeJS.ProcessEnv): ArgoPaths => pathsFor(e, 'linux');
 
 function env(overrides: Record<string, string | undefined>): NodeJS.ProcessEnv {
   // Start from a clean slate so the host environment cannot leak in.
@@ -93,7 +96,7 @@ describe('resolvePaths', () => {
   });
 
   test('relative overrides resolve against the working directory', () => {
-    const p = resolvePaths(env({ HOME: '/home/tester', ARGO_DATA_HOME: 'relative/data' }));
+    const p = pathsFor(env({ HOME: '/home/tester', ARGO_DATA_HOME: 'relative/data' }));
     expect(p.data).toBe(resolve(process.cwd(), 'relative/data'));
     expect(p.db).toBe(resolve(process.cwd(), 'relative/data', 'argonaut.db'));
   });
@@ -180,7 +183,7 @@ describe('ensureDirs', () => {
   test('is idempotent', async () => {
     const root = await mkdtemp(join(tmpdir(), 'argo-paths-'));
     try {
-      const p = resolvePaths(env({ HOME: root }));
+      const p = pathsFor(env({ HOME: root }));
       await ensureDirs(p);
       await ensureDirs(p);
       const s = await stat(p.data);
@@ -193,7 +196,7 @@ describe('ensureDirs', () => {
   test('works with paths produced by resolvePaths', async () => {
     const root = await mkdtemp(join(tmpdir(), 'argo-paths-'));
     try {
-      const p = resolvePaths(env({ HOME: root, ARGO_HOME: join(root, 'argo') }));
+      const p = pathsFor(env({ HOME: root, ARGO_HOME: join(root, 'argo') }));
       await ensureDirs(p);
       expect((await stat(p.db.replace(/argonaut\.db$/, ''))).isDirectory()).toBe(true);
     } finally {

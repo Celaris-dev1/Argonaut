@@ -1,0 +1,2 @@
+# Tests compare files byte for byte, so Windows checkouts keep these line endings too.
+* text=auto eol=lf

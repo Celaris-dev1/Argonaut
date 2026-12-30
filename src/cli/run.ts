@@ -20,6 +20,7 @@ import { defaultModelSpec } from '../providers/argo';
 import { loginTip } from './login-tip';
 import { isAutoModel, routeModel, formatRouterDecision } from '../core/router';
 import { ArgoError, Codes } from '../core/errors';
+import { toolOutputDir } from '../tools/output-dir';
 import type {
   EffortLevel,
   Message,
@@ -55,7 +56,9 @@ export interface HeadlessDeps {
   stdinIsPiped(): boolean;
   readStdin(maxBytes: number): Promise<string>;
 
-  loadConfig(opts: { cwd: string; cliSettings?: string | object; env?: NodeJS.ProcessEnv }): Promise<any>;
+  loadConfig(opts: { cwd: string; cliSettings?: string | object; env?: NodeJS.ProcessEnv; enforceTrust?: boolean }): Promise<any>;
+  /** Connect the configured MCP servers and wait for them. */
+  connectMcp?(servers: Record<string, any>, cwd: string, env: NodeJS.ProcessEnv): Promise<{ addTo(tools: any): void; status(): any[]; close(): void }>;
   resolvePaths(env?: NodeJS.ProcessEnv): any;
   ensureDirs(paths: any): Promise<void>;
 
@@ -143,6 +146,12 @@ async function defaultDeps(): Promise<HeadlessDeps> {
     readStdin: (maxBytes) => readStdinCapped(process.stdin, maxBytes),
 
     loadConfig: (opts) => need<any>(0, 'config-loader').loadConfig(opts),
+    connectMcp: async (servers, cwd, env) => {
+      const { McpManager } = await import('../mcp/manager');
+      const mcp = new McpManager(servers, cwd, env).start();
+      await mcp.ready();
+      return mcp;
+    },
     resolvePaths: (env) => need<any>(1, 'paths').resolvePaths(env),
     ensureDirs: (p) => need<any>(1, 'paths').ensureDirs(p),
 
@@ -255,6 +264,18 @@ async function readPromptFile(path: string, label: string): Promise<string> {
   }
 }
 
+/** Servers from a `--mcp-config` file, in Argonaut's form or the shared `mcpServers` one. */
+async function readMcpFile(path: string): Promise<Record<string, any>> {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(await readPromptFile(path, 'MCP config'));
+  } catch (err) {
+    if (err instanceof ArgoError) throw err;
+    throw new ArgoError(Codes.ConfigInvalid, `invalid JSON in ${path}`, err);
+  }
+  return parsed?.mcpServers ?? parsed?.mcp?.servers ?? parsed?.servers ?? {};
+}
+
 function normalizeMode(raw: unknown): PermissionMode | undefined {
   const allowed: PermissionMode[] = ['ask', 'accept-edits', 'plan', 'dont-ask', 'yolo'];
   return typeof raw === 'string' && (allowed as string[]).includes(raw)
@@ -277,6 +298,8 @@ export async function headlessMain(
   let steering: any;
   let session: SessionMeta | undefined;
   let db: any;
+  let offNotice: (() => void) | undefined;
+  let mcp: Awaited<ReturnType<NonNullable<HeadlessDeps['connectMcp']>>> | undefined;
 
   try {
     const cwd = resolvePath(deps.cwd());
@@ -295,7 +318,11 @@ export async function headlessMain(
       cwd,
       cliSettings: flags.settings,
       env: deps.env,
+      enforceTrust: true,
     });
+    for (const u of loaded.untrusted ?? []) {
+      deps.stderr(`argonaut: ignoring unapproved settings in ${u.path}; review them with \`argonaut trust\`\n`);
+    }
     const cfg = loaded.config;
     deps.configureProviders(loaded, deps.env);
 
@@ -371,6 +398,16 @@ export async function headlessMain(
       if (deps.applyJsonSchema) deps.applyJsonSchema(parsed, tools);
     }
 
+    let servers: Record<string, any> = flags.strictMcpConfig ? {} : { ...cfg.mcp?.servers };
+    if (flags.mcpConfig) servers = { ...servers, ...(await readMcpFile(resolvePath(cwd, flags.mcpConfig))) };
+    if (!flags.bare && deps.connectMcp && Object.keys(servers).length > 0) {
+      mcp = await deps.connectMcp(servers, cwd, deps.env);
+      mcp.addTo(tools);
+      for (const s of mcp.status()) {
+        if (s.state === 'failed') deps.stderr(`argonaut: MCP server ${s.name} is not available: ${s.error}\n`);
+      }
+    }
+
     const allowed = flags.tools ?? flags.allowedTools;
     const disallowed = flags.disallowedTools;
     // Force the schema list to be materialised so a bad tool name fails fast.
@@ -378,6 +415,8 @@ export async function headlessMain(
 
     /* ---- permissions ----------------------------------------------- */
     const permissions = deps.createPermissionEngine(loaded, cwd);
+    permissions.addDirs = addDirs;
+    permissions.readDirs = [toolOutputDir()];
     const prompter = deps.createPrompter(mode);
 
     /* ---- system prompt + instructions ------------------------------ */
@@ -409,6 +448,7 @@ export async function headlessMain(
 
     writer = deps.createOutputWriter(flags.outputFormat ?? 'text', flags.includePartialMessages ?? false);
     writer.attach(deps.bus, session.id);
+    offNotice = deps.bus.on?.('loop.notice', (e: { text: string }) => deps.stderr(`argonaut: ${e.text}\n`));
 
     const onSignal = () => steering.interrupt();
     process.once('SIGINT', onSignal);
@@ -483,6 +523,8 @@ export async function headlessMain(
     }
     return code;
   } finally {
+    mcp?.close();
+    offNotice?.();
     try {
       db?.close?.();
     } catch {

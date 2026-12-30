@@ -23,6 +23,8 @@ export interface ToolState {
 }
 
 const MAX_DIFF = 8;
+/** Lines of a running tool's output. */
+const MAX_LIVE = 3;
 const MAX_OUTPUT = 5;
 
 function c(theme: Theme, key: string): string {
@@ -250,6 +252,8 @@ export class RichRenderer implements MessageRenderer {
 
     if (status === 'running') {
       lines.push([{ text: 'Running…', style: { fg: c(theme, 'muted'), italic: true } }]);
+      const latest = (st?.output ?? '').split('\n').filter((l) => l.trim());
+      for (const l of latest.slice(-MAX_LIVE)) lines.push([{ text: clip(l.trim(), inner), style: { fg: c(theme, 'fg'), dim: true } }]);
     } else if (status === 'error') {
       const msg = (st?.output ?? 'failed').trim().split('\n').slice(0, 3);
       for (const l of msg) lines.push([{ text: clip(l, inner), style: { fg: c(theme, 'error') } }]);
