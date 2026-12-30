@@ -194,7 +194,7 @@ describe('a job from start to branch', () => {
     const elsewhere = await run(['pull'], other, { fetchFn: server.fetchFn });
     expect(elsewhere.out).toContain('argonaut-cloud-7f3a9c21.patch');
     expect(readFileSync(join(other, 'argonaut-cloud-7f3a9c21.patch'), 'utf8')).toContain('+cloud');
-  });
+  }, 30_000); // dozens of git commands, slow on a busy Windows machine
 
   test('stop, and nothing to pull', async () => {
     const dir = project();
